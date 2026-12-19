@@ -48,25 +48,83 @@ machine-readable output for every command.
 
 ## Application update recovery
 
-The Tauri updater installs a signed package and, on Windows, exits the
-application before the installer runs. It has no post-install health-check hook.
-This repository therefore does **not** claim automatic binary rollback. A
-failed update is recovered by:
+KHEMNORA now implements a supervisor-based rollback for Windows updates. The
+supervisor is the same executable, copied to
+`%LOCALAPPDATA%\KHEMNORA-Recovery\supervisor\` before an update, so replacing the
+installed binaries cannot replace the recovery process. Recovery metadata lives
+outside both the installation and the vault.
 
-1. Re-running the last known-good installer (keep it).
-2. Restoring the vault from a verified backup only if the vault itself is
-   damaged.
-3. Exporting diagnostics with `khem recovery diagnose` before changing files.
+Update transaction:
 
-Automatic rollback would require an independent launcher that starts the app,
-waits for a health signal, and reinstalls the previous version if the signal is
-missing. That architecture is not implemented or verified here; claiming it
-without a real Windows E2E test would be unsafe.
+1. The updater downloads the signed package and Tauri verifies its minisign
+   signature and signed version. Nothing is installed yet.
+2. The application takes a hashed snapshot of its installation, records the
+   previous and target versions, and starts the detached supervisor.
+3. The supervisor waits for the application to exit, then waits for the new
+   version to write a health report containing the transaction id, a random
+   token, its version and process id.
+4. The supervisor holds the healthy process for a stabilization window. A
+   crash, wrong version, missing report or timeout triggers rollback.
+5. Rollback kills only processes running from the supervised installation,
+   verifies the snapshot hashes, stages a copy, swaps the installation directory,
+   verifies the restored files, and restarts the previous version.
+6. The target version is blocked after a rollback, so the same update cannot
+   loop. `khem recovery app clear` removes the block after investigation.
+7. A `RunOnce` entry resumes an interrupted transaction after a reboot. The
+   transaction lock is a Windows file lock, released by the OS if a process dies.
+
+The vault is not part of this path at all. A binary rollback never restores,
+moves or deletes vault data.
+
+```powershell
+# Application installation, transaction and last startup
+khem recovery app status
+
+# Finished update transactions
+khem recovery app history
+
+# Continue an interrupted recovery (close the desktop app first)
+khem recovery app resume
+
+# Restore the previous binaries now; the vault is untouched
+khem recovery app rollback --yes
+
+# Forget a blocked target after a rollback
+khem recovery app clear
+```
+
+The update is refused if the supervisor transaction cannot be prepared. That is
+deliberate: an update without a recovery path is not installed.
+
+## What is verified, and what is not
+
+Verified by automated, process-level tests (`crates/khemnora-supervisor/tests/rollback.rs`)
+using a real long-running Windows process, real file locks and a real directory
+swap:
+
+- healthy version commits;
+- a deliberate clean exit during stabilization commits instead of rolling back;
+- crash during stabilization rolls back;
+- wrong-version health report rolls back;
+- hung version is terminated and rolled back;
+- tampered snapshot fails rollback without touching the installation;
+- concurrent supervisors are refused;
+- cancel before installation;
+- vault files are unchanged;
+- a rolled-back target is blocked.
+
+Not verified yet: a real update from a published GitHub Beta Release, a real
+NSIS/MSI installation, restart through the installer, and reboot resume. No Beta
+has been published because the GitHub signing secret is not configured.
 
 ## Windows limitations
 
 - The NSIS/MSI installers may request user or administrator consent.
-- The updater cannot restart a process that has already exited; recovery is a
-  manual relaunch or reinstall.
+- Directory-swap rollback needs write access to the installation's parent
+  directory. Per-user NSIS installations normally allow it; a per-machine MSI in
+  `Program Files` may require the installer's elevation. In that case rollback
+  reports the exact error and keeps the verified snapshot for manual recovery.
+- The supervisor restarts the restored application and verifies its startup
+  record, but it cannot prove a human sees a working window.
 - There is no privileged recovery service, and none is needed: recovery runs
   with the same user privileges as the normal application.

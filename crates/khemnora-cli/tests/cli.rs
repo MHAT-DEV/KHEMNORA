@@ -175,6 +175,34 @@ fn recovery_status_verify_and_restore() {
 }
 
 #[test]
+fn app_recovery_status_is_empty_without_an_installation_transaction() {
+    let temp = TempDir::new().expect("tempdir");
+    let recovery = temp.path().join("recovery");
+    let output = khem()
+        .env("KHEMNORA_RECOVERY_ROOT", &recovery)
+        .arg("--vault")
+        .arg(temp.path().join("vault"))
+        .args(["--json", "recovery", "app", "status"])
+        .output()
+        .expect("run app status");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("\"active\": null"), "{text}");
+    assert!(text.contains("\"blocked_target\": null"), "{text}");
+    assert!(text.contains("\"last_good_version\": null"), "{text}");
+
+    let history = khem()
+        .env("KHEMNORA_RECOVERY_ROOT", &recovery)
+        .arg("--vault")
+        .arg(temp.path().join("vault"))
+        .args(["recovery", "app", "history"])
+        .output()
+        .expect("run app history");
+    assert!(history.status.success(), "{}", stderr(&history));
+    assert!(stdout(&history).contains("no update history"));
+}
+
+#[test]
 fn uninitialized_vault_hint_names_khem() {
     let dir = TempDir::new().expect("tempdir");
     let vault = dir.path().join("missing");

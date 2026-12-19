@@ -1867,6 +1867,7 @@ dependencies = [
  "anyhow",
  "clap",
  "khemnora-core",
+ "khemnora-supervisor",
  "serde",
  "serde_json",
  "tempfile",
@@ -1895,6 +1896,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "khemnora-core",
+ "khemnora-supervisor",
  "minisign-verify",
  "semver",
  "serde",
@@ -1904,6 +1906,21 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "khemnora-supervisor"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 1.0.69",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

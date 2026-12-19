@@ -88,13 +88,13 @@ documented in this repository as of 2026-12-20.
 - **No auto-update verification yet.** No GitHub Actions signing secret is
   configured, the release workflow has not run, and no newer release exists to
   update from. Updater download and signature checks are tested locally
-  (`updater_download.rs`, `updater_signature.rs`). See
-  [`UPDATES.md`](UPDATES.md). There is **no automatic rollback** of a failed
-  update; keep a vault backup.
-- Recovery is CLI-first (`khem recovery`). There is no separate branded recovery
-  window that starts when the desktop application cannot, and automatic
-  restoration of application binaries is not implemented. See
-  [`RECOVERY.md`](RECOVERY.md).
+  (`updater_download.rs`, `updater_signature.rs`). Supervisor rollback is
+  implemented and tested at process level, but not against a published
+  release. See [`UPDATES.md`](UPDATES.md) and [`RECOVERY.md`](RECOVERY.md).
+- Application recovery is CLI-first (`khem recovery app ...`). The supervisor
+  can restore binaries automatically after a failed startup, but there is no
+  separate branded recovery window. Per-machine MSI installations may require
+  installer privileges to replace files during rollback.
 - Only **Windows x64** is built and verified. ARM64 Windows, Linux and macOS are
   not validated.
 - Installers use the default WebView2 bootstrapper: installing on a machine

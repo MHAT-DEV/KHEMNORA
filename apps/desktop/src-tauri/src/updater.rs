@@ -244,8 +244,8 @@ pub async fn install_update(
 
     let progress_app = app.clone();
     let mut downloaded = 0u64;
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let _ =
@@ -254,11 +254,113 @@ pub async fn install_update(
             || {},
         )
         .await
-        .map_err(|error| format!("Update installation failed: {error}"))?;
+        .map_err(|error| format!("Update download failed: {error}"))?;
 
-    // On Windows the installer is already running and this process exits inside
-    // `download_and_install`; on other platforms the caller can restart.
-    Ok(())
+    // The package is signed and verified. On Windows, prepare the independent
+    // rollback supervisor *before* the installer is allowed to replace the
+    // running binaries. If rollback cannot be prepared, the update is refused.
+    #[cfg(windows)]
+    {
+        let session = prepare_rollback(&version)?;
+        // On success this exits the process after launching the installer.
+        if let Err(error) = update.install(&bytes) {
+            let _ = session.cancel();
+            return Err(format!("Update installation failed: {error}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        update
+            .install(&bytes)
+            .map_err(|error| format!("Update installation failed: {error}"))
+    }
+}
+
+/// Take the known-good snapshot and start the detached supervisor.
+#[cfg(windows)]
+fn prepare_rollback(version: &str) -> Result<khemnora_supervisor::UpdateSession, String> {
+    use khemnora_supervisor::{begin_update, Layout};
+
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Cannot locate the running executable: {error}"))?;
+    let install_dir = exe
+        .parent()
+        .ok_or_else(|| "The running executable has no installation directory.".to_string())?;
+    let app_exe = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "The running executable has an invalid name.".to_string())?;
+    let layout = Layout::for_current_user(install_dir).map_err(|error| error.to_string())?;
+
+    let mut session = begin_update(
+        &layout,
+        env!("CARGO_PKG_VERSION"),
+        version,
+        app_exe,
+        Some(std::process::id()),
+    )
+    .map_err(|error| format!("Cannot prepare update rollback: {error}"))?;
+
+    let prepared = (|| -> Result<(), String> {
+        session
+            .install_supervisor(&exe)
+            .map_err(|error| format!("Cannot install the update supervisor: {error}"))?;
+        session
+            .register_resume()
+            .map_err(|error| format!("Cannot register update recovery: {error}"))?;
+        session
+            .spawn_supervisor()
+            .map_err(|error| format!("Cannot start the update supervisor: {error}"))?;
+        Ok(())
+    })();
+    session.release();
+    if let Err(error) = prepared {
+        let _ = session.cancel();
+        return Err(error);
+    }
+    Ok(session)
+}
+
+/// Record this startup for the supervisor (and for manual recovery status).
+pub fn record_startup_health(vault_open: bool) {
+    let result = (|| -> Result<(), String> {
+        let Some(root) = current_recovery_root()? else {
+            return Ok(());
+        };
+        khemnora_supervisor::health::record_startup(&root, env!("CARGO_PKG_VERSION"), vault_open)
+            .map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        eprintln!("KHEMNORA: startup recovery record failed: {error}");
+    }
+}
+
+/// Record a deliberate application exit so a quit during stabilization is not
+/// treated as a crash.
+pub fn record_clean_exit() {
+    let result = (|| -> Result<(), String> {
+        let Some(root) = current_recovery_root()? else {
+            return Ok(());
+        };
+        khemnora_supervisor::health::record_clean_exit(&root, env!("CARGO_PKG_VERSION"))
+            .map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        eprintln!("KHEMNORA: clean-exit record failed: {error}");
+    }
+}
+
+/// The recovery area only exists after the first update transaction; do not
+/// create it for installations that never update.
+fn current_recovery_root() -> Result<Option<khemnora_supervisor::RecoveryRoot>, String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let install_dir = exe
+        .parent()
+        .ok_or_else(|| "running executable has no directory".to_string())?;
+    let layout =
+        khemnora_supervisor::Layout::for_current_user(install_dir).map_err(|e| e.to_string())?;
+    Ok(layout.root().path().exists().then(|| layout.root().clone()))
 }
 
 #[tauri::command]
@@ -373,6 +475,19 @@ mod tests {
         assert!(
             changelog.contains(&format!("## [{version}]")),
             "CHANGELOG.md has no section for {version}"
+        );
+        let workspace = include_str!("../../../../Cargo.toml");
+        let workspace_version = workspace
+            .lines()
+            .skip_while(|line| line.trim() != "[workspace.package]")
+            .skip(1)
+            .take_while(|line| !line.trim().starts_with('['))
+            .find_map(|line| line.trim().strip_prefix("version = "))
+            .map(|value| value.trim().trim_matches('"'));
+        assert_eq!(
+            workspace_version,
+            Some(version),
+            "workspace Cargo.toml version must match the desktop app"
         );
     }
 

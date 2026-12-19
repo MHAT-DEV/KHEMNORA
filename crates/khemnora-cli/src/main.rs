@@ -496,6 +496,38 @@ enum RecoveryCommand {
         #[arg(long)]
         to: Option<PathBuf>,
     },
+    /// Inspect or recover the desktop application binaries
+    App {
+        #[command(subcommand)]
+        action: AppRecoveryCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppRecoveryCommand {
+    /// Show the installation, active transaction and last startup
+    Status,
+    /// List finished update transactions
+    History {
+        /// Show at most this many recent entries
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Continue an interrupted automatic recovery
+    Resume {
+        /// Transaction id (default: the active transaction)
+        transaction: Option<String>,
+    },
+    /// Restore the previous application version now
+    Rollback {
+        /// Confirm replacing the installed binaries
+        #[arg(long)]
+        yes: bool,
+        /// Transaction id (default: the active transaction)
+        transaction: Option<String>,
+    },
+    /// Forget a blocked target version after a rollback
+    Clear,
 }
 
 fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result<()> {
@@ -630,6 +662,186 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
                 None => print_json(&report)?,
             }
         }
+        RecoveryCommand::App { action } => {
+            run_app_recovery(action, json)?;
+        }
+    }
+    Ok(())
+}
+
+fn run_app_recovery(action: &AppRecoveryCommand, json: bool) -> Result<()> {
+    use khemnora_supervisor::{Layout, RecoveryRoot, State, SupervisorOptions};
+
+    let root = RecoveryRoot::for_current_user()?;
+    match action {
+        AppRecoveryCommand::Status => {
+            let state = State::load(&root)?;
+            let startup = khemnora_supervisor::health::read_startup(&root)?;
+            let health = khemnora_supervisor::health::read_health(&root)?;
+            let history = khemnora_supervisor::state::read_history(&root)?;
+            let last = history.last();
+            let report = serde_json::json!({
+                "recovery_root": root.path(),
+                "active": state.active,
+                "last_good_version": state.last_good_version,
+                "blocked_target": state.blocked_target,
+                "startup": startup,
+                "health": health,
+                "last_transaction": last,
+            });
+            if json {
+                print_json(&report)?;
+            } else {
+                println!("recovery:    {}", root.path().display());
+                match &state.active {
+                    Some(active) => println!(
+                        "update:      {} -> {} ({:?}, attempt {})",
+                        active.previous_version,
+                        active.target_version,
+                        active.phase,
+                        active.attempts
+                    ),
+                    None => println!("update:      none active"),
+                }
+                println!(
+                    "known good:  {}",
+                    state.last_good_version.as_deref().unwrap_or("unknown")
+                );
+                println!(
+                    "blocked:     {}",
+                    state.blocked_target.as_deref().unwrap_or("none")
+                );
+                if let Some(startup) = &startup {
+                    println!(
+                        "started:     {} (pid {}, vault {})",
+                        startup.version,
+                        startup.pid,
+                        if startup.vault_open {
+                            "open"
+                        } else {
+                            "unavailable"
+                        }
+                    );
+                } else {
+                    println!("started:     no startup record");
+                }
+                match last {
+                    Some(entry) => println!(
+                        "last result: {:?} {} -> {}",
+                        entry.outcome, entry.from_version, entry.target_version
+                    ),
+                    None => println!("last result: none"),
+                }
+            }
+        }
+        AppRecoveryCommand::History { limit } => {
+            let history = khemnora_supervisor::state::read_history(&root)?;
+            let start = history.len().saturating_sub(*limit);
+            let entries = &history[start..];
+            if json {
+                print_json(entries)?;
+            } else if entries.is_empty() {
+                println!("no update history");
+            } else {
+                for entry in entries {
+                    println!(
+                        "{}  {:?}  {} -> {}  attempts={} restored={} relaunched={}{}",
+                        entry.finished_at,
+                        entry.outcome,
+                        entry.from_version,
+                        entry.target_version,
+                        entry.attempts,
+                        entry.restored,
+                        entry.relaunched,
+                        entry
+                            .error
+                            .as_deref()
+                            .map(|error| format!("  error: {error}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        AppRecoveryCommand::Resume { transaction } => {
+            let state = State::load(&root)?;
+            let active = state
+                .active
+                .ok_or_else(|| anyhow::anyhow!("no active update transaction"))?;
+            let id = transaction.clone().unwrap_or_else(|| active.id.clone());
+            let layout = Layout::new(root.clone(), &active.install_dir)?;
+            let exe = layout.app_exe(&active.app_exe)?;
+            if !khemnora_supervisor::process::processes_for_exe(&exe).is_empty() {
+                bail!(
+                    "KHEMNORA is still running from {}; close it before resuming recovery",
+                    exe.display()
+                );
+            }
+            let outcome =
+                khemnora_supervisor::supervise(&layout, &id, &SupervisorOptions::default())?;
+            print_outcome(&outcome, json)?;
+        }
+        AppRecoveryCommand::Rollback { yes, transaction } => {
+            if !yes {
+                bail!(
+                    "recovery app rollback replaces the installed application binaries.\nRe-run with `--yes` to confirm; the vault is not touched."
+                );
+            }
+            let state = State::load(&root)?;
+            let active = state
+                .active
+                .ok_or_else(|| anyhow::anyhow!("no active update transaction"))?;
+            let id = transaction.clone().unwrap_or_else(|| active.id.clone());
+            let layout = Layout::new(root.clone(), &active.install_dir)?;
+            let outcome =
+                khemnora_supervisor::rollback_now(&layout, &id, &SupervisorOptions::default())?;
+            print_outcome(&outcome, json)?;
+        }
+        AppRecoveryCommand::Clear => {
+            let _lock = khemnora_supervisor::lock::TransactionLock::acquire(
+                root.path(),
+                std::time::Duration::from_secs(2),
+            )?;
+            let mut state = State::load(&root)?;
+            if state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.phase.is_active())
+            {
+                bail!(
+                    "an update is still active; run `khem recovery app resume` or `khem recovery app rollback --yes` first"
+                );
+            }
+            state.active = None;
+            state.blocked_target = None;
+            state.save(&root)?;
+            root.clear_cancel();
+            if json {
+                print_json(&serde_json::json!({ "cleared": true, "recovery_root": root.path() }))?;
+            } else {
+                println!("cleared application update state");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_outcome(outcome: &khemnora_supervisor::Outcome, json: bool) -> Result<()> {
+    use khemnora_supervisor::Outcome;
+    if json {
+        return print_json(outcome);
+    }
+    match outcome {
+        Outcome::Committed { version } => println!("update committed: {version}"),
+        Outcome::RolledBack {
+            version,
+            attempts,
+            relaunched,
+        } => println!(
+            "rolled back to {version} after {attempts} attempt(s); restart verified: {relaunched}"
+        ),
+        Outcome::Failed { error } => println!("recovery failed: {error}"),
+        Outcome::Cancelled { reason } => println!("cancelled: {reason}"),
+        Outcome::NothingToDo => println!("nothing to do"),
     }
     Ok(())
 }
@@ -1853,7 +2065,7 @@ fn print_memory_summary(memory: &Memory) {
     println!("updated:      {}", memory.updated_at);
 }
 
-fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
+fn print_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }

@@ -194,6 +194,14 @@ impl AppState {
         }
     }
 
+    /// Whether the default vault opened at startup.
+    pub fn is_open(&self) -> bool {
+        self.vault
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
     /// Run `f` with the active vault under a single lock.
     pub fn with_vault<T>(
         &self,

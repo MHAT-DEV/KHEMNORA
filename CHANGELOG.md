@@ -6,6 +6,21 @@ tag that does not.
 
 ## [Unreleased]
 
+### Added
+
+- Supervised Windows updates: a hashed pre-update snapshot, an independent
+  supervisor process, startup health and stabilization checks, automatic
+  binary rollback, `RunOnce` resume after a reboot, transaction locking and
+  retry-loop prevention.
+- `khem recovery app status|history|resume|rollback|clear` for inspecting and
+  recovering application binaries without touching the vault.
+
+### Changed
+
+- The updater downloads and verifies the signed package first, prepares the
+  rollback transaction, and only then starts the installer. If rollback cannot
+  be prepared, the update is refused instead of installed unprotected.
+
 ## [0.1.0] - 2026-12-19
 
 - Initial Windows release: local-first memory and knowledge vault (SQLite,

@@ -64,9 +64,13 @@ for existing installations. Keep a protected copy.
 ## Release process
 
 1. Bump the version in all of:
+   - `Cargo.toml` (`[workspace.package] version`)
+   - `apps/desktop/src-tauri/Cargo.toml`
    - `apps/desktop/src-tauri/tauri.conf.json`
    - `apps/desktop/package.json`
    - `CHANGELOG.md` (new `## [x.y.z]` section; the workflow fails without it)
+   A test fails if these drift: the updater health report compares the running
+   `CARGO_PKG_VERSION` with the release version.
 2. Run the local verification:
    `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
    `cargo fmt --all -- --check`, `npm test`, `npm run build`.
@@ -111,7 +115,10 @@ khem restore --from D:\backups\khemnora-before-update.db --yes
 ```
 
 Restore keeps the replaced vault as `khemnora.db.pre-restore-<timestamp>`.
-Automatic rollback of a failed *update* is not implemented.
+Binary updates are supervised: the previous installation is snapshotted before
+the installer runs and restored automatically when the new version fails its
+startup health check. Application recovery state is separate from the vault and
+is inspected with `khem recovery app status`. See [`RECOVERY.md`](RECOVERY.md).
 
 ## Key rotation
 
@@ -146,6 +153,10 @@ Verified locally:
 - Windows packaging (`scripts/package-windows.ps1 -SkipTests`) produced the
   CLI, desktop executable, MSI and NSIS installer.
 - Backup and restore of the vault.
+- Supervisor rollback at process level: commit, crash rollback, hung-process
+  termination, wrong-version rejection, tampered-snapshot refusal, concurrency
+  lock, cancel-before-install, blocked retry and vault preservation
+  (`crates/khemnora-supervisor/tests/rollback.rs`).
 
 Not verified here:
 
@@ -157,10 +168,9 @@ Not verified here:
   no newer release to update to, so a real update, install and restart have
   not been performed.
 - The production signing key has not been exercised in CI.
-
-Automatic binary rollback after a failed update is **not implemented**. The
-independent vault recovery utility and the manual application-recovery
-procedure are documented in [`RECOVERY.md`](RECOVERY.md).
+- Rollback has not been exercised against a real NSIS/MSI installation, a
+  published Beta package, or a reboot. Its process-level behavior is tested,
+  but that is not the same as a real update E2E.
 
 Do not describe signing as production-ready until a real tagged release is
 published and an installed build updates successfully.

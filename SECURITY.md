@@ -85,6 +85,14 @@ actually implements it.
 - Backups refuse to overwrite an existing file and are verified with
   `PRAGMA integrity_check` plus a schema check, read-only.
 - Config writes are atomic (temp file + rename).
+- Update recovery state lives in `%LOCALAPPDATA%\KHEMNORA-Recovery`, separate
+  from the installation and the vault. Snapshot entries are relative, confined
+  to the transaction directory, rejected on traversal, and hash-verified before
+  any restore. Reparse points in recovery paths are refused.
+- The update supervisor never downloads or runs installers. It only observes
+  the application started by the signed Tauri updater and restores the
+  pre-update snapshot if startup health fails. The updater's minisign
+  verification is unchanged.
 
 **Destructive operations**
 - MCP `memory_delete` and the desktop `delete_memory` command require
@@ -133,6 +141,9 @@ actually implements it.
   swayed by hostile data.
 - The heuristic tokenizer is an estimate, not an exact token count.
 - Audit entries are not tamper-evident.
+- Update recovery metadata is not cryptographically authenticated. The local
+  OS user is trusted; hash verification and path confinement protect against
+  corruption and redirection, not against a same-user attacker.
 
 ## Verification
 

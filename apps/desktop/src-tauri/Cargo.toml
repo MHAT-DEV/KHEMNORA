@@ -20,6 +20,7 @@ serde_json = "1"
 semver = "1"
 ureq = { version = "2", features = ["json"] }
 khemnora-core = { path = "../../../crates/khemnora-core" }
+khemnora-supervisor = { path = "../../../crates/khemnora-supervisor" }
 
 [dev-dependencies]
 tempfile = "3"

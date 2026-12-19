@@ -179,10 +179,16 @@ fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> 
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app_state = AppState::from_default_vault();
+    let vault_open = app_state.is_open();
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(AppState::from_default_vault())
+        .manage(app_state)
         .manage(updater::UpdateState::default())
+        .setup(move |_app| {
+            updater::record_startup_health(vault_open);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             open_vault,
             vault_info,
@@ -213,6 +219,13 @@ pub fn run() {
             updater::install_update,
             updater::restart_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running KHEMNORA");
+        .build(tauri::generate_context!())
+        .expect("error while building KHEMNORA");
+    app.run(|_app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            // A deliberate quit during the post-update stabilization window
+            // must not be mistaken for a crash.
+            updater::record_clean_exit();
+        }
+    });
 }

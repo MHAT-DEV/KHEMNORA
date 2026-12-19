@@ -46,9 +46,15 @@ same database.
 - **GitHub update channel**: Stable and Beta channels backed by GitHub Releases,
   with signed Tauri updater artifacts, download progress, explicit install
   consent and no forced restart.
+- **Supervised updates and rollback**: before a Windows update installs, the
+  application snapshots its installation and starts an independent supervisor.
+  The supervisor verifies the new version's startup health, restores the
+  previous binaries on failure, resumes after a reboot and blocks a repeated
+  bad update. Recovery state is separate from the vault.
 - **Independent recovery**: `khem recovery` inspects vault integrity, verifies
   backups, restores a selected verified backup while preserving the replaced
-  vault, and exports diagnostics without needing the desktop app.
+  vault, exports diagnostics without needing the desktop app, and reports or
+  repairs application update transactions with `khem recovery app`.
 - **Local-first security**: no telemetry, no listening sockets, credentials from
   the environment, audited writes, atomic verified backups, a restore that
   preserves the replaced vault, and explicit confirmation for destructive
@@ -181,6 +187,7 @@ khem audit --limit 20
 khem backup --to D:\backups\khemnora.db
 khem recovery status
 khem recovery verify D:\backups\khemnora.db
+khem recovery app status
 khem restore --from D:\backups\khemnora.db --yes   # keeps the replaced vault
 ```
 
@@ -237,9 +244,9 @@ npm test
 npm run build
 ```
 
-Verified results for v0.1.0:
+Verified results for the current tree:
 
-- **220 Rust tests** and **30 frontend tests** pass; Clippy and rustfmt are
+- **253 Rust tests** and **30 frontend tests** pass; Clippy and rustfmt are
   clean; the TypeScript/Vite production build succeeds.
 - Retrieval quality harness: recall 1.00 across 7 ground-truth queries at k=5;
   context assembly used 32% of the corpus tokens at a 400-token budget.
@@ -247,6 +254,9 @@ Verified results for v0.1.0:
   reindex 728 ms; verified backup 57 ms.
 - Migration v1→v3 and v2→v3 upgrades, backup/restore, and WAL-concurrent backup
   are covered by tests.
+- Supervisor rollback is covered by process-level tests: commit, crash rollback,
+  hung-process termination, wrong-version rejection, tampered-snapshot refusal,
+  concurrency lock, cancel-before-install, blocked retry and vault preservation.
 - Windows release packaging (`scripts/package-windows.ps1 -SkipTests`) produced
   the CLI, desktop executable, MSI and NSIS installer in `dist/release/`.
 - The desktop GUI is verified by its production build, component tests and Rust
