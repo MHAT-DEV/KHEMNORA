@@ -20,6 +20,8 @@ pub mod provider;
 pub mod retrieval;
 pub mod tokens;
 
+mod text;
+
 pub use agent::{AgentApi, AgentIdentity, RememberOutcome};
 pub use ai::{
     analyze_contradictions, consolidate_memories, extract_memories, suggest_relationships,

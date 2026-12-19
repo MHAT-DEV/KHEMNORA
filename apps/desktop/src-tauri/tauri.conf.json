@@ -26,6 +26,26 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.ico"]
+    "createUpdaterArtifacts": true,
+    "publisher": "KHEMNORA contributors",
+    "copyright": "Copyright (c) 2026 KHEMNORA contributors",
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first AI memory and knowledge OS",
+    "longDescription": "KHEMNORA is a local-first AI memory and knowledge infrastructure system: one SQLite vault shared by the CLI, MCP server, Agent API and desktop Knowledge OS.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdGQzhFRkY3OEM3NDA3QjYKUldTMkIzU005Ky9JZit1R1QySm9vMDI2SEg2dE1NRmxxQndrY2RNWHQxTjBBSkpjTzFMTWxBMGEK",
+      "endpoints": [
+        "https://github.com/MHAT-DEV/KHEMNORA/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

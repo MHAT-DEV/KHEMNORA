@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
+import iconUrl from "./assets/khemnora-icon.svg";
 import { NavigationProvider } from "./components/navigation";
+import { LanguageProvider, useI18n } from "./i18n";
+import { ThemeProvider, useTheme } from "./theme";
+import { UpdateProvider, useUpdates } from "./updates";
 import type { VaultInfo } from "./types";
 import AgentActivity from "./pages/AgentActivity";
 import ContextBuilder from "./pages/ContextBuilder";
@@ -17,16 +21,16 @@ import Timeline from "./pages/Timeline";
 // src/pages/<Name>.tsx. Add pages here; do not rename existing ones.
 
 const navigation = [
-  { id: "dashboard", label: "Dashboard", icon: "◈", page: Dashboard },
-  { id: "memories", label: "Memory Explorer", icon: "◇", page: MemoryExplorer },
-  { id: "knowledge", label: "Knowledge", icon: "▤", page: KnowledgeBrowser },
-  { id: "search", label: "Search", icon: "⌕", page: SearchExplorer },
-  { id: "graph", label: "Graph", icon: "⬡", page: GraphViewer },
-  { id: "timeline", label: "Timeline", icon: "⏱", page: Timeline },
-  { id: "context", label: "Context Builder", icon: "✧", page: ContextBuilder },
-  { id: "projects", label: "Projects", icon: "▦", page: ProjectWorkspace },
-  { id: "activity", label: "Agent Activity", icon: "◎", page: AgentActivity },
-  { id: "settings", label: "Settings", icon: "⚙", page: Settings },
+  { id: "dashboard", labelKey: "nav.dashboard", icon: "◈", page: Dashboard },
+  { id: "memories", labelKey: "nav.memories", icon: "◇", page: MemoryExplorer },
+  { id: "knowledge", labelKey: "nav.knowledge", icon: "▤", page: KnowledgeBrowser },
+  { id: "search", labelKey: "nav.search", icon: "⌕", page: SearchExplorer },
+  { id: "graph", labelKey: "nav.graph", icon: "⬡", page: GraphViewer },
+  { id: "timeline", labelKey: "nav.timeline", icon: "⏱", page: Timeline },
+  { id: "context", labelKey: "nav.context", icon: "✧", page: ContextBuilder },
+  { id: "projects", labelKey: "nav.projects", icon: "▦", page: ProjectWorkspace },
+  { id: "activity", labelKey: "nav.activity", icon: "◎", page: AgentActivity },
+  { id: "settings", labelKey: "nav.settings", icon: "⚙", page: Settings },
 ] as const;
 
 function vaultName(path: string): string {
@@ -35,6 +39,21 @@ function vaultName(path: string): string {
 }
 
 export default function App() {
+  return (
+    <ThemeProvider>
+      <LanguageProvider>
+        <UpdateProvider>
+          <AppShell />
+        </UpdateProvider>
+      </LanguageProvider>
+    </ThemeProvider>
+  );
+}
+
+function AppShell() {
+  const { t } = useI18n();
+  const { available } = useUpdates();
+  const { resolved } = useTheme();
   const [activeId, setActiveId] = useState<string>("dashboard");
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [vaultError, setVaultError] = useState<string | null>(null);
@@ -64,6 +83,11 @@ export default function App() {
     void loadVault();
   }, [loadVault]);
 
+  // Keep the native window chrome in step with the webview theme.
+  useEffect(() => {
+    void api.setWindowTheme?.(resolved)?.catch(() => {});
+  }, [resolved]);
+
   const active = navigation.find((item) => item.id === activeId) ?? navigation[0];
   const ActivePage = active.page;
   const navigationValue = useMemo(
@@ -74,16 +98,26 @@ export default function App() {
   return (
     <NavigationProvider value={navigationValue}>
       <div className="app-shell">
+        {vaultLoading && !vault && !vaultError ? (
+          <div className="splash" role="status" aria-live="polite">
+            <img className="splash-logo" src={iconUrl} alt="" />
+            <div className="splash-name">KHEMNORA</div>
+            <div className="splash-sub">{t("app.brandSub")}</div>
+            <div className="splash-status">{t("shell.openingVault")}</div>
+          </div>
+        ) : null}
         <aside className={`sidebar${menuOpen ? " open" : ""}`}>
           <div className="brand">
-            <div className="brand-mark">◆</div>
+            <div className="brand-mark">
+              <img className="brand-logo" src={iconUrl} alt="" />
+            </div>
             <div>
               <div className="brand-name">KHEMNORA</div>
-              <div className="brand-sub">Memory &amp; Knowledge OS</div>
+              <div className="brand-sub">{t("app.brandSub")}</div>
             </div>
           </div>
 
-          <nav className="nav" aria-label="Primary">
+          <nav className="nav" aria-label={t("nav.primary")}>
             {navigation.map((item) => (
               <button
                 key={item.id}
@@ -98,10 +132,28 @@ export default function App() {
                 <span className="nav-icon" aria-hidden="true">
                   {item.icon}
                 </span>
-                {item.label}
+                {t(item.labelKey)}
               </button>
             ))}
           </nav>
+
+          {available ? (
+            <button
+              type="button"
+              className="update-strip"
+              onClick={() => {
+                setActiveId("settings");
+                setMenuOpen(false);
+              }}
+            >
+              <span className="status-dot ok" aria-hidden="true" />
+              <span>
+                {t("settings.updates.availableShort", {
+                  version: available.version,
+                })}
+              </span>
+            </button>
+          ) : null}
 
           <div
             className={`vault-strip${vault ? " is-ready" : vaultError ? " is-error" : ""}`}
@@ -118,12 +170,15 @@ export default function App() {
                     {vaultName(vault.vaultDir)}
                   </span>
                   <span className="vault-meta">
-                    {vault.stats.memories_active} memories · {vault.stats.documents} docs
+                    {t("shell.memoriesDocs", {
+                      memories: vault.stats.memories_active,
+                      documents: vault.stats.documents,
+                    })}
                   </span>
                 </>
               ) : vaultError ? (
                 <>
-                  <span className="vault-name">Vault unavailable</span>
+                  <span className="vault-name">{t("shell.vaultUnavailable")}</span>
                   <span className="vault-error" title={vaultError}>
                     {vaultError}
                   </span>
@@ -133,11 +188,11 @@ export default function App() {
                     onClick={() => void loadVault()}
                     disabled={vaultLoading}
                   >
-                    {vaultLoading ? "Retrying…" : "Retry"}
+                    {vaultLoading ? t("shell.retrying") : t("shell.retry")}
                   </button>
                 </>
               ) : (
-                <span className="vault-meta">Opening vault…</span>
+                <span className="vault-meta">{t("shell.openingVault")}</span>
               )}
             </div>
           </div>
@@ -147,7 +202,7 @@ export default function App() {
           <button
             type="button"
             className="sidebar-scrim"
-            aria-label="Close navigation"
+            aria-label={t("shell.closeNavigation")}
             onClick={() => setMenuOpen(false)}
           />
         ) : null}
@@ -157,25 +212,27 @@ export default function App() {
             <button
               type="button"
               className="icon-button menu-toggle"
-              aria-label="Open navigation"
+              aria-label={t("shell.openNavigation")}
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen(true)}
             >
               ☰
             </button>
-            <div className="topbar-title">{active.label}</div>
+            <div className="topbar-title">{t(active.labelKey)}</div>
             <div className="topbar-meta">
               {vault ? (
                 <>
                   <span className="topbar-path mono" title={vault.vaultDir}>
                     {vault.vaultDir}
                   </span>
-                  <span className="badge badge-neutral">schema v{vault.schemaVersion}</span>
+                  <span className="badge badge-neutral">
+                    {t("shell.schema", { version: vault.schemaVersion })}
+                  </span>
                 </>
               ) : vaultError ? (
-                <span className="badge badge-bad">vault offline</span>
+                <span className="badge badge-bad">{t("shell.vaultOffline")}</span>
               ) : (
-                <span className="badge badge-neutral">connecting…</span>
+                <span className="badge badge-neutral">{t("shell.connecting")}</span>
               )}
             </div>
           </header>

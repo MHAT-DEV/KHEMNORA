@@ -336,6 +336,16 @@ impl Store {
             tx.commit()?;
             return Ok(false);
         }
+        // FTS rows have no foreign keys; remove them in the same transaction so
+        // a deleted memory can never keep matching searches.
+        let has_fts: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_fts {
+            tx.execute("DELETE FROM memory_fts WHERE memory_id = ?1", [id])?;
+        }
         tx.execute("DELETE FROM memories WHERE id = ?1", [id])?;
         audit(
             &tx,

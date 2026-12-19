@@ -47,10 +47,10 @@ actually implements it.
 | K-03 | Medium | Fixed | AI prompts embedded memories and documents with no data framing, so injected text could read as instructions. Untrusted text is now wrapped in `<untrusted-data>` delimiters, delimiter text inside the content is escaped, and every system prompt states that the block is data, never instructions. |
 | K-04 | Low | Fixed | `verify_backup` opened the database read-write, which could create or modify a file at a wrong path. It now opens read-only. |
 | K-05 | Low | Fixed | `Config::save` wrote `config.toml` in place; a crash could truncate it. It now writes a sibling temp file and renames it into place. |
-| K-06 | Medium | Accepted | The desktop `delete_memory` Tauri command permanently deletes without a backend confirmation flag, unlike MCP and CLI. No UI page calls it today (only the `api.ts` wrapper exists); when wired, the UI must confirm. The desktop webview is trusted local app code, the action is audited, and archive (the reversible path) is confirmed in the UI. |
+| K-06 | Medium | Fixed | The desktop `delete_memory` Tauri command permanently deletes without a backend confirmation flag, unlike MCP and CLI. The command now requires `confirm: true` (the `api.ts` wrapper defaults to `false`), and the reversible archive path stays confirmed in the UI. |
 | K-07 | Low | Accepted | `CompletionRequest` derives `Debug` and contains prompt text, which may include vault content. No production code logs requests; it is a developer/test convenience. |
 | K-08 | Low | Accepted | MCP string arguments and input lines have no size cap. The stdio client is a local process running as the same user, so this is a local denial-of-service at most, not a privilege boundary. |
-| K-09 | Low | Accepted | `add_document` and `create_relationship` insert the row and the audit entry without one shared transaction. A crash between them can lose an audit entry, not the data. (Files outside this review's edit scope.) |
+| K-09 | Low | Fixed | `add_document` and `create_relationship` used to insert the row and the audit entry without one shared transaction. Both now run inside a transaction, so a crash cannot separate the data from its audit entry. |
 | K-10 | Info | Accepted | The API key lives in an environment variable and process memory in plaintext; there is no OS keyring integration. This is the documented storage policy: environment only, never the vault. |
 | K-11 | Low | Accepted | Backups are plain SQLite files and vault file permissions are OS defaults. Backups protect against loss and corruption, not against an attacker with local file access. Encryption at rest is not implemented. |
 | K-12 | Low | Accepted | The MCP server has no authentication; stdio transport inherits the launching user's privileges. Authorization is the OS user boundary. |
@@ -87,8 +87,8 @@ actually implements it.
 - Config writes are atomic (temp file + rename).
 
 **Destructive operations**
-- MCP `memory_delete` requires `confirm: true`.
-- CLI deletes (`doc`, `mem`, `entity`, `rel`) require `--yes`.
+- MCP `memory_delete` and the desktop `delete_memory` command require
+  `confirm: true`; CLI deletes (`doc`, `mem`, `entity`, `rel`) require `--yes`.
 - Merge archives the source instead of deleting it; archive/restore keep
   revision history.
 - Permanent deletes write an audit entry.
@@ -99,7 +99,17 @@ actually implements it.
 - Mutating memory operations run in transactions that also write revisions and
   audit entries; revisions snapshot every change.
 - Migrations are forward-only, each applied in its own transaction and
-  recorded in `schema_migrations`.
+  recorded in `schema_migrations`. A migration commits only after
+  `PRAGMA quick_check` and `PRAGMA foreign_key_check` pass. A vault from a newer
+  build, or one with a gap in its migration history, is refused rather than
+  opened.
+- Backups are written to a hidden temporary file, integrity-checked (including
+  foreign keys), fsynced, then published atomically without overwriting an
+  existing file. An interrupted backup leaves no partial destination.
+- `khem restore` verifies the source, refuses while another connection holds
+  the vault, moves the current vault intact to
+  `khemnora.db.pre-restore-<timestamp>`, and rolls back to it if the restored
+  database cannot be migrated.
 - All SQL uses bound parameters.
 
 **Network exposure**

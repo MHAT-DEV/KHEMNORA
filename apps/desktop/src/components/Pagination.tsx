@@ -1,4 +1,5 @@
 import { Button } from "./ui";
+import { useI18n } from "../i18n";
 
 export function Pagination({
   offset,
@@ -17,19 +18,24 @@ export function Pagination({
   onNext: () => void;
   disabled?: boolean;
 }) {
+  const { t } = useI18n();
   const page = Math.floor(offset / limit) + 1;
   const first = count === 0 ? 0 : offset + 1;
   const last = offset + count;
 
   return (
     <div className="pagination">
-      <span className="muted">{count === 0 ? "No results" : `Page ${page} · ${first}–${last}`}</span>
+      <span className="muted">
+        {count === 0
+          ? t("common.noResults")
+          : t("common.page", { page, first, last })}
+      </span>
       <div className="pagination-actions">
         <Button variant="ghost" onClick={onPrev} disabled={disabled || offset === 0}>
-          Previous
+          {t("common.previous")}
         </Button>
         <Button variant="ghost" onClick={onNext} disabled={disabled || !hasMore}>
-          Next
+          {t("common.next")}
         </Button>
       </div>
     </div>

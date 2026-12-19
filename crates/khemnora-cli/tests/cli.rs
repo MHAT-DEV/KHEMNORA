@@ -112,6 +112,69 @@ fn init_add_and_list_round_trip() {
 }
 
 #[test]
+fn recovery_status_verify_and_restore() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let backup = dir.path().join("recovery-backup.db");
+
+    assert!(run(&vault, &["init"]).status.success());
+    assert!(run(&vault, &["mem", "add", "semantic", "kept in recovery"])
+        .status
+        .success());
+    let saved = run(&vault, &["backup", "--to", backup.to_str().unwrap()]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(run(&vault, &["mem", "add", "semantic", "written later"])
+        .status
+        .success());
+
+    let status = run(&vault, &["--json", "recovery", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let text = stdout(&status);
+    assert!(text.contains("\"integrity_ok\": true"), "{text}");
+    assert!(text.contains("\"schema_version\": 3"), "{text}");
+
+    let verify = run(
+        &vault,
+        &["--json", "recovery", "verify", backup.to_str().unwrap()],
+    );
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("\"verified\": true"));
+
+    let refused = run(&vault, &["recovery", "restore", backup.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("--yes"), "{}", stderr(&refused));
+
+    let restored = run(
+        &vault,
+        &["recovery", "restore", backup.to_str().unwrap(), "--yes"],
+    );
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert!(
+        stdout(&restored).contains("previous vault"),
+        "{}",
+        stdout(&restored)
+    );
+
+    let list = run(&vault, &["mem", "list"]);
+    let text = stdout(&list);
+    assert!(text.contains("kept in recovery"), "{text}");
+    assert!(!text.contains("written later"), "{text}");
+
+    let diagnose = run(
+        &vault,
+        &[
+            "recovery",
+            "diagnose",
+            "--to",
+            dir.path().join("diagnostics.json").to_str().unwrap(),
+        ],
+    );
+    assert!(diagnose.status.success(), "{}", stderr(&diagnose));
+    let report = std::fs::read_to_string(dir.path().join("diagnostics.json")).expect("report");
+    assert!(report.contains("\"integrity_ok\": true"), "{report}");
+}
+
+#[test]
 fn uninitialized_vault_hint_names_khem() {
     let dir = TempDir::new().expect("tempdir");
     let vault = dir.path().join("missing");
@@ -120,4 +183,42 @@ fn uninitialized_vault_hint_names_khem() {
     let text = stderr(&output);
     assert!(text.contains("khem init"), "{text}");
     assert!(!text.contains("khemnora init"), "{text}");
+}
+
+#[test]
+fn backup_and_restore_round_trip_requires_confirmation() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let backup = dir.path().join("vault-backup.db");
+
+    assert!(run(&vault, &["init"]).status.success());
+    let add = run(&vault, &["mem", "add", "semantic", "kept by the backup"]);
+    assert!(add.status.success(), "{}", stderr(&add));
+    let saved = run(&vault, &["backup", "--to", backup.to_str().unwrap()]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+
+    let add = run(
+        &vault,
+        &["mem", "add", "semantic", "written after the backup"],
+    );
+    assert!(add.status.success(), "{}", stderr(&add));
+
+    // Replacing a vault needs explicit confirmation.
+    let refused = run(&vault, &["restore", "--from", backup.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("--yes"), "{}", stderr(&refused));
+    let still_there = run(&vault, &["mem", "list"]);
+    assert!(stdout(&still_there).contains("written after the backup"));
+
+    let restored = run(
+        &vault,
+        &["restore", "--from", backup.to_str().unwrap(), "--yes"],
+    );
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert!(stdout(&restored).contains("previous vault"));
+
+    let list = run(&vault, &["mem", "list"]);
+    let text = stdout(&list);
+    assert!(text.contains("kept by the backup"), "{text}");
+    assert!(!text.contains("written after the backup"), "{text}");
 }

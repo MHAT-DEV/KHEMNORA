@@ -14,7 +14,7 @@ use crate::models::Memory;
 use crate::now_rfc3339;
 
 /// Bump when the indexed text layout changes so stale hashes invalidate.
-const INDEX_FORMAT_VERSION: &str = "khemnora-index-v1";
+const INDEX_FORMAT_VERSION: &str = "khemnora-index-v2";
 
 /// Summary of one indexing pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -81,15 +81,17 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
                 "DELETE FROM memory_fts WHERE memory_id = ?1",
                 [memory.id.as_str()],
             )?;
+            // FTS is derived data: Thai runs are bigram-expanded so the
+            // unsegmented script can match substrings. The memory itself keeps
+            // the original text untouched.
+            let content = crate::text::segment_for_fts(&memory.content);
+            let abstraction =
+                crate::text::segment_for_fts(memory.abstraction.as_deref().unwrap_or(""));
+            let tags = crate::text::segment_for_fts(&memory.tags.join(" "));
             conn.execute(
                 "INSERT INTO memory_fts (memory_id, content, abstraction, tags) \
                  VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    memory.id,
-                    memory.content,
-                    memory.abstraction.as_deref().unwrap_or(""),
-                    memory.tags.join(" "),
-                ],
+                params![memory.id, content, abstraction, tags],
             )?;
             conn.execute(
                 "INSERT INTO search_index (memory_id, content_hash, indexed_at) \
@@ -360,8 +362,9 @@ mod tests {
         assert_eq!(count(&store, "memory_fts"), 2);
 
         assert!(store.delete_memory(&drop.id, "test").unwrap());
-        // FTS is not protected by foreign keys, so the row survives until reindex.
-        assert_eq!(count(&store, "memory_fts"), 2);
+        // FTS is not protected by foreign keys, so delete_memory removes its
+        // rows explicitly in the same transaction.
+        assert_eq!(count(&store, "memory_fts"), 1);
 
         let report = store.reindex(&embedder).unwrap();
         assert_eq!(
@@ -482,12 +485,18 @@ mod tests {
     }
 
     #[test]
-    fn thai_and_english_content_is_indexed_verbatim() {
+    fn thai_content_is_preserved_and_bigram_indexed() {
         let mut store = store();
         let content = "จดจำบริบท memory persists across sessions";
         let memory = create(&mut store, content);
         store.reindex(&HashingEmbedder::default()).unwrap();
 
+        // The authoritative memory keeps the original text.
+        let loaded = store.get_memory(&memory.id).unwrap().unwrap();
+        assert_eq!(loaded.content, content);
+
+        // The derived FTS row is bigram-expanded for the Thai run, and keeps
+        // the English words intact.
         let (stored_content, stored_tags): (String, String) = store
             .conn
             .query_row(
@@ -496,7 +505,8 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(stored_content, content);
+        assert!(stored_content.starts_with("จด ดจ จำ"), "{stored_content}");
+        assert!(stored_content.contains("memory persists across sessions"));
         assert_eq!(stored_tags, "");
     }
 }

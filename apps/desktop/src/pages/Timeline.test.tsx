@@ -61,8 +61,8 @@ describe("Timeline", () => {
     expect(entries).toHaveLength(3);
     expect(entries[0].textContent).toContain("Second day note");
 
-    expect(await screen.findByText("semantic")).toBeInTheDocument();
-    expect(screen.getByText("inference")).toBeInTheDocument();
+    expect(await screen.findByText("Semantic")).toBeInTheDocument();
+    expect(screen.getByText("Inference")).toBeInTheDocument();
   });
 
   it("reloads with archived memories when the toggle is enabled", async () => {

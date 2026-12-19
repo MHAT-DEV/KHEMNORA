@@ -1,18 +1,22 @@
 # KHEMNORA 0.1.0 - Known Limitations
 
 Honest limits of the 0.1.0 Windows release (schema version 3), observed or
-documented in this repository as of 2026-12-19.
+documented in this repository as of 2026-12-20.
 
 ## Retrieval and embeddings
 
 - Embeddings are **lexical feature hashing** (`HashingEmbedder`: hashed words and
   character trigrams), not neural semantic embeddings. Paraphrases with no
-  shared vocabulary may not be retrieved through the vector channel.
+  shared vocabulary may not be retrieved through the vector channel. The
+  `Embedder` trait is the provider seam, but no Ollama or OpenAI-compatible
+  embedding provider is wired into the CLI or desktop yet.
 - There is **no ANN index**. Dense vector search scans the candidate embeddings
   in memory; latency grows with vault size.
-- FTS5 uses the `unicode61` tokenizer, which is word-based. Thai (and other
-  unsegmented scripts) may not match substrings through the FTS channel; the
-  character-trigram vector channel is the fallback.
+- FTS5 uses the `unicode61` tokenizer, which is word-based. Thai runs are
+  bigram-expanded in the derived FTS index and in queries, so unsegmented Thai
+  substrings can match without a dictionary; this is not linguistic word
+  segmentation and can produce false positives. The character-trigram vector
+  channel remains the fallback for single characters and mixed scripts.
 - Graph-enhanced search expands through entities of top hits. Entity
   resolution is exact/alias based: ambiguous matches are an error, not a guess,
   and there is no fuzzy or embedding-based name resolution.
@@ -38,6 +42,18 @@ documented in this repository as of 2026-12-19.
   fail with a configuration error.
 
 ## Desktop GUI
+
+- **Translations are AI-generated first passes**, complete for all eight
+  languages but not reviewed by native speakers. Wording may be unnatural in
+  specialized screens. Technical identifiers, paths and user content stay
+  untranslated by design.
+- CJK and Thai rendering depends on the fonts installed in Windows. The CSS
+  lists common Windows and Noto fallbacks, but missing glyphs are possible on
+  minimal systems.
+- A Windows display-language change while the app is running may require a
+  restart to be picked up; theme changes are detected live.
+- Native OS dialogs (installers, file pickers) use the Windows language, not
+  the in-app selector.
 
 - The GUI was verified by the production build and 16 component tests, **not by
   interactive use** in this environment. Visual polish, keyboard navigation and
@@ -66,8 +82,19 @@ documented in this repository as of 2026-12-19.
 
 - **No code signing.** Windows SmartScreen may warn on first run; choose
   "More info" then "Run anyway".
-- **No auto-update mechanism.** Upgrade by replacing the executable; migrations
-  run on next open.
+- **Update channel is new in this build.** The previously released 0.1.0 has no
+  updater, so moving from it to a newer release is a manual install. Updates
+  work from the first release that contains this updater onward.
+- **No auto-update verification yet.** No GitHub Actions signing secret is
+  configured, the release workflow has not run, and no newer release exists to
+  update from. Updater download and signature checks are tested locally
+  (`updater_download.rs`, `updater_signature.rs`). See
+  [`UPDATES.md`](UPDATES.md). There is **no automatic rollback** of a failed
+  update; keep a vault backup.
+- Recovery is CLI-first (`khem recovery`). There is no separate branded recovery
+  window that starts when the desktop application cannot, and automatic
+  restoration of application binaries is not implemented. See
+  [`RECOVERY.md`](RECOVERY.md).
 - Only **Windows x64** is built and verified. ARM64 Windows, Linux and macOS are
   not validated.
 - Installers use the default WebView2 bootstrapper: installing on a machine
@@ -83,12 +110,15 @@ documented in this repository as of 2026-12-19.
   treated as untrusted by agents.
 - The API key is read from an environment variable; there is no Windows
   Credential Manager/keyring integration.
-- Backups are **manual** (`khem backup --to ...`): no scheduling,
-  retention policy or automatic verification job. There is no vault-restore
-  command (`khem mem restore` only un-archives a memory); restore means
-  copying the snapshot back as `khemnora.db` while the app is closed.
-- Backups were verified while a second connection was open, but no crash/fail
-  injection testing was performed during backup.
+- Backups are **manual** (`khem backup --to ...`): no scheduling, rotation or
+  retention policy yet. `khem restore --from <backup> --yes` validates the
+  snapshot, keeps the replaced vault as `khemnora.db.pre-restore-<timestamp>`,
+  and rolls back if the restored vault cannot be migrated. Close the desktop
+  app and every CLI/MCP process before restoring; restore refuses while another
+  connection holds the vault.
+- Backup publication is atomic and verified, and a stale temporary file from an
+  interrupted backup does not block the next one. No OS-level crash or
+  power-loss injection has been performed.
 - Prompt-injection defenses are design-level (tool output is data, destructive
   operations require confirmation), not a sandbox. Running an agent with write
   access to a vault is a trust decision.

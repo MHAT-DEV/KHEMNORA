@@ -1,4 +1,6 @@
-use khemnora_core::{MemoryFilter, MemoryKind, NewEntity, NewMemory, NewRelationship, Store};
+use khemnora_core::{
+    MemoryFilter, MemoryKind, NewDocument, NewEntity, NewMemory, NewRelationship, Store,
+};
 
 fn setup() -> Store {
     let mut store = Store::open_in_memory().expect("open store");
@@ -170,11 +172,41 @@ fn merge_memories_preserves_evidence() {
     source_new.tags = vec!["naming".into(), "project".into()];
     let source = store.create_memory(&source_new, "test").unwrap();
 
+    // Evidence and graph links attached to the source.
+    let document = store
+        .add_document(&NewDocument::new("naming notes", "the source text"), "test")
+        .unwrap();
+    store
+        .attach_source(
+            &source.id,
+            Some(&document.id),
+            Some("line 4"),
+            Some("quote"),
+            "test",
+        )
+        .unwrap();
+    let entity_id = entity(&mut store, "KHEMNORA", "project", &[]);
+    store
+        .link_memory_entity(&source.id, &entity_id, "subject", "test")
+        .unwrap();
+
     let merged = store
         .merge_memories(&source.id, &target.id, Some("consolidated"), "test")
         .unwrap();
     assert_eq!(merged.id, target.id);
     assert_eq!(merged.tags, vec!["naming", "project"]);
+
+    // The surviving memory owns the source's provenance, and the archived
+    // source still keeps its own rows.
+    let target_sources = store.memory_sources(&target.id).unwrap();
+    assert_eq!(target_sources.len(), 1);
+    assert_eq!(
+        target_sources[0].document_id.as_deref(),
+        Some(document.id.as_str())
+    );
+    assert_eq!(store.memory_sources(&source.id).unwrap().len(), 1);
+    let target_entities = store.memory_entities(&target.id).unwrap();
+    assert!(target_entities.iter().any(|entity| entity.id == entity_id));
 
     let archived_source = store.get_memory(&source.id).unwrap().unwrap();
     assert!(archived_source.archived_at.is_some());
@@ -210,6 +242,32 @@ fn duplicate_detection_normalizes_content() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].memories.len(), 2);
     assert_eq!(groups[0].normalized, "hello world");
+}
+
+#[test]
+fn repeated_memory_link_is_idempotent_and_audited_once() {
+    let mut store = setup();
+    let a = store.create_memory(&memory("first fact"), "test").unwrap();
+    let b = store.create_memory(&memory("second fact"), "test").unwrap();
+
+    let first = store
+        .link_memories(&a.id, &b.id, "related", "test")
+        .unwrap();
+    let second = store
+        .link_memories(&b.id, &a.id, "related", "test")
+        .unwrap();
+
+    // Symmetric links are canonicalized, so the same pair is stored once.
+    assert_eq!(first.from_memory_id, second.from_memory_id);
+    assert_eq!(first.created_at, second.created_at);
+    assert_eq!(store.memory_links(&a.id).unwrap().len(), 1);
+    let link_audits = store
+        .audit_entries(100)
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.action == "memory.link")
+        .count();
+    assert_eq!(link_audits, 1);
 }
 
 #[test]

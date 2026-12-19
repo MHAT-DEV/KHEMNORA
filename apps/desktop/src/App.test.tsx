@@ -12,6 +12,7 @@ const apiMock = vi.hoisted(() => ({
   listMemories: vi.fn(),
   listDocuments: vi.fn(),
   search: vi.fn(),
+  checkUpdate: vi.fn(),
 }));
 
 vi.mock("./api", () => ({ api: apiMock }));
@@ -36,12 +37,18 @@ const vault: VaultInfo = {
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     apiMock.openVault.mockResolvedValue(vault);
     apiMock.vaultInfo.mockResolvedValue(vault);
     apiMock.stats.mockResolvedValue(stats);
     apiMock.listAudit.mockResolvedValue([]);
     apiMock.listMemories.mockResolvedValue([]);
     apiMock.listDocuments.mockResolvedValue([]);
+    apiMock.checkUpdate.mockResolvedValue({
+      currentVersion: "0.1.0",
+      channel: "stable",
+      available: null,
+    });
   });
 
   it("shows the active vault and switches pages via the sidebar", async () => {

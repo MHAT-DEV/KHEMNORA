@@ -11,6 +11,7 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
+import { useI18n, type I18nValue } from "../i18n";
 import "./workspace.css";
 
 const PAGE_SIZES = [10, 20, 50];
@@ -59,10 +60,13 @@ function dayKey(iso: string): string {
   return new Date(time).toISOString().slice(0, 10);
 }
 
-function formatDay(key: string): string {
-  if (key === "unknown") return "Unknown date";
-  const date = new Date(`${key}T00:00:00Z`);
-  return date.toLocaleDateString(undefined, {
+function formatDay(
+  key: string,
+  formatDate: I18nValue["date"],
+  unknownLabel: string,
+): string {
+  if (key === "unknown") return unknownLabel;
+  return formatDate(`${key}T00:00:00Z`, {
     weekday: "short",
     year: "numeric",
     month: "short",
@@ -71,16 +75,13 @@ function formatDay(key: string): string {
   });
 }
 
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function formatTime(iso: string, formatDate: I18nValue["date"]): string {
+  if (Number.isNaN(Date.parse(iso))) return iso;
+  return formatDate(iso, { hour: "2-digit", minute: "2-digit" });
 }
 
 export default function Timeline() {
+  const { t, date, number } = useI18n();
   const [memories, setMemories] = useState<Memory[]>([]);
   const [limit, setLimit] = useState(20);
   const [offset, setOffset] = useState(0);
@@ -126,9 +127,13 @@ export default function Timeline() {
   return (
     <>
       <PageHeader
-        title="Timeline"
-        subtitle="Memory history in chronological order."
-        actions={<Badge tone="info">page {Math.floor(offset / limit) + 1}</Badge>}
+        title={t("timeline.title")}
+        subtitle={t("timeline.subtitle")}
+        actions={
+          <Badge tone="info">
+            {t("timeline.page", { page: Math.floor(offset / limit) + 1 })}
+          </Badge>
+        }
       />
 
       <Card>
@@ -142,9 +147,9 @@ export default function Timeline() {
                 setOffset(0);
               }}
             />
-            Include archived
+            {t("common.includeArchived")}
           </label>
-          <Field label="Page size">
+          <Field label={t("common.pageSize")}>
             <select
               value={limit}
               onChange={(event) => {
@@ -165,32 +170,36 @@ export default function Timeline() {
               disabled={offset === 0 || loading}
               onClick={() => setOffset(Math.max(0, offset - limit))}
             >
-              Previous
+              {t("common.previous")}
             </Button>
             <Button
               variant="ghost"
               disabled={loading || memories.length < limit}
               onClick={() => setOffset(offset + limit)}
             >
-              Next
+              {t("common.next")}
             </Button>
           </div>
         </div>
       </Card>
 
       <Card
-        title="History"
-        actions={<Badge tone="info">{memories.length} shown</Badge>}
+        title={t("timeline.history")}
+        actions={
+          <Badge tone="info">
+            {t("common.shown", { count: memories.length })}
+          </Badge>
+        }
       >
-        {loading ? <Loading label="Loading timeline…" /> : null}
+        {loading ? <Loading label={t("timeline.loading")} /> : null}
         {error ? <ErrorBanner message={error} /> : null}
         {!loading && !error && memories.length === 0 ? (
           <EmptyState
-            title="No memories"
+            title={t("timeline.emptyTitle")}
             description={
               includeArchived
-                ? "Nothing in this vault yet."
-                : "No active memories. Try including archived."
+                ? t("timeline.emptyArchived")
+                : t("timeline.emptyActive")
             }
           />
         ) : null}
@@ -202,7 +211,9 @@ export default function Timeline() {
                 key={key}
                 data-testid="timeline-group"
               >
-                <h3 className="timeline-date">{formatDay(key)}</h3>
+                <h3 className="timeline-date">
+                  {formatDay(key, date, t("common.unknownDate"))}
+                </h3>
                 {items.map((memory) => (
                   <article
                     key={memory.id}
@@ -210,14 +221,23 @@ export default function Timeline() {
                     data-testid="timeline-entry"
                   >
                     <div className="timeline-meta">
-                      <Badge tone={kindTone(memory.kind)}>{memory.kind}</Badge>
-                      <Badge tone={verificationTone(memory.verification)}>
-                        {memory.verification}
+                      <Badge tone={kindTone(memory.kind)}>
+                        {t(`memoryKind.${memory.kind}`)}
                       </Badge>
-                      <span>{formatTime(memory.created_at)}</span>
-                      <span>· importance {memory.importance.toFixed(2)}</span>
+                      <Badge tone={verificationTone(memory.verification)}>
+                        {t(`verification.${memory.verification}`)}
+                      </Badge>
+                      <span>{formatTime(memory.created_at, date)}</span>
+                      <span>
+                        {t("timeline.importance", {
+                          importance: number(memory.importance, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          }),
+                        })}
+                      </span>
                       {memory.archived_at ? (
-                        <Badge tone="warn">archived</Badge>
+                        <Badge tone="warn">{t("common.archived")}</Badge>
                       ) : null}
                     </div>
                     <div className="snippet">{memory.content}</div>

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useI18n } from "../i18n";
 
 // Shared UI primitives. Prop signatures are the contract between the app shell
 // and every page: extend by adding new components, do not change these props.
@@ -127,6 +128,7 @@ export function ErrorBanner({ message }: { message: string }) {
   );
 }
 
-export function Loading({ label = "Loading…" }: { label?: string }) {
-  return <div className="loading">{label}</div>;
+export function Loading({ label }: { label?: string }) {
+  const { t } = useI18n();
+  return <div className="loading">{label ?? t("common.loading")}</div>;
 }

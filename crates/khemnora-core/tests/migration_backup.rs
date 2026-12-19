@@ -448,3 +448,311 @@ fn backup_while_another_connection_is_open_is_consistent() {
         assert_eq!(restored_memory.tags, vec!["shared".to_string()]);
     }
 }
+
+// --------------------------------------------------- backup/restore hardening
+
+fn vault_with_memory(dir: &TempDir, name: &str, content: &str) -> (PathBuf, String) {
+    let path = dir.path().join(name).join("khemnora.db");
+    let mut store = Store::open(&path).expect("open vault");
+    store.migrate().expect("migrate");
+    let memory = store
+        .create_memory(&tagged_memory(content, &["audit"]), "test")
+        .expect("create memory");
+    (path, memory.id)
+}
+
+#[test]
+fn backup_publishes_atomically_and_leaves_no_temporary_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let (vault, _) = vault_with_memory(&dir, "vault", "atomic backup");
+    let store = Store::open(&vault).expect("open vault");
+    let destination = dir.path().join("backups").join("snapshot.db");
+
+    // A stale temporary file from an interrupted earlier backup must not block
+    // or corrupt the next attempt.
+    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    std::fs::write(
+        destination
+            .parent()
+            .unwrap()
+            .join(".snapshot.db.backup-tmp-stale"),
+        b"partial",
+    )
+    .unwrap();
+
+    let bytes = store.backup(&destination).expect("backup");
+    assert!(bytes > 0);
+    backup::verify_backup(&destination).expect("verify published backup");
+
+    let leftovers: Vec<_> = std::fs::read_dir(destination.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".snapshot.db.backup-tmp-")
+                && entry.file_name().to_string_lossy() != ".snapshot.db.backup-tmp-stale"
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "temporary backup files remain");
+}
+
+#[test]
+fn incomplete_or_corrupt_backup_is_rejected() {
+    let dir = TempDir::new().expect("tempdir");
+    let (vault, _) = vault_with_memory(&dir, "vault", "source of a good backup");
+    let store = Store::open(&vault).expect("open vault");
+    let good = dir.path().join("good.db");
+    store.backup(&good).expect("good backup");
+
+    let corrupt = dir.path().join("corrupt.db");
+    std::fs::write(&corrupt, b"this is not sqlite").unwrap();
+    assert!(backup::verify_backup(&corrupt).is_err());
+
+    let incomplete = dir.path().join("incomplete.db");
+    let bytes = std::fs::read(&good).unwrap();
+    std::fs::write(&incomplete, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(backup::verify_backup(&incomplete).is_err());
+}
+
+#[test]
+fn restore_replaces_vault_and_preserves_previous_one() {
+    let dir = TempDir::new().expect("tempdir");
+    let (source_vault, restored_id) = vault_with_memory(&dir, "source", "memory from backup");
+    let source = Store::open(&source_vault).expect("open source");
+    let backup_path = dir.path().join("restore-me.db");
+    source.backup(&backup_path).expect("backup source");
+    drop(source);
+
+    let (target_vault, previous_id) = vault_with_memory(&dir, "target", "memory to be replaced");
+
+    let outcome = backup::restore_database(&target_vault, &backup_path).expect("restore");
+    assert_eq!(
+        outcome.schema_version,
+        khemnora_core::migrations::latest_version()
+    );
+    let preserved = outcome.preserved.expect("previous vault preserved");
+    assert!(preserved.exists());
+
+    let restored = Store::open(&target_vault).expect("open restored vault");
+    assert!(restored.get_memory(&restored_id).unwrap().is_some());
+    assert!(restored.get_memory(&previous_id).unwrap().is_none());
+
+    let old = Store::open(&preserved).expect("open preserved vault");
+    assert!(old.get_memory(&previous_id).unwrap().is_some());
+    assert!(old.get_memory(&restored_id).unwrap().is_none());
+}
+
+#[test]
+fn restore_rejects_bad_backup_without_touching_vault() {
+    let dir = TempDir::new().expect("tempdir");
+    let (target_vault, previous_id) = vault_with_memory(&dir, "target", "must survive");
+
+    let corrupt = dir.path().join("corrupt.db");
+    std::fs::write(&corrupt, b"not a database").unwrap();
+    assert!(backup::restore_database(&target_vault, &corrupt).is_err());
+
+    let store = Store::open(&target_vault).expect("vault still opens");
+    assert!(store.get_memory(&previous_id).unwrap().is_some());
+}
+
+#[test]
+fn restore_rejects_backup_from_a_newer_schema() {
+    let dir = TempDir::new().expect("tempdir");
+    let (target_vault, previous_id) = vault_with_memory(&dir, "target", "must survive newer");
+
+    let newer = dir.path().join("newer.db");
+    {
+        let conn = Connection::open(&newer).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+             CREATE TABLE memories (id TEXT PRIMARY KEY);
+             INSERT INTO schema_migrations VALUES (99, 'future', '2030-01-01T00:00:00Z');",
+        )
+        .unwrap();
+    }
+    let error = backup::restore_database(&target_vault, &newer).expect_err("newer schema refused");
+    assert!(error.to_string().contains("newer"), "{error}");
+
+    let store = Store::open(&target_vault).expect("vault still opens");
+    assert!(store.get_memory(&previous_id).unwrap().is_some());
+}
+
+#[test]
+fn restore_migrates_an_older_backup() {
+    let dir = TempDir::new().expect("tempdir");
+    let legacy = legacy_vault(
+        &dir,
+        &[MIGRATION_0001, MIGRATION_0002],
+        &[(1, "initial_schema"), (2, "entities_graph")],
+        |conn| {
+            conn.execute_batch(
+                "INSERT INTO memories (id, kind, content, created_at, updated_at) \
+                 VALUES ('legacy-restore', 'semantic', 'restored from v2', \
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+            )
+            .expect("seed legacy memory");
+        },
+    );
+    let (target_vault, previous_id) = vault_with_memory(&dir, "target", "replaced by legacy");
+
+    let outcome = backup::restore_database(&target_vault, &legacy).expect("restore legacy");
+    assert_eq!(
+        outcome.schema_version,
+        khemnora_core::migrations::latest_version()
+    );
+    assert!(outcome.preserved.is_some());
+
+    let restored = Store::open(&target_vault).expect("open migrated restore");
+    assert!(restored.get_memory("legacy-restore").unwrap().is_some());
+    assert!(restored.get_memory(&previous_id).unwrap().is_none());
+    assert_eq!(
+        restored.schema_version().unwrap(),
+        khemnora_core::migrations::latest_version()
+    );
+}
+
+#[test]
+fn failed_restore_puts_the_previous_vault_back() {
+    let dir = TempDir::new().expect("tempdir");
+    let (target_vault, previous_id) = vault_with_memory(&dir, "target", "survives failed restore");
+
+    // A structurally valid backup whose recorded schema is v2, but which
+    // already contains the v3 FTS table: applying migration 3 must fail.
+    let broken = dir.path().join("broken.db");
+    {
+        let conn = Connection::open(&broken).unwrap();
+        conn.execute_batch(MIGRATION_0001).unwrap();
+        conn.execute_batch(MIGRATION_0002).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+             INSERT INTO schema_migrations VALUES (1, 'initial_schema', '2025-01-01T00:00:00Z');
+             INSERT INTO schema_migrations VALUES (2, 'entities_graph', '2025-01-01T00:00:00Z');
+             CREATE VIRTUAL TABLE memory_fts USING fts5(
+                 memory_id UNINDEXED, content, abstraction, tags,
+                 tokenize = 'unicode61 remove_diacritics 2');",
+        )
+        .unwrap();
+    }
+
+    let error = backup::restore_database(&target_vault, &broken).expect_err("restore must fail");
+    assert!(
+        error.to_string().contains("previous vault was put back"),
+        "{error}"
+    );
+
+    let store = Store::open(&target_vault).expect("previous vault still opens");
+    assert!(store.get_memory(&previous_id).unwrap().is_some());
+}
+
+#[test]
+fn restore_refuses_while_another_connection_holds_the_vault() {
+    let dir = TempDir::new().expect("tempdir");
+    let (target_vault, previous_id) = vault_with_memory(&dir, "target", "held open");
+    let (source_vault, _) = vault_with_memory(&dir, "source", "restore source");
+    let source = Store::open(&source_vault).expect("open source");
+    let backup_path = dir.path().join("in-use-backup.db");
+    source.backup(&backup_path).expect("backup source");
+    drop(source);
+
+    let reader = Connection::open(&target_vault).expect("open reader");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM memories;")
+        .expect("hold a read transaction");
+
+    let error = backup::restore_database(&target_vault, &backup_path)
+        .expect_err("restore must refuse while the vault is open");
+    assert!(error.to_string().contains("in use"), "{error}");
+
+    reader.execute_batch("ROLLBACK").expect("release reader");
+    drop(reader);
+
+    let store = Store::open(&target_vault).expect("vault still opens");
+    assert!(store.get_memory(&previous_id).unwrap().is_some());
+}
+
+#[test]
+fn restore_refuses_an_orphan_wal_without_a_database() {
+    let dir = TempDir::new().expect("tempdir");
+    let (source_vault, _) = vault_with_memory(&dir, "source", "backup content");
+    let source = Store::open(&source_vault).expect("open source");
+    let backup_path = dir.path().join("orphan-backup.db");
+    source.backup(&backup_path).expect("backup source");
+    drop(source);
+
+    let target_vault = dir.path().join("empty").join("khemnora.db");
+    std::fs::create_dir_all(target_vault.parent().unwrap()).unwrap();
+    std::fs::write(
+        target_vault.with_file_name("khemnora.db-wal"),
+        b"stray wal bytes",
+    )
+    .unwrap();
+
+    let error = backup::restore_database(&target_vault, &backup_path)
+        .expect_err("orphan sidecar must be refused");
+    assert!(error.to_string().contains("sidecar"), "{error}");
+    assert!(!target_vault.exists());
+}
+
+// --------------------------------------------------------- migration safety
+
+#[test]
+fn migration_refuses_a_vault_from_a_newer_build() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("newer.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+             INSERT INTO schema_migrations VALUES (99, 'future', '2030-01-01T00:00:00Z');",
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&path).expect("open newer vault");
+    let error = store.migrate().expect_err("newer schema must be refused");
+    assert!(error.to_string().contains("newer"), "{error}");
+}
+
+#[test]
+fn migration_rejects_a_gap_in_history() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = legacy_vault(
+        &dir,
+        &[MIGRATION_0001],
+        &[(1, "initial_schema"), (3, "search_index")],
+        |_| {},
+    );
+    let mut store = Store::open(&path).expect("open gapped vault");
+    let error = store.migrate().expect_err("gap must be refused");
+    assert!(error.to_string().contains("gap"), "{error}");
+}
+
+#[test]
+fn migration_rolls_back_when_foreign_keys_are_broken() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = legacy_vault(
+        &dir,
+        &[MIGRATION_0001, MIGRATION_0002],
+        &[(1, "initial_schema"), (2, "entities_graph")],
+        |conn| {
+            // Foreign keys are off by default on this raw connection, so this
+            // orphan can exist in a damaged legacy vault.
+            conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            conn.execute(
+                "INSERT INTO memory_sources (memory_id, created_at) \
+                 VALUES ('missing-memory', '2025-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        },
+    );
+    let mut store = Store::open(&path).expect("open damaged vault");
+    let error = store.migrate().expect_err("orphan must block migration");
+    assert!(error.to_string().contains("foreign-key"), "{error}");
+    assert_eq!(store.schema_version().unwrap(), 2);
+    assert!(!table_exists(&path, "memory_fts"));
+}

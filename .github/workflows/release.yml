@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Require updater signing key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "TAURI_SIGNING_PRIVATE_KEY is not configured. Add the updater private key as a repository secret before releasing."
+          }
+
+      - name: Check tag, version and release notes
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $version) {
+            throw "Tag v$tag does not match tauri.conf.json version $version"
+          }
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $pattern = "(?ms)^## \[?$([regex]::Escape($version))\]?.*?(?=^## |\z)"
+          if ($changelog -match $pattern) {
+            $body = ($Matches[0] -replace "^##[^\r\n]*[\r\n]+", "").Trim()
+          } else {
+            throw "CHANGELOG.md has no ## [$version] section for this tag."
+          }
+          "body<<KHEMNORA_EOF" >> $env:GITHUB_OUTPUT
+          $body >> $env:GITHUB_OUTPUT
+          "KHEMNORA_EOF" >> $env:GITHUB_OUTPUT
+          "prerelease=$($tag.Contains('-'))" >> $env:GITHUB_OUTPUT
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Run frontend tests
+        working-directory: apps/desktop
+        run: npm test
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: KHEMNORA ${{ github.ref_name }}
+          releaseBody: ${{ steps.meta.outputs.body }}
+          releaseDraft: false
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          uploadUpdaterJson: true
+          args: --bundles nsis,msi
+
+      - name: Publish SHA256SUMS
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $dir = Join-Path $env:RUNNER_TEMP "release-assets"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $dir --clobber
+          Get-ChildItem $dir -File |
+            Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
+            Sort-Object Name |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)"
+            } | Set-Content (Join-Path $dir "SHA256SUMS.txt")
+          gh release upload $tag (Join-Path $dir "SHA256SUMS.txt") --repo $env:GITHUB_REPOSITORY --clobber

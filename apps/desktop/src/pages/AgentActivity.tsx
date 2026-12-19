@@ -11,18 +11,14 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
+import { useI18n } from "../i18n";
 import "./workspace.css";
 
 const LIMITS = [25, 50, 100, 200];
 const ALL = "all";
 
-function formatDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString();
-}
-
 export default function AgentActivity() {
+  const { t, dateTime } = useI18n();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [limit, setLimit] = useState(50);
   const [loading, setLoading] = useState(true);
@@ -73,36 +69,36 @@ export default function AgentActivity() {
   return (
     <>
       <PageHeader
-        title="Agent Activity"
-        subtitle="Audit log of interface and agent writes."
+        title={t("activity.title")}
+        subtitle={t("activity.subtitle")}
       />
 
       <Card>
         <div className="stat-strip">
           <div className="stat-chip">
             <span className="stat-value">{entries.length}</span>
-            <span className="stat-label">Entries</span>
+            <span className="stat-label">{t("common.entries")}</span>
           </div>
           <div className="stat-chip">
             <span className="stat-value">{actors.length}</span>
-            <span className="stat-label">Actors</span>
+            <span className="stat-label">{t("common.actors")}</span>
           </div>
           <div className="stat-chip">
             <span className="stat-value">{actions.length}</span>
-            <span className="stat-label">Actions</span>
+            <span className="stat-label">{t("common.actions")}</span>
           </div>
           <div className="stat-chip">
             <span className="stat-value">{filtered.length}</span>
-            <span className="stat-label">Matching</span>
+            <span className="stat-label">{t("common.matching")}</span>
           </div>
         </div>
         <div className="filter-row">
-          <Field label="Actor">
+          <Field label={t("common.actor")}>
             <select
               value={actor}
               onChange={(event) => setActor(event.target.value)}
             >
-              <option value={ALL}>All actors</option>
+              <option value={ALL}>{t("common.allActors")}</option>
               {actors.map((value) => (
                 <option key={value} value={value}>
                   {value}
@@ -110,12 +106,12 @@ export default function AgentActivity() {
               ))}
             </select>
           </Field>
-          <Field label="Action">
+          <Field label={t("common.action")}>
             <select
               value={action}
               onChange={(event) => setAction(event.target.value)}
             >
-              <option value={ALL}>All actions</option>
+              <option value={ALL}>{t("common.allActions")}</option>
               {actions.map((value) => (
                 <option key={value} value={value}>
                   {value}
@@ -123,7 +119,7 @@ export default function AgentActivity() {
               ))}
             </select>
           </Field>
-          <Field label="Limit">
+          <Field label={t("common.limit")}>
             <select
               value={limit}
               onChange={(event) => setLimit(Number(event.target.value))}
@@ -145,25 +141,29 @@ export default function AgentActivity() {
                 setAction(ALL);
               }}
             >
-              Clear filters
+              {t("common.clearFilters")}
             </Button>
           </div>
         </div>
       </Card>
 
       <Card
-        title="Audit log"
-        actions={<Badge tone="info">{filtered.length} rows</Badge>}
+        title={t("activity.auditLog")}
+        actions={
+          <Badge tone="info">
+            {t("common.rows", { count: filtered.length })}
+          </Badge>
+        }
       >
-        {loading ? <Loading label="Loading audit log…" /> : null}
+        {loading ? <Loading label={t("activity.loading")} /> : null}
         {error ? <ErrorBanner message={error} /> : null}
         {!loading && !error && filtered.length === 0 ? (
           <EmptyState
-            title="No audit entries"
+            title={t("activity.emptyTitle")}
             description={
               entries.length === 0
-                ? "Nothing has been recorded in this vault yet."
-                : "No entries match the current filters."
+                ? t("activity.emptyVault")
+                : t("activity.emptyFiltered")
             }
           />
         ) : null}
@@ -171,10 +171,10 @@ export default function AgentActivity() {
           <table className="table">
             <thead>
               <tr>
-                <th>Time</th>
-                <th>Actor</th>
-                <th>Action</th>
-                <th>Entity</th>
+                <th>{t("common.time")}</th>
+                <th>{t("common.actor")}</th>
+                <th>{t("common.action")}</th>
+                <th>{t("common.entity")}</th>
                 <th />
               </tr>
             </thead>
@@ -182,7 +182,7 @@ export default function AgentActivity() {
               {filtered.map((entry) => (
                 <Fragment key={entry.id}>
                   <tr>
-                    <td className="muted">{formatDateTime(entry.at)}</td>
+                    <td className="muted">{dateTime(entry.at)}</td>
                     <td>
                       <Badge tone="info">{entry.actor}</Badge>
                     </td>
@@ -202,7 +202,9 @@ export default function AgentActivity() {
                           )
                         }
                       >
-                        {expandedId === entry.id ? "Hide" : "Detail"}
+                        {expandedId === entry.id
+                          ? t("common.hide")
+                          : t("common.detail")}
                       </Button>
                     </td>
                   </tr>

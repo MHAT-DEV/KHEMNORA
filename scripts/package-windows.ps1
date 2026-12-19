@@ -84,11 +84,34 @@ Invoke-NativeStep -Name "Desktop frontend production build" -WorkingDirectory $d
     -FilePath "npm" -Arguments @("run", "build")
 
 $tauriArguments = @("run", "tauri", "build")
+$tauriBuildArguments = @()
 if ($NoBundle) {
-    $tauriArguments += @("--", "--no-bundle")
+    $tauriBuildArguments += "--no-bundle"
 }
-Invoke-NativeStep -Name "Tauri desktop release build" -WorkingDirectory $desktopDir `
-    -FilePath "npm" -Arguments $tauriArguments
+$updaterArtifacts = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+$configOverridePath = $null
+if (-not $updaterArtifacts) {
+    Write-Host ""
+    Write-Host "TAURI_SIGNING_PRIVATE_KEY is not set: skipping updater artifacts for this local build." -ForegroundColor Yellow
+    # Pass a file path instead of inline JSON: Windows PowerShell 5.1 strips the
+    # quotes from a JSON argument when handing it to npm.
+    $configOverridePath = Join-Path $env:TEMP "khemnora-package-$PID.json"
+    Set-Content -LiteralPath $configOverridePath -Value '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding Ascii
+    $tauriBuildArguments += @("--config", $configOverridePath)
+}
+if ($tauriBuildArguments.Count -gt 0) {
+    $tauriArguments += "--"
+    $tauriArguments += $tauriBuildArguments
+}
+try {
+    Invoke-NativeStep -Name "Tauri desktop release build" -WorkingDirectory $desktopDir `
+        -FilePath "npm" -Arguments $tauriArguments
+}
+finally {
+    if ($configOverridePath -and (Test-Path -LiteralPath $configOverridePath)) {
+        Remove-Item -LiteralPath $configOverridePath -Force
+    }
+}
 
 # ---------------------------------------------------------------- artifacts
 
@@ -111,8 +134,14 @@ else {
     if (-not (Test-Path -LiteralPath $bundleDir)) {
         throw "Tauri build finished but produced no bundle directory: $bundleDir"
     }
+    $extensions = @(".msi", ".exe")
+    if ($updaterArtifacts) {
+        $extensions += @(".zip", ".sig")
+    }
     $installers = @(Get-ChildItem -LiteralPath $bundleDir -Recurse -File |
-        Where-Object { $_.Extension -eq ".msi" -or $_.Extension -eq ".exe" } |
+        Where-Object {
+            $_.Extension -in $extensions
+        } |
         Sort-Object FullName)
     if ($installers.Count -eq 0) {
         throw "Tauri build finished but produced no MSI/NSIS installer in $bundleDir"

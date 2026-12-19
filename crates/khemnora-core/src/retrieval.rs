@@ -524,32 +524,54 @@ fn top_fused_ids(fused: &HashMap<String, FusedEntry>, count: usize) -> Vec<Strin
         .collect()
 }
 
-/// Turn arbitrary user input into a safe FTS5 MATCH expression: lowercase
-/// alphanumeric tokens, each double-quoted, OR-joined, deduped and capped.
-/// Returns `None` when the input has no usable token.
+/// Turn arbitrary user input into a safe FTS5 MATCH expression.
+///
+/// English words become quoted tokens; Thai runs become quoted bigram phrases
+/// (see [`crate::text`]). Groups are OR-joined, deduped and capped. Returns
+/// `None` when the input has no usable token.
 fn fts_match_expression(input: &str) -> Option<String> {
     let mut seen = HashSet::new();
-    let mut tokens = Vec::new();
-    for token in input.split(|c: char| !c.is_alphanumeric()) {
-        if token.is_empty() {
-            continue;
-        }
-        let token = token.to_lowercase();
-        if seen.insert(token.clone()) {
-            tokens.push(token);
-        }
-        if tokens.len() >= MAX_FTS_TOKENS {
+    let mut groups: Vec<String> = Vec::new();
+    let mut token_count = 0usize;
+
+    for unit in crate::text::search_units(input) {
+        if token_count >= MAX_FTS_TOKENS {
             break;
         }
+        let (key, expression, count) = match unit {
+            crate::text::SearchUnit::Token(token) => {
+                let escaped = token.replace('"', "\"\"");
+                (token, format!("\"{escaped}\""), 1)
+            }
+            crate::text::SearchUnit::Prefix(token) => {
+                let escaped = token.replace('"', "\"\"");
+                (format!("prefix:{token}"), format!("\"{escaped}\"*"), 1)
+            }
+            crate::text::SearchUnit::Phrase(mut tokens) => {
+                tokens.truncate(MAX_FTS_TOKENS - token_count);
+                if tokens.is_empty() {
+                    break;
+                }
+                let quoted: Vec<String> = tokens
+                    .iter()
+                    .map(|token| token.replace('"', "\"\""))
+                    .collect();
+                let key = tokens.join(" ");
+                (key, format!("\"{}\"", quoted.join(" ")), quoted.len())
+            }
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        token_count += count;
+        groups.push(expression);
     }
-    if tokens.is_empty() {
-        return None;
+
+    if groups.is_empty() {
+        None
+    } else {
+        Some(groups.join(" OR "))
     }
-    let quoted: Vec<String> = tokens
-        .into_iter()
-        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
-        .collect();
-    Some(quoted.join(" OR "))
 }
 
 /// Rerank trust multiplier for one memory.
@@ -672,6 +694,53 @@ mod tests {
         assert!(!result.hits.is_empty());
         assert_eq!(result.hits[0].memory.id, bangkok.id);
         assert!(result.hits[0].channels.iter().any(|c| c == "vector"));
+    }
+
+    #[test]
+    fn thai_substring_query_matches_fts_after_reindex() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let bangkok = semantic(&mut store, "กรุงเทพเป็นเมืองหลวงของประเทศไทย");
+        semantic(&mut store, "สวัสดีชาวโลก");
+        store.reindex(&embedder).unwrap();
+
+        // No spaces in the query or the memory: bigram FTS must bridge them.
+        let result = store
+            .hybrid_search(&RetrievalQuery::for_text("เมืองหลวง"), &embedder)
+            .expect("search");
+        assert_eq!(result.hits[0].memory.id, bangkok.id);
+        assert!(
+            result.hits[0].channels.iter().any(|c| c == "fts"),
+            "{:?}",
+            result.hits[0].channels
+        );
+    }
+
+    #[test]
+    fn mixed_thai_english_query_matches() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let memory = semantic(&mut store, "ใช้ SQLite เก็บความจำถาวร");
+        semantic(&mut store, "unrelated English note");
+        store.reindex(&embedder).unwrap();
+
+        let result = store
+            .hybrid_search(&RetrievalQuery::for_text("SQLite ความจำ"), &embedder)
+            .expect("search");
+        assert_eq!(result.hits[0].memory.id, memory.id);
+    }
+
+    #[test]
+    fn single_thai_character_query_is_safe() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        semantic(&mut store, "ประเทศไทย");
+        store.reindex(&embedder).unwrap();
+
+        let result = store
+            .hybrid_search(&RetrievalQuery::for_text("ท"), &embedder)
+            .expect("single character query must not error");
+        assert!(!result.hits.is_empty());
     }
 
     #[test]
@@ -1013,6 +1082,11 @@ mod tests {
             "\"hello\" OR \"world\" OR \"quoted\" OR \"drop\" OR \"table\""
         );
         assert!(fts_match_expression("!!! ??? ---").is_none());
+        assert_eq!(
+            fts_match_expression("กรุงเทพ").unwrap(),
+            "\"กร รุ ุง งเ เท ทพ\""
+        );
+        assert_eq!(fts_match_expression("ก").unwrap(), "\"ก\"*");
 
         let many: String = (0..20).map(|i| format!("token{i} ")).collect();
         let capped = fts_match_expression(&many).unwrap();

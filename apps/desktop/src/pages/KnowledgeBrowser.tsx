@@ -12,16 +12,18 @@ import {
   PageHeader,
 } from "../components/ui";
 import { DetailList, DetailRow } from "../components/DetailRow";
-import { formatDate, shortId } from "../components/format";
+import { shortId } from "../components/format";
 import { JsonBlock } from "../components/JsonBlock";
 import { Notice } from "../components/Notice";
 import { Pagination } from "../components/Pagination";
+import { useI18n } from "../i18n";
 
 const PAGE_SIZE = 20;
 
 type Feedback = { tone: "good" | "bad"; message: string };
 
 export default function KnowledgeBrowser() {
+  const { t, date } = useI18n();
   const [documents, setDocuments] = useState<Document[]>([]);
   const [offset, setOffset] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
@@ -71,7 +73,7 @@ export default function KnowledgeBrowser() {
         if (result) {
           setDetail(result);
         } else {
-          setDetailError("Document not found.");
+          setDetailError(t("knowledge.detail.notFoundError"));
         }
       }
     } catch (error) {
@@ -79,12 +81,12 @@ export default function KnowledgeBrowser() {
     } finally {
       if (detailRequest.current === request) setDetailLoading(false);
     }
-  }, []);
+  }, [t]);
 
   async function handleAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!title.trim() || !content.trim()) {
-      setFeedback({ tone: "bad", message: "Title and content are required." });
+      setFeedback({ tone: "bad", message: t("knowledge.validation.titleAndContentRequired") });
       return;
     }
     setAdding(true);
@@ -101,7 +103,7 @@ export default function KnowledgeBrowser() {
       setShowForm(false);
       setOffset(0);
       setReloadToken((token) => token + 1);
-      setFeedback({ tone: "good", message: `Document ${shortId(created.id)} added.` });
+      setFeedback({ tone: "good", message: t("knowledge.documentAdded", { id: shortId(created.id) }) });
       await openDocument(created.id);
     } catch (error) {
       setFeedback({ tone: "bad", message: String(error) });
@@ -113,14 +115,14 @@ export default function KnowledgeBrowser() {
   return (
     <>
       <PageHeader
-        title="Knowledge"
-        subtitle="Source documents and their linked memories."
+        title={t("knowledge.title")}
+        subtitle={t("knowledge.subtitle")}
         actions={
           <Button
             variant={showForm ? "ghost" : "primary"}
             onClick={() => setShowForm((value) => !value)}
           >
-            {showForm ? "Close form" : "Add document"}
+            {showForm ? t("knowledge.closeForm") : t("knowledge.addDocument")}
           </Button>
         }
       />
@@ -128,16 +130,16 @@ export default function KnowledgeBrowser() {
       {feedback ? <Notice tone={feedback.tone}>{feedback.message}</Notice> : null}
 
       {showForm ? (
-        <Card title="Add document">
+        <Card title={t("knowledge.formTitle")}>
           <form className="form-grid" onSubmit={handleAdd}>
-            <Field label="Title">
+            <Field label={t("knowledge.field.title")}>
               <input
                 required
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
               />
             </Field>
-            <Field label="Content" hint="UTF-8 text; Thai and other scripts are stored verbatim.">
+            <Field label={t("knowledge.field.content")} hint={t("knowledge.field.contentHint")}>
               <textarea
                 required
                 className="textarea-tall"
@@ -145,19 +147,19 @@ export default function KnowledgeBrowser() {
                 onChange={(event) => setContent(event.target.value)}
               />
             </Field>
-            <Field label="Origin" hint="Optional path, URL or system that produced the document.">
+            <Field label={t("knowledge.field.origin")} hint={t("knowledge.field.originHint")}>
               <input
                 value={origin}
-                placeholder="e.g. notes/architecture.md"
+                placeholder={t("knowledge.field.originPlaceholder")}
                 onChange={(event) => setOrigin(event.target.value)}
               />
             </Field>
             <div className="row-actions">
               <Button type="submit" disabled={adding}>
-                {adding ? "Adding…" : "Add document"}
+                {adding ? t("knowledge.adding") : t("knowledge.addDocument")}
               </Button>
               <Button variant="ghost" onClick={() => setShowForm(false)} disabled={adding}>
-                Cancel
+                {t("common.cancel")}
               </Button>
             </div>
           </form>
@@ -165,14 +167,14 @@ export default function KnowledgeBrowser() {
       ) : null}
 
       <div className="split knowledge-split">
-        <Card title="Documents" actions={<Badge>{listLoading ? "…" : documents.length}</Badge>}>
+        <Card title={t("knowledge.documents")} actions={<Badge>{listLoading ? "…" : documents.length}</Badge>}>
           {listError ? <ErrorBanner message={listError} /> : null}
           {listLoading ? (
-            <Loading label="Loading documents…" />
+            <Loading label={t("knowledge.documents.loading")} />
           ) : documents.length === 0 ? (
             <EmptyState
-              title="No documents yet"
-              description="Add a document to start building the knowledge base."
+              title={t("knowledge.documents.emptyTitle")}
+              description={t("knowledge.documents.emptyDescription")}
             />
           ) : (
             <div className="list">
@@ -185,7 +187,8 @@ export default function KnowledgeBrowser() {
                 >
                   <span className="doc-row-title">{document.title}</span>
                   <span className="muted small">
-                    {document.origin ?? "local"} · {formatDate(document.created_at)}
+                    {document.origin ?? t("knowledge.documents.localOrigin")} ·{" "}
+                  {date(document.created_at)}
                   </span>
                 </button>
               ))}
@@ -203,44 +206,44 @@ export default function KnowledgeBrowser() {
         </Card>
 
         <Card
-          title="Document detail"
+          title={t("knowledge.detail")}
           actions={detail ? <Badge tone="info">{detail.media_type}</Badge> : undefined}
         >
           {!selectedId ? (
             <EmptyState
-              title="No document selected"
-              description="Pick a document to read its full content and metadata."
+              title={t("knowledge.detail.emptyTitle")}
+              description={t("knowledge.detail.emptyDescription")}
             />
           ) : detailLoading ? (
-            <Loading label="Loading document…" />
+            <Loading label={t("knowledge.detail.loading")} />
           ) : detailError ? (
             <ErrorBanner message={detailError} />
           ) : detail ? (
             <div className="detail-stack">
               <h2 className="document-title">{detail.title}</h2>
               <DetailList>
-                <DetailRow label="ID">
+                <DetailRow label={t("common.id")}>
                   <span className="mono">{detail.id}</span>
                 </DetailRow>
-                <DetailRow label="Media type">{detail.media_type}</DetailRow>
-                <DetailRow label="Origin">{detail.origin ?? "—"}</DetailRow>
-                <DetailRow label="Created">{formatDate(detail.created_at)}</DetailRow>
-                <DetailRow label="Updated">{formatDate(detail.updated_at)}</DetailRow>
-                <DetailRow label="Hash">
+                <DetailRow label={t("common.mediaType")}>{detail.media_type}</DetailRow>
+                <DetailRow label={t("common.origin")}>{detail.origin ?? t("common.notAvailable")}</DetailRow>
+                <DetailRow label={t("common.created")}>{date(detail.created_at)}</DetailRow>
+                <DetailRow label={t("common.updated")}>{date(detail.updated_at)}</DetailRow>
+                <DetailRow label={t("common.hash")}>
                   <span className="mono">{shortId(detail.content_hash)}</span>
                 </DetailRow>
               </DetailList>
               <div>
-                <h3 className="section-title">Metadata</h3>
+                <h3 className="section-title">{t("common.metadata")}</h3>
                 <JsonBlock value={detail.metadata} />
               </div>
               <div>
-                <h3 className="section-title">Content</h3>
+                <h3 className="section-title">{t("common.content")}</h3>
                 <pre className="document-content">{detail.content}</pre>
               </div>
             </div>
           ) : (
-            <EmptyState title="Document not found" />
+            <EmptyState title={t("knowledge.detail.notFound")} />
           )}
         </Card>
       </div>

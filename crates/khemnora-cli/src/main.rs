@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -44,6 +44,15 @@ enum Command {
         /// Destination file; must not already exist
         #[arg(long)]
         to: PathBuf,
+    },
+    /// Restore a verified backup, preserving the vault it replaces
+    Restore {
+        /// Backup file to restore
+        #[arg(long)]
+        from: PathBuf,
+        /// Confirm replacing the vault (the previous vault is kept next to it)
+        #[arg(long)]
+        yes: bool,
     },
     /// Show the audit log
     Audit {
@@ -154,6 +163,9 @@ enum Command {
     /// Knowledge graph
     #[command(subcommand)]
     Graph(GraphCommand),
+    /// Inspect, diagnose and restore the vault without the normal app
+    #[command(subcommand)]
+    Recovery(RecoveryCommand),
 }
 
 #[derive(Subcommand)]
@@ -465,6 +477,203 @@ enum GraphCommand {
     Validate,
 }
 
+#[derive(Subcommand)]
+enum RecoveryCommand {
+    /// Inspect the vault, its integrity and preserved copies
+    Status,
+    /// Verify a backup file without modifying it
+    Verify { path: PathBuf },
+    /// Restore a verified backup (keeps the replaced vault)
+    Restore {
+        path: PathBuf,
+        /// Confirm replacing the vault
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Export a diagnostic report
+    Diagnose {
+        /// Write to a file instead of stdout
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+}
+
+fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result<()> {
+    let database = config.database_path();
+    let vault_dir = &config.vault_dir;
+
+    match action {
+        RecoveryCommand::Status => {
+            let (info, database_error) = inspect_database(&database);
+            let preserved = preserved_vaults(vault_dir);
+            let status = serde_json::json!({
+                "vault": vault_dir,
+                "database": database,
+                "initialized": database.exists(),
+                "database_size": info.as_ref().map(|item| item.size_bytes),
+                "schema_version": info.as_ref().map(|item| item.schema_version),
+                "integrity_ok": database_error.is_none(),
+                "integrity_error": database_error,
+                "preserved": preserved
+                    .iter()
+                    .map(|(name, size)| serde_json::json!({ "name": name, "size": size }))
+                    .collect::<Vec<_>>(),
+            });
+            if json {
+                print_json(&status)?;
+            } else {
+                println!("vault:     {}", vault_dir.display());
+                println!(
+                    "database:  {} ({})",
+                    database.display(),
+                    if database.exists() {
+                        "present"
+                    } else {
+                        "missing"
+                    }
+                );
+                match &info {
+                    Some(item) => println!(
+                        "integrity: ok (schema v{}, {} bytes)",
+                        item.schema_version, item.size_bytes
+                    ),
+                    None => println!(
+                        "integrity: {}",
+                        database_error.as_deref().unwrap_or("not checked")
+                    ),
+                }
+                if preserved.is_empty() {
+                    println!("preserved: none");
+                } else {
+                    for (name, size) in &preserved {
+                        println!("preserved: {name} ({size} bytes)");
+                    }
+                }
+            }
+        }
+        RecoveryCommand::Verify { path } => {
+            let info = khemnora_core::backup::inspect_database(path)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "path": path,
+                    "verified": true,
+                    "schema_version": info.schema_version,
+                    "size_bytes": info.size_bytes,
+                }))?;
+            } else {
+                println!(
+                    "verified: {} (schema v{}, {} bytes)",
+                    path.display(),
+                    info.schema_version,
+                    info.size_bytes
+                );
+            }
+        }
+        RecoveryCommand::Restore { path, yes } => {
+            if !yes {
+                bail!(
+                    "recovery restore replaces the vault at {}.\nRe-run with `--yes` to confirm; the previous vault is preserved.",
+                    database.display()
+                );
+            }
+            let outcome = khemnora_core::backup::restore_database(&database, path)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "database": database,
+                    "schema_version": outcome.schema_version,
+                    "preserved": outcome.preserved,
+                }))?;
+            } else {
+                println!(
+                    "restored: {} (schema v{})",
+                    database.display(),
+                    outcome.schema_version
+                );
+                if let Some(preserved) = outcome.preserved {
+                    println!("previous vault: {}", preserved.display());
+                }
+            }
+        }
+        RecoveryCommand::Diagnose { to } => {
+            let (info, database_error) = inspect_database(&database);
+            let wal = sidecar_size(&database, "-wal");
+            let shm = sidecar_size(&database, "-shm");
+            let report = serde_json::json!({
+                "generated_at": khemnora_core::now_rfc3339(),
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "vault": vault_dir,
+                "database": database,
+                "database_exists": database.exists(),
+                "database_size": info.as_ref().map(|item| item.size_bytes),
+                "wal_size": wal,
+                "shm_size": shm,
+                "schema_version": info.as_ref().map(|item| item.schema_version),
+                "integrity_ok": database_error.is_none(),
+                "integrity_error": database_error,
+                "preserved": preserved_vaults(vault_dir)
+                    .iter()
+                    .map(|(name, size)| serde_json::json!({ "name": name, "size": size }))
+                    .collect::<Vec<_>>(),
+            });
+            match to {
+                Some(path) => {
+                    std::fs::write(
+                        path,
+                        format!("{}\n", serde_json::to_string_pretty(&report)?),
+                    )?;
+                    if !json {
+                        println!("diagnostic report: {}", path.display());
+                    } else {
+                        print_json(&report)?;
+                    }
+                }
+                None => print_json(&report)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inspect_database(path: &Path) -> (Option<khemnora_core::backup::DatabaseInfo>, Option<String>) {
+    if !path.exists() {
+        return (
+            None,
+            Some(format!("database not found: {}", path.display())),
+        );
+    }
+    match khemnora_core::backup::inspect_database(path) {
+        Ok(info) => (Some(info), None),
+        Err(error) => (None, Some(error.to_string())),
+    }
+}
+
+fn preserved_vaults(vault_dir: &Path) -> Vec<(String, u64)> {
+    let Ok(entries) = std::fs::read_dir(vault_dir) else {
+        return Vec::new();
+    };
+    let mut preserved: Vec<(String, u64)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("khemnora.db.pre-restore-") || name.ends_with("-wal") {
+                return None;
+            }
+            let size = entry.metadata().ok()?.len();
+            Some((name, size))
+        })
+        .collect();
+    preserved.sort();
+    preserved
+}
+
+fn sidecar_size(database: &Path, suffix: &str) -> u64 {
+    let mut name = database.as_os_str().to_os_string();
+    name.push(suffix);
+    std::fs::metadata(PathBuf::from(name))
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let config = Config::load(cli.vault.clone())?;
@@ -493,6 +702,37 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Command::Recovery(action) = &cli.command {
+        return run_recovery(&config, action, cli.json);
+    }
+
+    if let Command::Restore { from, yes } = &cli.command {
+        if !*yes {
+            bail!(
+                "restore replaces the vault at {}.\nRe-run with `--yes` to confirm; the previous vault is preserved.",
+                config.database_path().display()
+            );
+        }
+        let outcome = khemnora_core::backup::restore_database(&config.database_path(), from)?;
+        if cli.json {
+            print_json(&serde_json::json!({
+                "database": config.database_path(),
+                "schema_version": outcome.schema_version,
+                "preserved": outcome.preserved,
+            }))?;
+        } else {
+            println!(
+                "restored: {} (schema v{})",
+                config.database_path().display(),
+                outcome.schema_version
+            );
+            if let Some(preserved) = outcome.preserved {
+                println!("previous vault: {}", preserved.display());
+            }
+        }
+        return Ok(());
+    }
+
     if !config.is_initialized() {
         bail!(
             "vault not initialized at {}.\nRun `khem init` first.",
@@ -507,6 +747,8 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Init => unreachable!("handled above"),
+        Command::Restore { .. } => unreachable!("handled above"),
+        Command::Recovery(_) => unreachable!("handled above"),
         Command::Config => {
             let info = serde_json::json!({
                 "vault": &config.vault_dir,

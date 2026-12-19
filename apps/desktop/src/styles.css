@@ -1,4 +1,6 @@
-:root {
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0b0e13;
   --bg-elevated: #121722;
   --bg-panel: #161c28;
@@ -7,20 +9,70 @@
   --border-strong: #33415a;
   --text: #e6ebf3;
   --text-muted: #8b97ab;
-  --accent: #e8a33d;
-  --accent-strong: #f2b457;
-  --accent-soft: rgba(232, 163, 61, 0.14);
+  --accent: #5bd6e8;
+  --accent-strong: #8ae8f5;
+  --accent-soft: rgba(91, 214, 232, 0.14);
+  --accent-border: rgba(91, 214, 232, 0.38);
+  --accent-glow: rgba(91, 214, 232, 0.08);
+  --on-accent: #04181c;
+  --brand-gold: #e8b45c;
+  --brand-gold-soft: rgba(232, 180, 92, 0.14);
   --good: #4cc38a;
   --warn: #e5b955;
   --bad: #e06c75;
   --info: #6cb6ff;
+  --good-soft: rgba(76, 195, 138, 0.12);
+  --warn-soft: rgba(229, 185, 85, 0.12);
+  --bad-soft: rgba(224, 108, 117, 0.12);
+  --info-soft: rgba(108, 182, 255, 0.12);
+  --neutral-soft: rgba(139, 151, 171, 0.12);
+  --topbar-bg: rgba(18, 23, 34, 0.72);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --code-bg: #090c11;
+  --code-text: #b9c6d8;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   --radius: 10px;
   --radius-sm: 6px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   --mono: "Cascadia Code", "JetBrains Mono", Consolas, "Leelawadee UI",
     "Noto Sans Thai", monospace;
   --sans: "Segoe UI Variable", "Segoe UI", system-ui, "Leelawadee UI",
-    "Noto Sans Thai", Tahoma, sans-serif;
+    "Noto Sans Thai", "Yu Gothic UI", "Malgun Gothic", "Microsoft YaHei UI",
+    "Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK SC", Tahoma,
+    sans-serif;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6f9;
+  --bg-elevated: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-hover: #eef2f6;
+  --border: #dbe2ea;
+  --border-strong: #b9c4d1;
+  --text: #111820;
+  --text-muted: #56657a;
+  --accent: #067a8c;
+  --accent-strong: #056b7a;
+  --accent-soft: rgba(6, 122, 140, 0.1);
+  --accent-border: rgba(6, 122, 140, 0.35);
+  --accent-glow: rgba(6, 122, 140, 0.06);
+  --on-accent: #ffffff;
+  --brand-gold: #9a6b16;
+  --brand-gold-soft: rgba(154, 107, 22, 0.12);
+  --good: #0b7a50;
+  --warn: #8a5b00;
+  --bad: #b32634;
+  --info: #1b5fa8;
+  --good-soft: rgba(11, 122, 80, 0.1);
+  --warn-soft: rgba(138, 91, 0, 0.1);
+  --bad-soft: rgba(179, 38, 52, 0.1);
+  --info-soft: rgba(27, 95, 168, 0.1);
+  --neutral-soft: rgba(86, 101, 122, 0.1);
+  --topbar-bg: rgba(255, 255, 255, 0.78);
+  --scrim: rgba(15, 23, 42, 0.35);
+  --code-bg: #f2f5f9;
+  --code-text: #253243;
+  --shadow: 0 10px 30px rgba(16, 24, 40, 0.1);
 }
 
 * {
@@ -74,6 +126,45 @@ p {
   font-family: var(--mono);
 }
 
+/* ----------------------------------------------------------------- splash */
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--bg);
+}
+
+.splash-logo {
+  width: 112px;
+  height: 112px;
+  margin-bottom: 6px;
+}
+
+.splash-name {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.28em;
+}
+
+.splash-sub {
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.splash-status {
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 /* ---------------------------------------------------------------- app shell */
 
 .app-shell {
@@ -104,10 +195,18 @@ p {
   place-items: center;
   width: 30px;
   height: 30px;
+  padding: 2px;
   border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--brand-gold-soft);
+  color: var(--brand-gold);
   font-size: 16px;
+  overflow: hidden;
+}
+
+.brand-logo {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand-name {
@@ -254,24 +353,24 @@ p {
 }
 
 .badge-neutral {
-  background: rgba(139, 151, 171, 0.12);
+  background: var(--neutral-soft);
   color: var(--text-muted);
   border-color: var(--border);
 }
 .badge-good {
-  background: rgba(76, 195, 138, 0.12);
+  background: var(--good-soft);
   color: var(--good);
 }
 .badge-warn {
-  background: rgba(229, 185, 85, 0.12);
+  background: var(--warn-soft);
   color: var(--warn);
 }
 .badge-bad {
-  background: rgba(224, 108, 117, 0.12);
+  background: var(--bad-soft);
   color: var(--bad);
 }
 .badge-info {
-  background: rgba(108, 182, 255, 0.12);
+  background: var(--info-soft);
   color: var(--info);
 }
 
@@ -298,7 +397,7 @@ p {
 
 .button-primary {
   background: var(--accent);
-  color: #1a1206;
+  color: var(--on-accent);
 }
 .button-primary:hover:not(:disabled) {
   background: var(--accent-strong);
@@ -314,12 +413,12 @@ p {
 }
 
 .button-danger {
-  background: rgba(224, 108, 117, 0.12);
+  background: var(--bad-soft);
   color: var(--bad);
-  border-color: rgba(224, 108, 117, 0.35);
+  border-color: color-mix(in srgb, var(--bad) 35%, transparent);
 }
 .button-danger:hover:not(:disabled) {
-  background: rgba(224, 108, 117, 0.2);
+  background: color-mix(in srgb, var(--bad) 20%, transparent);
 }
 
 /* -------------------------------------------------------------------- forms */
@@ -443,8 +542,8 @@ textarea {
 .error-banner {
   padding: 10px 14px;
   border-radius: var(--radius-sm);
-  border: 1px solid rgba(224, 108, 117, 0.4);
-  background: rgba(224, 108, 117, 0.1);
+  border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent);
+  background: var(--bad-soft);
   color: var(--bad);
   white-space: pre-wrap;
 }
@@ -516,7 +615,7 @@ textarea {
   min-height: 52px;
   padding: 8px 28px;
   border-bottom: 1px solid var(--border);
-  background: rgba(18, 23, 34, 0.72);
+  background: var(--topbar-bg);
   backdrop-filter: blur(8px);
 }
 
@@ -565,6 +664,26 @@ textarea {
 
 .sidebar-scrim {
   display: none;
+}
+
+.update-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.update-strip:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .vault-strip {
@@ -635,12 +754,12 @@ textarea {
 
 .status-dot.ok {
   background: var(--good);
-  box-shadow: 0 0 0 3px rgba(76, 195, 138, 0.16);
+  box-shadow: 0 0 0 3px var(--good-soft);
 }
 
 .status-dot.bad {
   background: var(--bad);
-  box-shadow: 0 0 0 3px rgba(224, 108, 117, 0.16);
+  box-shadow: 0 0 0 3px var(--bad-soft);
 }
 
 .status-dot.pending {
@@ -812,14 +931,14 @@ textarea {
 }
 
 .notice-good {
-  border-color: rgba(76, 195, 138, 0.4);
-  background: rgba(76, 195, 138, 0.1);
+  border-color: color-mix(in srgb, var(--good) 40%, transparent);
+  background: var(--good-soft);
   color: var(--good);
 }
 
 .notice-bad {
-  border-color: rgba(224, 108, 117, 0.4);
-  background: rgba(224, 108, 117, 0.1);
+  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
+  background: var(--bad-soft);
   color: var(--bad);
 }
 
@@ -901,8 +1020,8 @@ textarea {
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090c11;
-  color: #b9c6d8;
+  background: var(--code-bg);
+  color: var(--code-text);
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.45;
@@ -1096,7 +1215,7 @@ textarea {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #090c11;
+  background: var(--code-bg);
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.55;
@@ -1228,7 +1347,7 @@ summary:focus-visible {
     z-index: 30;
     border: 0;
     padding: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     cursor: pointer;
   }
 

@@ -39,9 +39,20 @@ same database.
 - **Windows desktop app**: Tauri 2 + React + TypeScript with ten views - Dashboard,
   Memory Explorer, Knowledge Browser, Search, Graph, Timeline, Context Builder,
   Projects, Agent Activity and Settings.
+- **Desktop appearance and language**: Light, Dark and System themes (live Windows
+  appearance detection, no startup flash), and English, Thai, Japanese, Korean,
+  Simplified Chinese, Spanish, German, French or System language, switchable
+  immediately in Settings.
+- **GitHub update channel**: Stable and Beta channels backed by GitHub Releases,
+  with signed Tauri updater artifacts, download progress, explicit install
+  consent and no forced restart.
+- **Independent recovery**: `khem recovery` inspects vault integrity, verifies
+  backups, restores a selected verified backup while preserving the replaced
+  vault, and exports diagnostics without needing the desktop app.
 - **Local-first security**: no telemetry, no listening sockets, credentials from
-  the environment, audited writes, verified backups and explicit confirmation for
-  destructive operations.
+  the environment, audited writes, atomic verified backups, a restore that
+  preserves the replaced vault, and explicit confirmation for destructive
+  operations.
 
 ## Architecture
 
@@ -168,6 +179,9 @@ khem graph validate
 khem stats
 khem audit --limit 20
 khem backup --to D:\backups\khemnora.db
+khem recovery status
+khem recovery verify D:\backups\khemnora.db
+khem restore --from D:\backups\khemnora.db --yes   # keeps the replaced vault
 ```
 
 Every command accepts `--json` for machine-readable output.
@@ -225,16 +239,20 @@ npm run build
 
 Verified results for v0.1.0:
 
-- **175 Rust tests** and **16 frontend component tests** pass; Clippy and rustfmt
-  are clean; the TypeScript/Vite production build succeeds.
+- **220 Rust tests** and **30 frontend tests** pass; Clippy and rustfmt are
+  clean; the TypeScript/Vite production build succeeds.
 - Retrieval quality harness: recall 1.00 across 7 ground-truth queries at k=5;
   context assembly used 32% of the corpus tokens at a 400-token budget.
 - 1,000-memory performance harness: search median 21 ms, p95 68 ms; first
   reindex 728 ms; verified backup 57 ms.
 - Migration v1→v3 and v2→v3 upgrades, backup/restore, and WAL-concurrent backup
   are covered by tests.
+- Windows release packaging (`scripts/package-windows.ps1 -SkipTests`) produced
+  the CLI, desktop executable, MSI and NSIS installer in `dist/release/`.
 - The desktop GUI is verified by its production build, component tests and Rust
   backend tests; it has **not** been interactively verified in this environment.
+- The GitHub release workflow and a signed update installation have **not**
+  been executed end to end; see [`docs/UPDATES.md`](docs/UPDATES.md).
 - AI providers are tested against a local HTTP stub, not a live service.
 
 ## Security
@@ -252,8 +270,17 @@ See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 - Heuristic token counting (no bundled exact model tokenizer).
 - Lexical hashing embeddings, not neural embeddings; no ANN index yet.
 - No encryption at rest, no OS keyring, no MCP authentication beyond the OS user.
+- The update channel and release workflow are implemented but the signed
+  install path has not been exercised end to end; the first updater release
+  must be installed manually. Translations are AI-generated first passes, not
+  native-reviewed.
 - Installers are unsigned; no live AI-provider verification; GUI not
   interactively verified here.
+
+Desktop specifics are documented in [`docs/DESKTOP.md`](docs/DESKTOP.md)
+(themes and languages), [`docs/UPDATES.md`](docs/UPDATES.md) (update channel,
+signing and release process) and [`docs/RECOVERY.md`](docs/RECOVERY.md)
+(independent vault and application recovery).
 
 ## Roadmap
 

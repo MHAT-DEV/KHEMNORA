@@ -20,13 +20,14 @@ import {
 } from "../components/ui";
 import { ConfirmButton } from "../components/ConfirmButton";
 import { DetailList, DetailRow } from "../components/DetailRow";
-import { formatDate, parseScore, shortId } from "../components/format";
+import { parseScore, shortId } from "../components/format";
 import { JsonBlock } from "../components/JsonBlock";
 import { Notice } from "../components/Notice";
 import { Pagination } from "../components/Pagination";
 import { ScoreBar } from "../components/ScoreBar";
 import { TagInput, TagList } from "../components/TagInput";
 import { kindTone, verificationTone } from "../components/tone";
+import { useI18n } from "../i18n";
 
 const PAGE_SIZE = 20;
 
@@ -86,6 +87,7 @@ type Feedback = { tone: "good" | "bad"; message: string };
 type Busy = "create" | "update" | "archive" | "restore" | null;
 
 export default function MemoryExplorer() {
+  const { t, date } = useI18n();
   const [kind, setKind] = useState<MemoryKind | "">("");
   const [verification, setVerification] = useState<VerificationStatus | "">("");
   const [tagInput, setTagInput] = useState("");
@@ -187,7 +189,7 @@ export default function MemoryExplorer() {
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!createDraft.content.trim()) {
-      setFeedback({ tone: "bad", message: "Memory content is required." });
+      setFeedback({ tone: "bad", message: t("memories.contentRequired") });
       return;
     }
     setBusy("create");
@@ -204,7 +206,10 @@ export default function MemoryExplorer() {
     };
     try {
       const created = await api.createMemory(input);
-      setFeedback({ tone: "good", message: `Memory ${shortId(created.id)} created.` });
+      setFeedback({
+        tone: "good",
+        message: t("memories.created", { id: shortId(created.id) }),
+      });
       setCreateDraft(EMPTY_CREATE);
       setShowCreate(false);
       setOffset(0);
@@ -221,7 +226,7 @@ export default function MemoryExplorer() {
     event.preventDefault();
     if (!selectedId || !editDraft) return;
     if (!editDraft.content.trim()) {
-      setFeedback({ tone: "bad", message: "Memory content is required." });
+      setFeedback({ tone: "bad", message: t("memories.contentRequired") });
       return;
     }
     setBusy("update");
@@ -240,7 +245,7 @@ export default function MemoryExplorer() {
     };
     try {
       await api.updateMemory(selectedId, patch);
-      setFeedback({ tone: "good", message: "Memory updated." });
+      setFeedback({ tone: "good", message: t("memories.updated") });
       setReloadToken((token) => token + 1);
       await openMemory(selectedId);
     } catch (error) {
@@ -256,7 +261,7 @@ export default function MemoryExplorer() {
     setFeedback(null);
     try {
       await api.archiveMemory(selectedId);
-      setFeedback({ tone: "good", message: "Memory archived." });
+      setFeedback({ tone: "good", message: t("memories.archived") });
       setReloadToken((token) => token + 1);
       await openMemory(selectedId);
     } catch (error) {
@@ -274,9 +279,9 @@ export default function MemoryExplorer() {
       await api.updateMemory(selectedId, {
         archive: false,
         restore: true,
-        note: "Restored from Memory Explorer",
+        note: t("memories.restoreNote"),
       });
-      setFeedback({ tone: "good", message: "Memory restored." });
+      setFeedback({ tone: "good", message: t("memories.restored") });
       setReloadToken((token) => token + 1);
       await openMemory(selectedId);
     } catch (error) {
@@ -291,14 +296,14 @@ export default function MemoryExplorer() {
   return (
     <>
       <PageHeader
-        title="Memory Explorer"
-        subtitle="Browse, inspect and edit memory records."
+        title={t("memories.title")}
+        subtitle={t("memories.subtitle")}
         actions={
           <Button
             variant={showCreate ? "ghost" : "primary"}
             onClick={() => setShowCreate((value) => !value)}
           >
-            {showCreate ? "Close form" : "New memory"}
+            {showCreate ? t("memories.closeForm") : t("memories.newMemory")}
           </Button>
         }
       />
@@ -306,10 +311,10 @@ export default function MemoryExplorer() {
       {feedback ? <Notice tone={feedback.tone}>{feedback.message}</Notice> : null}
 
       {showCreate ? (
-        <Card title="New memory">
+        <Card title={t("memories.newMemory")}>
           <form className="form-grid" onSubmit={handleCreate}>
             <div className="form-row">
-              <Field label="Kind">
+              <Field label={t("common.kind")}>
                 <select
                   value={createDraft.kind}
                   onChange={(event) =>
@@ -318,12 +323,12 @@ export default function MemoryExplorer() {
                 >
                   {KINDS.map((item) => (
                     <option key={item} value={item}>
-                      {item}
+                      {t(`memoryKind.${item}`)}
                     </option>
                   ))}
                 </select>
               </Field>
-              <Field label="Verification">
+              <Field label={t("common.verification")}>
                 <select
                   value={createDraft.verification}
                   onChange={(event) =>
@@ -335,12 +340,12 @@ export default function MemoryExplorer() {
                 >
                   {VERIFICATIONS.map((item) => (
                     <option key={item} value={item}>
-                      {item}
+                      {t(`verification.${item}`)}
                     </option>
                   ))}
                 </select>
               </Field>
-              <Field label="Confidence">
+              <Field label={t("common.confidence")}>
                 <input
                   type="number"
                   min={0}
@@ -352,7 +357,7 @@ export default function MemoryExplorer() {
                   }
                 />
               </Field>
-              <Field label="Importance">
+              <Field label={t("common.importance")}>
                 <input
                   type="number"
                   min={0}
@@ -365,7 +370,7 @@ export default function MemoryExplorer() {
                 />
               </Field>
             </div>
-            <Field label="Content">
+            <Field label={t("common.content")}>
               <textarea
                 required
                 value={createDraft.content}
@@ -374,7 +379,7 @@ export default function MemoryExplorer() {
                 }
               />
             </Field>
-            <Field label="Abstraction" hint="Optional one-line summary.">
+            <Field label={t("common.abstraction")} hint={t("memories.abstractionHint")}>
               <input
                 value={createDraft.abstraction}
                 onChange={(event) =>
@@ -382,13 +387,13 @@ export default function MemoryExplorer() {
                 }
               />
             </Field>
-            <Field label="Tags">
+            <Field label={t("common.tags")}>
               <TagInput
                 value={createDraft.tags}
                 onChange={(tags) => setCreateDraft({ ...createDraft, tags })}
               />
             </Field>
-            <Field label="Cue anchors">
+            <Field label={t("common.cueAnchors")}>
               <TagInput
                 value={createDraft.cueAnchors}
                 onChange={(cueAnchors) => setCreateDraft({ ...createDraft, cueAnchors })}
@@ -396,14 +401,14 @@ export default function MemoryExplorer() {
             </Field>
             <div className="row-actions">
               <Button type="submit" disabled={busy !== null}>
-                {busy === "create" ? "Creating…" : "Create memory"}
+                {busy === "create" ? t("common.creating") : t("memories.create")}
               </Button>
               <Button
                 variant="ghost"
                 onClick={() => setShowCreate(false)}
                 disabled={busy !== null}
               >
-                Cancel
+                {t("common.cancel")}
               </Button>
             </div>
           </form>
@@ -412,11 +417,11 @@ export default function MemoryExplorer() {
 
       <div className="split memory-split">
         <Card
-          title="Memories"
+          title={t("memories.listTitle")}
           actions={<Badge>{listLoading ? "…" : memories.length}</Badge>}
         >
           <div className="toolbar">
-            <Field label="Kind">
+            <Field label={t("common.kind")}>
               <select
                 value={kind}
                 onChange={(event) => {
@@ -424,15 +429,15 @@ export default function MemoryExplorer() {
                   setOffset(0);
                 }}
               >
-                <option value="">All kinds</option>
+                <option value="">{t("common.allKinds")}</option>
                 {KINDS.map((item) => (
                   <option key={item} value={item}>
-                    {item}
+                    {t(`memoryKind.${item}`)}
                   </option>
                 ))}
               </select>
             </Field>
-            <Field label="Verification">
+            <Field label={t("common.verification")}>
               <select
                 value={verification}
                 onChange={(event) => {
@@ -440,18 +445,18 @@ export default function MemoryExplorer() {
                   setOffset(0);
                 }}
               >
-                <option value="">Any status</option>
+                <option value="">{t("common.anyStatus")}</option>
                 {VERIFICATIONS.map((item) => (
                   <option key={item} value={item}>
-                    {item}
+                    {t(`verification.${item}`)}
                   </option>
                 ))}
               </select>
             </Field>
-            <Field label="Tag">
+            <Field label={t("common.tag")}>
               <input
                 value={tagInput}
-                placeholder="e.g. sqlite"
+                placeholder={t("memories.tagPlaceholder")}
                 onChange={(event) => setTagInput(event.target.value)}
               />
             </Field>
@@ -464,18 +469,18 @@ export default function MemoryExplorer() {
                   setOffset(0);
                 }}
               />
-              Include archived
+              {t("common.includeArchived")}
             </label>
           </div>
 
           {listError ? <ErrorBanner message={listError} /> : null}
 
           {listLoading ? (
-            <Loading label="Loading memories…" />
+            <Loading label={t("memories.loading")} />
           ) : memories.length === 0 ? (
             <EmptyState
-              title="No memories match"
-              description="Adjust the filters or create a new memory."
+              title={t("memories.emptyTitle")}
+              description={t("memories.emptyDescription")}
             />
           ) : (
             <div className="list">
@@ -487,12 +492,14 @@ export default function MemoryExplorer() {
                   onClick={() => void openMemory(item.id)}
                 >
                   <span className="memory-row-head">
-                    <Badge tone={kindTone(item.kind)}>{item.kind}</Badge>
+                    <Badge tone={kindTone(item.kind)}>{t(`memoryKind.${item.kind}`)}</Badge>
                     <Badge tone={verificationTone(item.verification)}>
-                      {item.verification}
+                      {t(`verification.${item.verification}`)}
                     </Badge>
-                    {item.archived_at ? <Badge tone="warn">archived</Badge> : null}
-                    <span className="muted memory-row-date">{formatDate(item.updated_at)}</span>
+                    {item.archived_at ? (
+                      <Badge tone="warn">{t("common.archived")}</Badge>
+                    ) : null}
+                    <span className="muted memory-row-date">{date(item.updated_at)}</span>
                   </span>
                   <span className="memory-row-content">{item.content}</span>
                   {item.tags.length > 0 ? <TagList tags={item.tags} /> : null}
@@ -513,27 +520,33 @@ export default function MemoryExplorer() {
         </Card>
 
         <Card
-          title="Memory detail"
-          actions={memory ? <Badge>revision {memory.revision}</Badge> : undefined}
+          title={t("memories.detailTitle")}
+          actions={
+            memory ? (
+              <Badge>{t("memories.revisionBadge", { revision: memory.revision })}</Badge>
+            ) : undefined
+          }
         >
           {!selectedId ? (
             <EmptyState
-              title="No memory selected"
-              description="Pick a memory from the list to inspect metadata, sources and revisions."
+              title={t("memories.noSelectionTitle")}
+              description={t("memories.noSelectionDescription")}
             />
           ) : detailLoading ? (
-            <Loading label="Loading memory…" />
+            <Loading label={t("memories.detailLoading")} />
           ) : detailError ? (
             <ErrorBanner message={detailError} />
           ) : detail && memory ? (
             <div className="detail-stack">
               <div className="detail-head">
                 <div className="badge-row">
-                  <Badge tone={kindTone(memory.kind)}>{memory.kind}</Badge>
+                  <Badge tone={kindTone(memory.kind)}>{t(`memoryKind.${memory.kind}`)}</Badge>
                   <Badge tone={verificationTone(memory.verification)}>
-                    {memory.verification}
+                    {t(`verification.${memory.verification}`)}
                   </Badge>
-                  {memory.archived_at ? <Badge tone="warn">archived</Badge> : null}
+                  {memory.archived_at ? (
+                    <Badge tone="warn">{t("common.archived")}</Badge>
+                  ) : null}
                 </div>
                 <div className="row-actions">
                   {memory.archived_at ? (
@@ -542,15 +555,15 @@ export default function MemoryExplorer() {
                       onClick={() => void restoreSelected()}
                       disabled={busy !== null}
                     >
-                      {busy === "restore" ? "Restoring…" : "Restore"}
+                      {busy === "restore" ? t("memories.restoring") : t("memories.restore")}
                     </Button>
                   ) : (
                     <ConfirmButton
-                      confirmLabel="Archive memory"
+                      confirmLabel={t("memories.archiveConfirm")}
                       onConfirm={() => void archiveSelected()}
                       disabled={busy !== null}
                     >
-                      Archive
+                      {t("memories.archive")}
                     </ConfirmButton>
                   )}
                 </div>
@@ -560,63 +573,69 @@ export default function MemoryExplorer() {
               {memory.abstraction ? <p className="muted">{memory.abstraction}</p> : null}
 
               <div className="score-row">
-                <ScoreBar label="Confidence" value={memory.confidence} />
-                <ScoreBar label="Importance" value={memory.importance} />
+                <ScoreBar label={t("common.confidence")} value={memory.confidence} />
+                <ScoreBar label={t("common.importance")} value={memory.importance} />
               </div>
 
               <DetailList>
-                <DetailRow label="ID">
+                <DetailRow label={t("common.id")}>
                   <span className="mono">{memory.id}</span>
                 </DetailRow>
-                <DetailRow label="Kind">{memory.kind}</DetailRow>
-                <DetailRow label="Verification">{memory.verification}</DetailRow>
-                <DetailRow label="Created">{formatDate(memory.created_at)}</DetailRow>
-                <DetailRow label="Updated">{formatDate(memory.updated_at)}</DetailRow>
-                <DetailRow label="Valid from">{formatDate(memory.valid_from)}</DetailRow>
-                <DetailRow label="Valid to">{formatDate(memory.valid_to)}</DetailRow>
-                <DetailRow label="Archived">{formatDate(memory.archived_at)}</DetailRow>
-                <DetailRow label="Revision">{memory.revision}</DetailRow>
+                <DetailRow label={t("common.kind")}>
+                  {t(`memoryKind.${memory.kind}`)}
+                </DetailRow>
+                <DetailRow label={t("common.verification")}>
+                  {t(`verification.${memory.verification}`)}
+                </DetailRow>
+                <DetailRow label={t("common.created")}>{date(memory.created_at)}</DetailRow>
+                <DetailRow label={t("common.updated")}>{date(memory.updated_at)}</DetailRow>
+                <DetailRow label={t("memories.validFrom")}>{date(memory.valid_from)}</DetailRow>
+                <DetailRow label={t("memories.validTo")}>{date(memory.valid_to)}</DetailRow>
+                <DetailRow label={t("memories.archivedAt")}>{date(memory.archived_at)}</DetailRow>
+                <DetailRow label={t("common.revision")}>{memory.revision}</DetailRow>
               </DetailList>
 
               <div>
-                <h3 className="section-title">Tags</h3>
+                <h3 className="section-title">{t("common.tags")}</h3>
                 {memory.tags.length > 0 ? (
                   <TagList tags={memory.tags} />
                 ) : (
-                  <p className="muted">No tags.</p>
+                  <p className="muted">{t("memories.noTags")}</p>
                 )}
               </div>
 
               <div>
-                <h3 className="section-title">Cue anchors</h3>
+                <h3 className="section-title">{t("common.cueAnchors")}</h3>
                 {memory.cue_anchors.length > 0 ? (
                   <TagList tags={memory.cue_anchors} />
                 ) : (
-                  <p className="muted">No cue anchors.</p>
+                  <p className="muted">{t("memories.noCueAnchors")}</p>
                 )}
               </div>
 
               <div>
-                <h3 className="section-title">Metadata</h3>
+                <h3 className="section-title">{t("common.metadata")}</h3>
                 <JsonBlock value={memory.metadata} />
               </div>
 
               <div>
-                <h3 className="section-title">Sources</h3>
+                <h3 className="section-title">{t("common.sources")}</h3>
                 {detail.sources.length === 0 ? (
-                  <p className="muted">No sources linked.</p>
+                  <p className="muted">{t("memories.noSources")}</p>
                 ) : (
                   <div className="list">
                     {detail.sources.map((source) => (
                       <div className="list-item" key={source.id}>
                         <div className="muted mono">
-                          {source.document_id ? shortId(source.document_id) : "no document"}
+                          {source.document_id
+                            ? shortId(source.document_id)
+                            : t("memories.noDocument")}
                           {source.locator ? ` · ${source.locator}` : ""}
                         </div>
                         {source.quote ? (
                           <blockquote className="quote">{source.quote}</blockquote>
                         ) : null}
-                        <div className="muted small">{formatDate(source.created_at)}</div>
+                        <div className="muted small">{date(source.created_at)}</div>
                       </div>
                     ))}
                   </div>
@@ -624,9 +643,9 @@ export default function MemoryExplorer() {
               </div>
 
               <div>
-                <h3 className="section-title">Revision history</h3>
+                <h3 className="section-title">{t("memories.revisionHistory")}</h3>
                 {detail.revisions.length === 0 ? (
-                  <p className="muted">No revisions.</p>
+                  <p className="muted">{t("memories.noRevisions")}</p>
                 ) : (
                   <div className="list">
                     {detail.revisions.map((revision) => (
@@ -637,7 +656,7 @@ export default function MemoryExplorer() {
                         <summary>
                           <span className="mono">r{revision.revision}</span> ·{" "}
                           {revision.change_kind}{" "}
-                          <span className="muted">· {formatDate(revision.changed_at)}</span>
+                          <span className="muted">· {date(revision.changed_at)}</span>
                         </summary>
                         {revision.note ? <p className="muted">{revision.note}</p> : null}
                         <JsonBlock value={revision.snapshot} maxHeight={200} />
@@ -649,10 +668,10 @@ export default function MemoryExplorer() {
 
               {editDraft ? (
                 <details className="edit-details">
-                  <summary>Edit memory</summary>
+                  <summary>{t("common.editMemory")}</summary>
                   <div className="edit-details-body">
                   <form className="form-grid" onSubmit={handleUpdate}>
-                    <Field label="Content">
+                    <Field label={t("common.content")}>
                       <textarea
                         value={editDraft.content}
                         onChange={(event) =>
@@ -660,7 +679,7 @@ export default function MemoryExplorer() {
                         }
                       />
                     </Field>
-                    <Field label="Abstraction">
+                    <Field label={t("common.abstraction")}>
                       <input
                         value={editDraft.abstraction}
                         onChange={(event) =>
@@ -669,7 +688,7 @@ export default function MemoryExplorer() {
                       />
                     </Field>
                     <div className="form-row">
-                      <Field label="Confidence">
+                      <Field label={t("common.confidence")}>
                         <input
                           type="number"
                           min={0}
@@ -681,7 +700,7 @@ export default function MemoryExplorer() {
                           }
                         />
                       </Field>
-                      <Field label="Importance">
+                      <Field label={t("common.importance")}>
                         <input
                           type="number"
                           min={0}
@@ -693,7 +712,7 @@ export default function MemoryExplorer() {
                           }
                         />
                       </Field>
-                      <Field label="Verification">
+                      <Field label={t("common.verification")}>
                         <select
                           value={editDraft.verification}
                           onChange={(event) =>
@@ -705,25 +724,25 @@ export default function MemoryExplorer() {
                         >
                           {VERIFICATIONS.map((item) => (
                             <option key={item} value={item}>
-                              {item}
+                              {t(`verification.${item}`)}
                             </option>
                           ))}
                         </select>
                       </Field>
                     </div>
-                    <Field label="Tags">
+                    <Field label={t("common.tags")}>
                       <TagInput
                         value={editDraft.tags}
                         onChange={(tags) => setEditDraft({ ...editDraft, tags })}
                       />
                     </Field>
-                    <Field label="Cue anchors">
+                    <Field label={t("common.cueAnchors")}>
                       <TagInput
                         value={editDraft.cueAnchors}
                         onChange={(cueAnchors) => setEditDraft({ ...editDraft, cueAnchors })}
                       />
                     </Field>
-                    <Field label="Change note" hint="Recorded with the revision.">
+                    <Field label={t("common.changeNote")} hint={t("common.changeNoteHint")}>
                       <input
                         value={editDraft.note}
                         onChange={(event) =>
@@ -733,7 +752,7 @@ export default function MemoryExplorer() {
                     </Field>
                     <div className="row-actions">
                       <Button type="submit" disabled={busy !== null}>
-                        {busy === "update" ? "Saving…" : "Save changes"}
+                        {busy === "update" ? t("common.saving") : t("common.saveChanges")}
                       </Button>
                     </div>
                   </form>
@@ -742,7 +761,7 @@ export default function MemoryExplorer() {
               ) : null}
             </div>
           ) : (
-            <EmptyState title="Memory not found" />
+            <EmptyState title={t("memories.notFound")} />
           )}
         </Card>
       </div>

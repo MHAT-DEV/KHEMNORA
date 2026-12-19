@@ -12,6 +12,7 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
+import { useI18n } from "../i18n";
 import "./workspace.css";
 
 const CANVAS = 400;
@@ -43,6 +44,7 @@ function layout(entities: Entity[], rootId: string): Map<string, Point> {
 }
 
 export default function GraphViewer() {
+  const { t } = useI18n();
   const [entities, setEntities] = useState<Entity[]>([]);
   const [entitiesLoading, setEntitiesLoading] = useState(true);
   const [entitiesError, setEntitiesError] = useState<string | null>(null);
@@ -160,18 +162,18 @@ export default function GraphViewer() {
   return (
     <>
       <PageHeader
-        title="Knowledge Graph"
-        subtitle="Explore entities, relationships and neighborhoods."
+        title={t("graph.title")}
+        subtitle={t("graph.subtitle")}
       />
       <div className="split-wide">
         <div className="stack">
-          <Card title="Entities" actions={<Badge>{entities.length}</Badge>}>
-            {entitiesLoading ? <Loading label="Loading entities…" /> : null}
+          <Card title={t("graph.entities.title")} actions={<Badge>{entities.length}</Badge>}>
+            {entitiesLoading ? <Loading label={t("graph.entities.loading")} /> : null}
             {entitiesError ? <ErrorBanner message={entitiesError} /> : null}
             {!entitiesLoading && !entitiesError && entities.length === 0 ? (
               <EmptyState
-                title="No entities yet"
-                description="Resolve an entity below to create one."
+                title={t("graph.entities.emptyTitle")}
+                description={t("graph.entities.emptyDescription")}
               />
             ) : null}
             <div className="entity-list">
@@ -189,27 +191,27 @@ export default function GraphViewer() {
             </div>
           </Card>
 
-          <Card title="Resolve entity">
+          <Card title={t("graph.resolve.title")}>
             <form className="toolbar" onSubmit={handleResolve}>
-              <Field label="Name">
+              <Field label={t("common.name")}>
                 <input
                   value={resolveName}
                   onChange={(event) => setResolveName(event.target.value)}
-                  placeholder="e.g. KHEMNORA"
+                  placeholder={t("graph.resolve.namePlaceholder")}
                 />
               </Field>
-              <Field label="Type">
+              <Field label={t("common.type")}>
                 <input
                   value={resolveType}
                   onChange={(event) => setResolveType(event.target.value)}
-                  placeholder="e.g. project"
+                  placeholder={t("graph.resolve.typePlaceholder")}
                 />
               </Field>
               <Button
                 type="submit"
                 disabled={resolving || !resolveName.trim() || !resolveType.trim()}
               >
-                {resolving ? "Resolving…" : "Resolve"}
+                {resolving ? t("graph.resolve.resolving") : t("graph.resolve.action")}
               </Button>
             </form>
             {resolveError ? <ErrorBanner message={resolveError} /> : null}
@@ -218,25 +220,25 @@ export default function GraphViewer() {
 
         <div className="stack">
           {selected ? (
-            <Card title="Entity detail">
+            <Card title={t("graph.detail.title")}>
               <dl className="kv">
-                <dt>Name</dt>
+                <dt>{t("common.name")}</dt>
                 <dd>{selected.name}</dd>
-                <dt>Type</dt>
+                <dt>{t("common.type")}</dt>
                 <dd>{selected.entity_type}</dd>
-                <dt>Description</dt>
+                <dt>{t("common.description")}</dt>
                 <dd>{selected.description ?? "—"}</dd>
-                <dt>Aliases</dt>
+                <dt>{t("common.aliases")}</dt>
                 <dd>{selected.aliases.length ? selected.aliases.join(", ") : "—"}</dd>
-                <dt>ID</dt>
+                <dt>{t("common.id")}</dt>
                 <dd className="mono">{selected.id}</dd>
               </dl>
             </Card>
           ) : null}
 
-          <Card title="Neighborhood">
+          <Card title={t("graph.neighborhood.title")}>
             <div className="filter-row">
-              <Field label="Depth">
+              <Field label={t("common.depth")}>
                 <select
                   value={depth}
                   onChange={(event) => setDepth(Number(event.target.value))}
@@ -250,18 +252,18 @@ export default function GraphViewer() {
                 </select>
               </Field>
             </div>
-            {graphLoading ? <Loading label="Loading graph…" /> : null}
+            {graphLoading ? <Loading label={t("graph.neighborhood.loading")} /> : null}
             {graphError ? <ErrorBanner message={graphError} /> : null}
             {!graphLoading && !graphError && !selectedId ? (
               <EmptyState
-                title="Select an entity"
-                description="Pick an entity to see its neighborhood."
+                title={t("graph.selectEntity")}
+                description={t("graph.neighborhood.selectDescription")}
               />
             ) : null}
             {!graphLoading && !graphError && graph && graphNodes.length === 0 ? (
               <EmptyState
-                title="No neighborhood"
-                description="This entity has no connected entities yet."
+                title={t("graph.neighborhood.emptyTitle")}
+                description={t("graph.neighborhood.emptyDescription")}
               />
             ) : null}
             {!graphLoading && !graphError && graph && graphNodes.length > 0 ? (
@@ -270,7 +272,7 @@ export default function GraphViewer() {
                   className="graph-svg"
                   viewBox={`0 0 ${CANVAS} ${CANVAS}`}
                   role="img"
-                  aria-label="Entity neighborhood graph"
+                  aria-label={t("graph.neighborhood.svgLabel")}
                 >
                   {graph.relationships.map((relation) => {
                     const from = positions.get(relation.from_entity_id);
@@ -334,34 +336,34 @@ export default function GraphViewer() {
           </Card>
 
           <Card
-            title="Relationships"
+            title={t("graph.relationships.title")}
             actions={
               selected ? <Badge tone="info">{relationships.length}</Badge> : undefined
             }
           >
             {!selected ? (
               <EmptyState
-                title="Select an entity"
-                description="Relationships are listed for the selected entity."
+                title={t("graph.selectEntity")}
+                description={t("graph.relationships.selectDescription")}
               />
             ) : graphLoading ? (
-              <Loading label="Loading relationships…" />
+              <Loading label={t("graph.relationships.loading")} />
             ) : graphError ? (
               <ErrorBanner message={graphError} />
             ) : relationships.length === 0 ? (
               <EmptyState
-                title="No relationships"
-                description="Nothing is linked to this entity yet."
+                title={t("graph.relationships.emptyTitle")}
+                description={t("graph.relationships.emptyDescription")}
               />
             ) : (
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Relation</th>
-                    <th>From</th>
-                    <th>To</th>
-                    <th>Confidence</th>
-                    <th>Valid</th>
+                    <th>{t("common.relation")}</th>
+                    <th>{t("common.from")}</th>
+                    <th>{t("common.to")}</th>
+                    <th>{t("common.confidence")}</th>
+                    <th>{t("common.valid")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -377,7 +379,7 @@ export default function GraphViewer() {
                       </td>
                       <td>{relation.confidence.toFixed(2)}</td>
                       <td className="muted">
-                        {relation.valid_from ?? "…"} → {relation.valid_to ?? "now"}
+                        {relation.valid_from ?? "…"} → {relation.valid_to ?? t("common.now")}
                       </td>
                     </tr>
                   ))}

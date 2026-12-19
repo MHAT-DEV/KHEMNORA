@@ -12,6 +12,7 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
+import { useI18n } from "../i18n";
 import "./workspace.css";
 
 type Tab = "context" | "handoff";
@@ -33,6 +34,7 @@ function TokenMeter({
   used: number;
   budget: number;
 }) {
+  const { t } = useI18n();
   const percent = Math.min(
     100,
     Math.round((used / Math.max(budget, 1)) * 100),
@@ -41,14 +43,17 @@ function TokenMeter({
     <div className="stack">
       <div className="pill-row">
         <span className="mono">
-          {used} / {budget} tokens
+          {t("context.tokenMeter.usage", {
+            used: String(used),
+            budget: String(budget),
+          })}
         </span>
         <Badge tone={percent >= 100 ? "warn" : "good"}>{percent}%</Badge>
       </div>
       <div
         className="token-meter"
         role="meter"
-        aria-label="Token budget used"
+        aria-label={t("context.tokenMeter.label")}
         aria-valuemin={0}
         aria-valuemax={budget}
         aria-valuenow={used}
@@ -60,6 +65,7 @@ function TokenMeter({
 }
 
 export default function ContextBuilder() {
+  const { t, tp } = useI18n();
   const [tab, setTab] = useState<Tab>("context");
   const [task, setTask] = useState("");
 
@@ -122,19 +128,23 @@ export default function ContextBuilder() {
   return (
     <>
       <PageHeader
-        title="Context Builder"
-        subtitle="Preview budgeted context and handoff packages."
+        title={t("context.title")}
+        subtitle={t("context.subtitle")}
       />
 
       <Card>
-        <Field label="Task">
+        <Field label={t("context.task")}>
           <textarea
             value={task}
             onChange={(event) => setTask(event.target.value)}
-            placeholder="What should the context be assembled for?"
+            placeholder={t("context.taskPlaceholder")}
           />
         </Field>
-        <div className="tabs" role="tablist" aria-label="Context output">
+        <div
+          className="tabs"
+          role="tablist"
+          aria-label={t("context.outputTabs")}
+        >
           <button
             type="button"
             role="tab"
@@ -142,7 +152,7 @@ export default function ContextBuilder() {
             className={`tab${tab === "context" ? " active" : ""}`}
             onClick={() => setTab("context")}
           >
-            Context
+            {t("context.tab.context")}
           </button>
           <button
             type="button"
@@ -151,41 +161,47 @@ export default function ContextBuilder() {
             className={`tab${tab === "handoff" ? " active" : ""}`}
             onClick={() => setTab("handoff")}
           >
-            Handoff
+            {t("context.tab.handoff")}
           </button>
         </div>
 
         {tab === "context" ? (
           <form className="stack" onSubmit={assemble}>
             <div className="filter-row">
-              <Field label="Profile">
+              <Field label={t("common.profile")}>
                 <select
                   value={profile}
                   onChange={(event) => setProfile(event.target.value as Profile)}
                 >
                   {PROFILES.map((value) => (
                     <option key={value} value={value}>
-                      {value}
+                      {t(`context.profile.${value}`)}
                     </option>
                   ))}
                 </select>
               </Field>
-              <Field label="Token budget" hint="Empty = profile default">
+              <Field
+                label={t("context.tokenBudget")}
+                hint={t("context.profileDefaultHint")}
+              >
                 <input
                   className="number-input"
                   inputMode="numeric"
                   value={budget}
                   onChange={(event) => setBudget(event.target.value)}
-                  placeholder="auto"
+                  placeholder={t("context.auto")}
                 />
               </Field>
-              <Field label="Max memories" hint="Empty = profile default">
+              <Field
+                label={t("context.maxMemories")}
+                hint={t("context.profileDefaultHint")}
+              >
                 <input
                   className="number-input"
                   inputMode="numeric"
                   value={maxMemories}
                   onChange={(event) => setMaxMemories(event.target.value)}
-                  placeholder="auto"
+                  placeholder={t("context.auto")}
                 />
               </Field>
               <label className="checkbox-row">
@@ -194,19 +210,19 @@ export default function ContextBuilder() {
                   checked={includeSources}
                   onChange={(event) => setIncludeSources(event.target.checked)}
                 />
-                Include sources
+                {t("context.includeSources")}
               </label>
             </div>
             <div className="pill-row">
               <Button type="submit" disabled={assembling || !task.trim()}>
-                {assembling ? "Assembling…" : "Assemble context"}
+                {assembling ? t("context.assembling") : t("context.assemble")}
               </Button>
             </div>
           </form>
         ) : (
           <form className="stack" onSubmit={buildHandoff}>
             <div className="filter-row">
-              <Field label="Token budget">
+              <Field label={t("context.tokenBudget")}>
                 <input
                   className="number-input"
                   inputMode="numeric"
@@ -214,7 +230,7 @@ export default function ContextBuilder() {
                   onChange={(event) => setHandoffBudget(event.target.value)}
                 />
               </Field>
-              <Field label="Max items">
+              <Field label={t("context.maxItems")}>
                 <input
                   className="number-input"
                   inputMode="numeric"
@@ -225,7 +241,7 @@ export default function ContextBuilder() {
             </div>
             <div className="pill-row">
               <Button type="submit" disabled={building || !task.trim()}>
-                {building ? "Building…" : "Build handoff"}
+                {building ? t("context.building") : t("context.buildHandoff")}
               </Button>
             </div>
           </form>
@@ -233,13 +249,15 @@ export default function ContextBuilder() {
       </Card>
 
       {tab === "context" ? (
-        <Card title="Assembled context">
-          {assembling ? <Loading label="Assembling context…" /> : null}
+        <Card title={t("context.assembled.title")}>
+          {assembling ? (
+            <Loading label={t("context.assembled.loading")} />
+          ) : null}
           {contextError ? <ErrorBanner message={contextError} /> : null}
           {!assembling && !contextError && !context ? (
             <EmptyState
-              title="Nothing assembled yet"
-              description="Describe a task and assemble to preview the context."
+              title={t("context.assembled.emptyTitle")}
+              description={t("context.assembled.emptyDescription")}
             />
           ) : null}
           {context ? (
@@ -249,16 +267,24 @@ export default function ContextBuilder() {
                 budget={context.token_budget}
               />
               <div className="pill-row">
-                <Badge tone="info">profile {context.profile}</Badge>
-                <Badge tone="neutral">tokenizer {context.tokenizer}</Badge>
+                <Badge tone="info">
+                  {t("context.profileBadge", { profile: context.profile })}
+                </Badge>
+                <Badge tone="neutral">
+                  {t("context.tokenizerBadge", {
+                    tokenizer: context.tokenizer,
+                  })}
+                </Badge>
                 <Badge tone={context.exact_tokens ? "good" : "warn"}>
-                  {context.exact_tokens ? "exact tokens" : "estimated tokens"}
+                  {context.exact_tokens
+                    ? t("context.exactTokens")
+                    : t("context.estimatedTokens")}
                 </Badge>
                 {context.progressive_expanded ? (
-                  <Badge tone="info">progressive</Badge>
+                  <Badge tone="info">{t("context.progressive")}</Badge>
                 ) : null}
                 {context.graph_expanded ? (
-                  <Badge tone="info">graph expanded</Badge>
+                  <Badge tone="info">{t("context.graphExpanded")}</Badge>
                 ) : null}
               </div>
               <div className="stat-strip">
@@ -266,29 +292,37 @@ export default function ContextBuilder() {
                   <span className="stat-value">
                     {context.memories_considered}
                   </span>
-                  <span className="stat-label">Considered</span>
+                  <span className="stat-label">
+                    {t("context.stats.considered")}
+                  </span>
                 </div>
                 <div className="stat-chip">
                   <span className="stat-value">{context.memories_included}</span>
-                  <span className="stat-label">Included</span>
+                  <span className="stat-label">
+                    {t("context.stats.included")}
+                  </span>
                 </div>
                 <div className="stat-chip">
                   <span className="stat-value">{context.memories_dropped}</span>
-                  <span className="stat-label">Dropped</span>
+                  <span className="stat-label">
+                    {t("context.stats.dropped")}
+                  </span>
                 </div>
                 <div className="stat-chip">
                   <span className="stat-value">{context.sources_included}</span>
-                  <span className="stat-label">Sources</span>
+                  <span className="stat-label">{t("common.sources")}</span>
                 </div>
                 <div className="stat-chip">
                   <span className="stat-value">{context.duplicates_removed}</span>
-                  <span className="stat-label">Duplicates</span>
+                  <span className="stat-label">
+                    {t("context.stats.duplicates")}
+                  </span>
                 </div>
               </div>
               {context.sections.length === 0 ? (
                 <EmptyState
-                  title="No sections"
-                  description="Nothing matched this task within the budget."
+                  title={t("context.sections.emptyTitle")}
+                  description={t("context.sections.emptyDescription")}
                 />
               ) : (
                 <div className="list">
@@ -299,10 +333,16 @@ export default function ContextBuilder() {
                     >
                       <div className="section-head">
                         <strong>{section.label}</strong>
-                        <Badge tone="neutral">{section.tokens} tokens</Badge>
-                        <Badge tone="info">score {section.score.toFixed(2)}</Badge>
+                        <Badge tone="neutral">
+                          {tp("common.tokenCount", section.tokens)}
+                        </Badge>
+                        <Badge tone="info">
+                          {t("context.section.score", {
+                            score: section.score.toFixed(2),
+                          })}
+                        </Badge>
                         {section.truncated ? (
-                          <Badge tone="warn">truncated</Badge>
+                          <Badge tone="warn">{t("common.truncated")}</Badge>
                         ) : null}
                         {section.channels.map((channel) => (
                           <Badge key={channel} tone="neutral">
@@ -319,8 +359,12 @@ export default function ContextBuilder() {
                       {section.memory_id ?? section.document_id ? (
                         <div className="mono-small">
                           {section.memory_id
-                            ? `memory ${section.memory_id}`
-                            : `document ${section.document_id}`}
+                            ? t("context.memoryRef", { id: section.memory_id })
+                            : section.document_id
+                              ? t("context.documentRef", {
+                                  id: section.document_id,
+                                })
+                              : null}
                         </div>
                       ) : null}
                     </div>
@@ -331,13 +375,13 @@ export default function ContextBuilder() {
           ) : null}
         </Card>
       ) : (
-        <Card title="Handoff package">
-          {building ? <Loading label="Building handoff…" /> : null}
+        <Card title={t("context.handoff.title")}>
+          {building ? <Loading label={t("context.handoff.loading")} /> : null}
           {handoffError ? <ErrorBanner message={handoffError} /> : null}
           {!building && !handoffError && !handoff ? (
             <EmptyState
-              title="No handoff yet"
-              description="Build a handoff to capture goal, decisions and next steps."
+              title={t("context.handoff.emptyTitle")}
+              description={t("context.handoff.emptyDescription")}
             />
           ) : null}
           {handoff ? (
@@ -348,12 +392,16 @@ export default function ContextBuilder() {
               />
               <div className="pill-row">
                 <Badge tone="neutral">{handoff.task}</Badge>
-                <Badge tone="info">{handoff.omitted_items} omitted</Badge>
+                <Badge tone="info">
+                  {t("context.handoff.omitted", {
+                    count: handoff.omitted_items,
+                  })}
+                </Badge>
               </div>
               <dl className="kv">
-                <dt>Goal</dt>
-                <dd>{handoff.goal ?? "No goal extracted"}</dd>
-                <dt>Constraints</dt>
+                <dt>{t("context.handoff.goal")}</dt>
+                <dd>{handoff.goal ?? t("context.handoff.noGoal")}</dd>
+                <dt>{t("context.handoff.constraints")}</dt>
                 <dd>
                   {handoff.constraints.length ? (
                     <ul>
@@ -362,10 +410,10 @@ export default function ContextBuilder() {
                       ))}
                     </ul>
                   ) : (
-                    "None"
+                    t("common.none")
                   )}
                 </dd>
-                <dt>Decisions</dt>
+                <dt>{t("context.handoff.decisions")}</dt>
                 <dd>
                   {handoff.decisions.length ? (
                     <ul>
@@ -374,10 +422,10 @@ export default function ContextBuilder() {
                       ))}
                     </ul>
                   ) : (
-                    "None"
+                    t("common.none")
                   )}
                 </dd>
-                <dt>Open questions</dt>
+                <dt>{t("context.handoff.openQuestions")}</dt>
                 <dd>
                   {handoff.open_questions.length ? (
                     <ul>
@@ -386,10 +434,10 @@ export default function ContextBuilder() {
                       ))}
                     </ul>
                   ) : (
-                    "None"
+                    t("common.none")
                   )}
                 </dd>
-                <dt>Next steps</dt>
+                <dt>{t("context.handoff.nextSteps")}</dt>
                 <dd>
                   {handoff.next_steps.length ? (
                     <ol>
@@ -398,13 +446,13 @@ export default function ContextBuilder() {
                       ))}
                     </ol>
                   ) : (
-                    "None"
+                    t("common.none")
                   )}
                 </dd>
               </dl>
-              <h3>Evidence</h3>
+              <h3>{t("common.evidence")}</h3>
               {handoff.evidence.length === 0 ? (
-                <EmptyState title="No evidence" />
+                <EmptyState title={t("context.handoff.noEvidence")} />
               ) : (
                 <div className="list">
                   {handoff.evidence.map((item) => (
@@ -412,11 +460,15 @@ export default function ContextBuilder() {
                       <div className="section-head">
                         <Badge tone="info">{item.kind}</Badge>
                         <Badge tone="neutral">
-                          score {item.score.toFixed(2)}
+                          {t("context.section.score", {
+                            score: item.score.toFixed(2),
+                          })}
                         </Badge>
                         {item.source_document_id ? (
                           <span className="mono-small">
-                            doc {item.source_document_id}
+                            {t("context.evidence.doc", {
+                              id: item.source_document_id,
+                            })}
                           </span>
                         ) : null}
                       </div>

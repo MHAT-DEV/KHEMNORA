@@ -24,6 +24,8 @@ import type {
   SearchArgs,
   Stats,
   TimelineArgs,
+  UpdateChannel,
+  UpdateCheck,
   VaultInfo,
 } from "./types";
 
@@ -70,6 +72,15 @@ export const api = {
 
   reindex: (rebuild = false) => invoke<IndexReport>("reindex", { rebuild }),
   appConfig: () => invoke<AppConfig>("app_config"),
+
+  appVersion: () => invoke<string>("app_version"),
+  setWindowTheme: (theme: "light" | "dark") =>
+    invoke<void>("set_window_theme", { theme }),
+  checkUpdate: (channel: UpdateChannel) =>
+    invoke<UpdateCheck>("check_update", { channel }),
+  installUpdate: (manifestUrl: string, version: string) =>
+    invoke<void>("install_update", { manifestUrl, version }),
+  restartApp: () => invoke<void>("restart_app"),
 };
 
 export type Api = typeof api;

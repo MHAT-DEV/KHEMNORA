@@ -101,9 +101,16 @@ Back up the vault with:
 khem backup --to D:\backups\khemnora-2026-12-19.db
 ```
 
-The backup is a consistent `VACUUM INTO` snapshot, is integrity-checked, and
-never overwrites an existing file. Restore by pointing `--vault` at a directory
-containing the backup renamed to `khemnora.db` (keep the original safe).
+The backup is a consistent `VACUUM INTO` snapshot, is integrity-checked, is
+published atomically, and never overwrites an existing file. Restore it with:
+
+```powershell
+khem restore --from D:\backups\khemnora-2026-12-19.db --yes
+```
+
+Restore verifies the backup before touching the vault, keeps the replaced vault
+as `khemnora.db.pre-restore-<timestamp>`, and puts it back if the restored vault
+cannot be migrated. Close the desktop app and all CLI/MCP processes first.
 
 ## CLI usage
 
@@ -119,6 +126,8 @@ khem mcp                    # MCP server over stdio
 khem stats
 khem audit --limit 20
 khem backup --to D:\backups\vault.db
+khem recovery status
+khem restore --from D:\backups\vault.db --yes
 ```
 
 Every command accepts `--json`. See the README for the full command list.
@@ -225,6 +234,22 @@ The GUI was verified by the production build and the component tests, not by
 interactive use in this environment.
 
 Current limitations are listed in [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md).
+
+## Update channel
+
+Builds from this source include the signed Tauri updater (Stable and Beta
+channels, Settings → Updates). The published `v0.1.0` release predates it, so
+moving from that release is a **manual install** of the next installer. Later
+releases can update in place.
+
+The updater replaces application binaries only; the vault in
+`%APPDATA%\KHEMNORA` is not modified. Back it up before upgrading:
+
+```powershell
+khem backup --to D:\backups\khemnora-before-update.db
+```
+
+See [`UPDATES.md`](UPDATES.md) for signing, release and recovery details.
 
 ## Upgrade notes
 

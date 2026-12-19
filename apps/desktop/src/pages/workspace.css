@@ -51,7 +51,7 @@
 .tab.active {
   background: var(--accent-soft);
   color: var(--accent-strong);
-  border-color: rgba(232, 163, 61, 0.35);
+  border-color: var(--accent-border);
 }
 
 /* ------------------------------------------------------------ graph viewer */
@@ -85,7 +85,7 @@
 
 .entity-item.active {
   background: var(--accent-soft);
-  border-color: rgba(232, 163, 61, 0.35);
+  border-color: var(--accent-border);
   color: var(--accent-strong);
 }
 
@@ -97,7 +97,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background:
-    radial-gradient(circle at center, rgba(232, 163, 61, 0.06), transparent 70%),
+    radial-gradient(circle at center, var(--accent-glow), transparent 70%),
     var(--bg);
 }
 
@@ -296,4 +296,85 @@
 
 .number-input {
   max-width: 170px;
+}
+
+/* ------------------------------------------------------- settings controls */
+
+.segmented {
+  display: inline-flex;
+  width: fit-content;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.segmented-item {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.segmented-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.segmented-item.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.release-notes {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stack-tight {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.about {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.about-logo {
+  width: 56px;
+  height: 56px;
+  flex: none;
+}
+
+.about-name {
+  font-weight: 700;
+  letter-spacing: 0.14em;
 }

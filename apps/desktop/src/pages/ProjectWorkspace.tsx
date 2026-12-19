@@ -12,9 +12,11 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
+import { useI18n } from "../i18n";
 import "./workspace.css";
 
 export default function ProjectWorkspace() {
+  const { t, tp, date } = useI18n();
   const [tag, setTag] = useState("");
   const [entityId, setEntityId] = useState("");
   const [loading, setLoading] = useState(false);
@@ -83,21 +85,24 @@ export default function ProjectWorkspace() {
   return (
     <>
       <PageHeader
-        title="Projects"
-        subtitle="Project-scoped memories, entities and context."
+        title={t("projects.title")}
+        subtitle={t("projects.subtitle")}
       />
 
       <div className="split-wide">
         <div className="stack">
-          <Card title="Project scope">
-            <Field label="Tag" hint="Scope memories by tag">
+          <Card title={t("projects.scope.title")}>
+            <Field label={t("common.tag")} hint={t("projects.scope.tagHint")}>
               <input
                 value={tag}
                 onChange={(event) => setTag(event.target.value)}
-                placeholder="e.g. khemnora"
+                placeholder={t("projects.scope.tagPlaceholder")}
               />
             </Field>
-            <Field label="Entity ID" hint="Scope the assembled context">
+            <Field
+              label={t("projects.scope.entityId")}
+              hint={t("projects.scope.entityIdHint")}
+            >
               <input
                 className="mono"
                 value={entityId}
@@ -107,26 +112,26 @@ export default function ProjectWorkspace() {
             </Field>
             <div className="pill-row">
               <Button onClick={loadProject} disabled={loading || !canLoad}>
-                {loading ? "Loading…" : "Load project"}
+                {loading ? t("common.loading") : t("projects.scope.load")}
               </Button>
             </div>
             {error ? <ErrorBanner message={error} /> : null}
           </Card>
 
-          <Card title="Entity linking">
+          <Card title={t("projects.linking.title")}>
             <form className="stack" onSubmit={linkEntity}>
-              <Field label="Entity name">
+              <Field label={t("projects.linking.name")}>
                 <input
                   value={linkName}
                   onChange={(event) => setLinkName(event.target.value)}
-                  placeholder="e.g. Memory Engine"
+                  placeholder={t("projects.linking.namePlaceholder")}
                 />
               </Field>
-              <Field label="Entity type">
+              <Field label={t("projects.linking.type")}>
                 <input
                   value={linkType}
                   onChange={(event) => setLinkType(event.target.value)}
-                  placeholder="e.g. system"
+                  placeholder={t("projects.linking.typePlaceholder")}
                 />
               </Field>
               <div className="pill-row">
@@ -134,14 +139,16 @@ export default function ProjectWorkspace() {
                   type="submit"
                   disabled={linking || !linkName.trim() || !linkType.trim()}
                 >
-                  {linking ? "Resolving…" : "Resolve & link"}
+                  {linking
+                    ? t("projects.linking.resolving")
+                    : t("projects.linking.submit")}
                 </Button>
                 {linkedEntity ? (
                   <Button
                     variant="ghost"
                     onClick={() => setEntityId(linkedEntity.id)}
                   >
-                    Use as scope
+                    {t("projects.linking.useAsScope")}
                   </Button>
                 ) : null}
               </div>
@@ -149,49 +156,52 @@ export default function ProjectWorkspace() {
             {linkError ? <ErrorBanner message={linkError} /> : null}
             {linkedEntity ? (
               <dl className="kv">
-                <dt>Name</dt>
+                <dt>{t("common.name")}</dt>
                 <dd>{linkedEntity.name}</dd>
-                <dt>Type</dt>
+                <dt>{t("common.type")}</dt>
                 <dd>{linkedEntity.entity_type}</dd>
-                <dt>ID</dt>
+                <dt>{t("common.id")}</dt>
                 <dd className="mono">{linkedEntity.id}</dd>
-                <dt>Aliases</dt>
+                <dt>{t("common.aliases")}</dt>
                 <dd>
                   {linkedEntity.aliases.length
                     ? linkedEntity.aliases.join(", ")
-                    : "—"}
+                    : t("common.notAvailable")}
                 </dd>
               </dl>
             ) : (
-              <p className="muted">
-                Resolve an entity to link it to this project view.
-              </p>
+              <p className="muted">{t("projects.linking.hint")}</p>
             )}
           </Card>
         </div>
 
         <div className="stack">
-          <Card title="Assembled project context">
+          <Card title={t("projects.context.title")}>
             {!loaded && !loading ? (
               <EmptyState
-                title="No project loaded"
-                description="Set a tag or entity id and load the project."
+                title={t("projects.context.emptyTitle")}
+                description={t("projects.context.emptyDescription")}
               />
             ) : null}
-            {loading ? <Loading label="Assembling project context…" /> : null}
+            {loading ? <Loading label={t("projects.context.loading")} /> : null}
             {context ? (
               <div className="stack">
                 <div className="pill-row">
                   <span className="mono">
-                    {context.tokens_used} / {context.token_budget} tokens
+                    {t("projects.context.tokenUsage", {
+                      used: context.tokens_used,
+                      budget: context.token_budget,
+                    })}
                   </span>
-                  <Badge tone="info">{context.memories_included} memories</Badge>
+                  <Badge tone="info">
+                    {tp("common.memoryCount", context.memories_included)}
+                  </Badge>
                   <Badge tone="neutral">
-                    {context.sources_included} sources
+                    {tp("common.sourceCount", context.sources_included)}
                   </Badge>
                 </div>
                 {context.sections.length === 0 ? (
-                  <EmptyState title="No sections" />
+                  <EmptyState title={t("projects.context.noSections")} />
                 ) : (
                   <div className="list">
                     {context.sections.map((section, index) => (
@@ -201,9 +211,11 @@ export default function ProjectWorkspace() {
                       >
                         <div className="section-head">
                           <strong>{section.label}</strong>
-                          <Badge tone="neutral">{section.tokens} tokens</Badge>
+                          <Badge tone="neutral">
+                            {tp("common.tokenCount", section.tokens)}
+                          </Badge>
                           {section.truncated ? (
-                            <Badge tone="warn">truncated</Badge>
+                            <Badge tone="warn">{t("common.truncated")}</Badge>
                           ) : null}
                         </div>
                         <div className="section-content">{section.content}</div>
@@ -216,13 +228,13 @@ export default function ProjectWorkspace() {
           </Card>
 
           <Card
-            title="Project memories"
+            title={t("projects.memories.title")}
             actions={<Badge tone="info">{memories.length}</Badge>}
           >
             {loaded && memories.length === 0 ? (
               <EmptyState
-                title="No memories for this tag"
-                description="Try another tag or include archived memories elsewhere."
+                title={t("projects.memories.emptyTitle")}
+                description={t("projects.memories.emptyDescription")}
               />
             ) : null}
             <div className="list">
@@ -231,9 +243,7 @@ export default function ProjectWorkspace() {
                   <div className="pill-row">
                     <Badge tone="info">{memory.kind}</Badge>
                     <Badge tone="neutral">{memory.verification}</Badge>
-                    <span className="muted">
-                      {new Date(memory.created_at).toLocaleDateString()}
-                    </span>
+                    <span className="muted">{date(memory.created_at)}</span>
                   </div>
                   <div className="snippet">{memory.content}</div>
                   {memory.tags.length ? (

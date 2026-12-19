@@ -212,6 +212,30 @@ export interface AppConfig {
   aiModel: string | null;
 }
 
+export type UpdateChannel = "stable" | "beta";
+
+export interface ReleaseInfo {
+  version: string;
+  tag: string;
+  name: string;
+  notes: string;
+  publishedAt: string | null;
+  prerelease: boolean;
+  htmlUrl: string;
+  manifestUrl: string | null;
+}
+
+export interface UpdateCheck {
+  currentVersion: string;
+  channel: UpdateChannel;
+  available: ReleaseInfo | null;
+}
+
+export interface DownloadProgress {
+  downloaded: number;
+  total: number | null;
+}
+
 // ------------------------------------------------------------- command args
 
 export interface MemoryListFilter {

@@ -1,4 +1,5 @@
 import { useId, useState, type KeyboardEvent } from "react";
+import { useI18n } from "../i18n";
 
 export function TagList({
   tags,
@@ -7,6 +8,7 @@ export function TagList({
   tags: string[];
   onRemove?: (tag: string) => void;
 }) {
+  const { t } = useI18n();
   if (tags.length === 0) return null;
   return (
     <span className="tag-list">
@@ -17,7 +19,7 @@ export function TagList({
             <button
               type="button"
               className="tag-remove"
-              aria-label={`Remove ${tag}`}
+              aria-label={t("common.removeTag", { tag })}
               onClick={() => onRemove(tag)}
             >
               ×
@@ -32,7 +34,7 @@ export function TagList({
 export function TagInput({
   value,
   onChange,
-  placeholder = "Add tag and press Enter",
+  placeholder,
   id,
 }: {
   value: string[];
@@ -40,6 +42,7 @@ export function TagInput({
   placeholder?: string;
   id?: string;
 }) {
+  const { t } = useI18n();
   const generatedId = useId();
   const [draft, setDraft] = useState("");
   const inputId = id ?? generatedId;
@@ -67,12 +70,12 @@ export function TagInput({
         <input
           id={inputId}
           value={draft}
-          placeholder={placeholder}
+          placeholder={placeholder ?? t("common.addTagHint")}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={handleKeyDown}
         />
         <button type="button" className="tag-add" onClick={commit} disabled={draft.trim() === ""}>
-          Add
+          {t("common.add")}
         </button>
       </div>
     </div>

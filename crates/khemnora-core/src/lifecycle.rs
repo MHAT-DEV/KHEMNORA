@@ -86,19 +86,38 @@ impl Store {
             (from.to_string(), to.to_string())
         };
         let created_at = now_rfc3339();
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let inserted = tx.execute(
             "INSERT OR IGNORE INTO memory_links (from_memory_id, to_memory_id, link_type, created_at) \
              VALUES (?1, ?2, ?3, ?4)",
             params![from, to, link_type, created_at],
         )?;
+        if inserted == 0 {
+            // The pair already exists: return the stored link, and do not write
+            // a misleading second "created" audit entry.
+            let existing_at: String = tx.query_row(
+                "SELECT created_at FROM memory_links \
+                 WHERE from_memory_id = ?1 AND to_memory_id = ?2 AND link_type = ?3",
+                params![from, to, link_type],
+                |row| row.get(0),
+            )?;
+            tx.commit()?;
+            return Ok(MemoryLink {
+                from_memory_id: from,
+                to_memory_id: to,
+                link_type,
+                created_at: existing_at,
+            });
+        }
         audit(
-            &self.conn,
+            &tx,
             actor,
             "memory.link",
             "memory",
             Some(&from),
             serde_json::json!({ "to": to, "type": link_type }),
         )?;
+        tx.commit()?;
         Ok(MemoryLink {
             from_memory_id: from,
             to_memory_id: to,
@@ -167,6 +186,21 @@ impl Store {
         let mut tags = target.tags.clone();
         tags.extend(source.tags.iter().cloned());
         write_tags(&tx, &target.id, &tags)?;
+
+        // The surviving memory inherits the source's evidence and entity links.
+        // Rows are copied, not moved: the archived source keeps its own trail.
+        tx.execute(
+            "INSERT INTO memory_sources (memory_id, document_id, locator, quote, created_at) \
+             SELECT ?1, document_id, locator, quote, created_at \
+             FROM memory_sources WHERE memory_id = ?2",
+            params![target.id, source.id],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, role) \
+             SELECT ?1, entity_id, role FROM memory_entities WHERE memory_id = ?2",
+            params![target.id, source.id],
+        )?;
+
         tx.execute(
             "UPDATE memories SET updated_at = ?1, revision = ?2 WHERE id = ?3",
             params![now, target.revision + 1, target.id],

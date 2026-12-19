@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-use crate::error::Result;
+use crate::error::{KhemnoraError, Result};
 use crate::now_rfc3339;
 
 /// One forward-only schema migration.
@@ -42,7 +42,13 @@ pub struct MigrationOutcome {
 }
 
 /// Apply pending migrations in order, each in its own transaction.
+///
+/// A migration is committed only when its SQL succeeds and the resulting
+/// database passes `PRAGMA quick_check` and `PRAGMA foreign_key_check`.
+/// A vault written by a newer KHEMNORA, or one with a gap in its migration
+/// history, is rejected instead of being silently opened.
 pub fn apply(conn: &mut Connection) -> Result<MigrationOutcome> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version    INTEGER PRIMARY KEY,
@@ -50,6 +56,38 @@ pub fn apply(conn: &mut Connection) -> Result<MigrationOutcome> {
             applied_at TEXT NOT NULL
         );",
     )?;
+
+    let current_version: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    let latest = latest_version();
+    if current_version > latest {
+        return Err(KhemnoraError::Invalid(format!(
+            "vault schema v{current_version} is newer than this build supports (v{latest}); upgrade KHEMNORA"
+        )));
+    }
+
+    let mut recorded = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        for row in rows {
+            recorded.push(row?);
+        }
+    }
+    let mut gap = false;
+    for migration in MIGRATIONS {
+        if recorded.binary_search(&migration.version).is_err() {
+            gap = true;
+        } else if gap {
+            return Err(KhemnoraError::Invalid(format!(
+                "migration history has a gap: v{} is recorded but an earlier migration is missing",
+                migration.version
+            )));
+        }
+    }
 
     let mut applied = Vec::new();
     for migration in MIGRATIONS {
@@ -64,6 +102,7 @@ pub fn apply(conn: &mut Connection) -> Result<MigrationOutcome> {
 
         let tx = conn.transaction()?;
         tx.execute_batch(migration.sql)?;
+        ensure_integrity(&tx, migration.version)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
             params![migration.version, migration.name, now_rfc3339()],
@@ -82,4 +121,26 @@ pub fn apply(conn: &mut Connection) -> Result<MigrationOutcome> {
         applied,
         current_version,
     })
+}
+
+/// Reject a migration that produced a corrupt or referentially broken schema.
+fn ensure_integrity(conn: &Connection, version: i64) -> Result<()> {
+    let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if check != "ok" {
+        return Err(KhemnoraError::Invalid(format!(
+            "migration v{version} failed SQLite quick_check: {check}"
+        )));
+    }
+
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+    if let Some(row) = rows.next()? {
+        let table: String = row.get(0)?;
+        let rowid: Option<i64> = row.get(1)?;
+        let parent: String = row.get(2)?;
+        return Err(KhemnoraError::Invalid(format!(
+            "migration v{version} left a foreign-key violation: {table} row {rowid:?} references {parent}"
+        )));
+    }
+    Ok(())
 }

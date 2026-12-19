@@ -5,6 +5,7 @@
 //! the shared [`vault::AppState`], locks it once and returns
 //! `Result<T, String>` with the core error rendered as text.
 
+pub mod updater;
 pub mod vault;
 
 use khemnora_core::{
@@ -167,9 +168,21 @@ fn app_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
     state.with_vault(|vault| Ok(vault.app_config()))
 }
 
+#[tauri::command]
+fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
+    let theme = match theme.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(theme).map_err(|error| error.to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::from_default_vault())
+        .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             open_vault,
             vault_info,
@@ -194,6 +207,11 @@ pub fn run() {
             build_handoff,
             reindex,
             app_config,
+            set_window_theme,
+            updater::app_version,
+            updater::check_update,
+            updater::install_update,
+            updater::restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running KHEMNORA");

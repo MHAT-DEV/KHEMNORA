@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="KHEMNORA icon">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="78%">
+      <stop offset="0" stop-color="#0C121C"/>
+      <stop offset="0.55" stop-color="#06090F"/>
+      <stop offset="1" stop-color="#020306"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F3D98F"/>
+      <stop offset="0.45" stop-color="#D9B25E"/>
+      <stop offset="1" stop-color="#8E6A2A"/>
+    </linearGradient>
+    <linearGradient id="goldSoft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F3D98F" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#8E6A2A" stop-opacity="0.5"/>
+    </linearGradient>
+    <radialGradient id="coreGlow">
+      <stop offset="0" stop-color="#5BD6E8" stop-opacity="0.55"/>
+      <stop offset="0.45" stop-color="#5BD6E8" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#5BD6E8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core" cx="38%" cy="30%" r="78%">
+      <stop offset="0" stop-color="#F2FEFF"/>
+      <stop offset="0.3" stop-color="#9DEEF7"/>
+      <stop offset="0.62" stop-color="#5BD6E8"/>
+      <stop offset="0.86" stop-color="#3E8ED8"/>
+      <stop offset="1" stop-color="#A78BFA"/>
+    </radialGradient>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+
+    <g id="half">
+      <!-- elytron / wing case -->
+      <path d="M256 210 C300 224 338 266 342 318 C346 360 308 392 256 404 Z"
+            fill="url(#gold)" fill-opacity="0.07"/>
+      <path d="M256 210 C300 224 338 266 342 318 C346 360 308 392 256 404"
+            fill="none" stroke="url(#gold)" stroke-width="9" stroke-linecap="round"/>
+      <path d="M256 238 C290 252 314 284 314 318 C314 346 290 368 256 376"
+            fill="none" stroke="url(#goldSoft)" stroke-width="3" stroke-opacity="0.55"/>
+      <path d="M256 270 C278 282 294 302 294 324"
+            fill="none" stroke="url(#goldSoft)" stroke-width="2" stroke-opacity="0.32"/>
+      <!-- veins: core into the wing -->
+      <path d="M256 282 C288 278 310 262 326 240"
+            fill="none" stroke="url(#goldSoft)" stroke-width="2" stroke-opacity="0.28"/>
+      <path d="M256 294 C282 302 300 320 310 342"
+            fill="none" stroke="url(#goldSoft)" stroke-width="2" stroke-opacity="0.28"/>
+
+      <!-- crown / antennae / knowledge branches -->
+      <path d="M256 190 C268 168 282 152 300 142"
+            fill="none" stroke="url(#gold)" stroke-width="7" stroke-linecap="round"/>
+      <path d="M300 142 C314 132 328 126 344 124"
+            fill="none" stroke="url(#gold)" stroke-width="5.5" stroke-linecap="round"/>
+      <path d="M300 142 C308 154 318 160 332 162"
+            fill="none" stroke="url(#gold)" stroke-width="5" stroke-linecap="round"/>
+      <path d="M278 160 C286 146 290 132 290 116"
+            fill="none" stroke="url(#gold)" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M290 116 C296 108 304 104 314 102"
+            fill="none" stroke="url(#gold)" stroke-width="3.5" stroke-linecap="round"/>
+      <circle cx="344" cy="124" r="4.5" fill="url(#gold)"/>
+      <circle cx="332" cy="162" r="4" fill="url(#gold)"/>
+      <circle cx="290" cy="116" r="3.4" fill="url(#gold)"/>
+      <circle cx="314" cy="102" r="3.2" fill="url(#gold)"/>
+      <!-- fine twigs -->
+      <path d="M344 124 C352 118 358 112 362 106"
+            fill="none" stroke="url(#goldSoft)" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.8"/>
+      <path d="M332 162 C340 164 346 170 350 176"
+            fill="none" stroke="url(#goldSoft)" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.65"/>
+      <path d="M314 102 C320 96 326 92 334 90"
+            fill="none" stroke="url(#goldSoft)" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.65"/>
+
+      <!-- scarab legs -->
+      <path d="M318 264 C342 256 360 244 374 228"
+            fill="none" stroke="url(#goldSoft)" stroke-width="4.5" stroke-linecap="round" stroke-opacity="0.85"/>
+      <circle cx="344" cy="253" r="2.6" fill="url(#gold)"/>
+      <path d="M334 312 C358 314 376 324 390 338"
+            fill="none" stroke="url(#goldSoft)" stroke-width="4.5" stroke-linecap="round" stroke-opacity="0.85"/>
+      <circle cx="362" cy="319" r="2.6" fill="url(#gold)"/>
+      <path d="M300 386 C318 400 330 414 336 432"
+            fill="none" stroke="url(#goldSoft)" stroke-width="4.5" stroke-linecap="round" stroke-opacity="0.8"/>
+      <circle cx="318" cy="400" r="2.6" fill="url(#gold)"/>
+
+      <!-- roots -->
+      <path d="M256 404 C246 420 238 430 228 440"
+            fill="none" stroke="url(#goldSoft)" stroke-width="4.5" stroke-linecap="round" stroke-opacity="0.7"/>
+      <path d="M256 404 C252 422 248 434 242 446"
+            fill="none" stroke="url(#goldSoft)" stroke-width="3.5" stroke-linecap="round" stroke-opacity="0.5"/>
+    </g>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+
+  <g transform="translate(256 256) scale(1.15) translate(-256 -256)">
+  <!-- renewal orbits -->
+  <circle cx="256" cy="256" r="190" fill="none" stroke="url(#gold)" stroke-opacity="0.16" stroke-width="2"/>
+  <circle cx="256" cy="256" r="172" fill="none" stroke="url(#gold)" stroke-opacity="0.28"
+          stroke-width="1.5" stroke-dasharray="1 12" stroke-linecap="round"/>
+
+  <use href="#half"/>
+  <use href="#half" transform="translate(512 0) scale(-1 1)"/>
+
+  <!-- elytra seam -->
+  <path d="M256 210 V 246" fill="none" stroke="url(#gold)" stroke-width="2" stroke-opacity="0.5"/>
+  <path d="M256 318 V 404" fill="none" stroke="url(#gold)" stroke-width="2" stroke-opacity="0.5"/>
+
+  <!-- central root -->
+  <path d="M256 404 V 432" fill="none" stroke="url(#goldSoft)" stroke-width="4.5"
+        stroke-linecap="round" stroke-opacity="0.5"/>
+
+  <!-- trunk -->
+  <path d="M256 250 V 196" fill="none" stroke="url(#gold)" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- memory core -->
+  <circle cx="256" cy="282" r="70" fill="url(#coreGlow)"/>
+  <circle cx="256" cy="282" r="54" fill="none" stroke="url(#gold)" stroke-opacity="0.55" stroke-width="2"/>
+  <polygon points="256,250 283.7,266 283.7,298 256,314 228.3,298 228.3,266" fill="url(#core)"/>
+  <polygon points="256,250 283.7,266 283.7,298 256,314 228.3,298 228.3,266"
+           fill="none" stroke="#DDFBFF" stroke-opacity="0.45" stroke-width="1.2"/>
+  <path d="M256 282 L256 250 M256 282 L283.7 266 M256 282 L283.7 298 M256 282 L256 314 M256 282 L228.3 298 M256 282 L228.3 266"
+        stroke="#EAFEFF" stroke-opacity="0.35" stroke-width="1"/>
+  <polygon points="256,250 228.3,266 241,274 256,266" fill="#F2FEFF" fill-opacity="0.35"/>
+  <polygon points="256,314 283.7,298 272,290 256,298" fill="#A78BFA" fill-opacity="0.4"/>
+  </g>
+</svg>

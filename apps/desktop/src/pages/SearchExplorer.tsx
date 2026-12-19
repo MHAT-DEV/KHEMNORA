@@ -11,10 +11,11 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
-import { formatDate, shortId } from "../components/format";
+import { shortId } from "../components/format";
 import { ScoreBar } from "../components/ScoreBar";
 import { TagList } from "../components/TagInput";
 import { kindTone, verificationTone } from "../components/tone";
+import { useI18n } from "../i18n";
 
 const KINDS: MemoryKind[] = [
   "episodic",
@@ -36,6 +37,7 @@ const VERIFICATIONS: VerificationStatus[] = [
 ];
 
 export default function SearchExplorer() {
+  const { t, tp, date } = useI18n();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<MemoryKind | "">("");
   const [verification, setVerification] = useState<VerificationStatus | "">("");
@@ -103,57 +105,57 @@ export default function SearchExplorer() {
   return (
     <>
       <PageHeader
-        title="Search"
-        subtitle="Hybrid retrieval with filters, graph expansion and reranking."
+        title={t("search.title")}
+        subtitle={t("search.subtitle")}
         actions={
           <Button variant="ghost" onClick={reset} disabled={loading}>
-            Reset
+            {t("common.reset")}
           </Button>
         }
       />
 
-      <Card title="Query">
+      <Card title={t("search.queryTitle")}>
         <form className="form-grid" onSubmit={handleSearch}>
-          <Field label="Text query">
+          <Field label={t("search.textQuery")}>
             <input
               value={text}
-              placeholder="Search memories…"
+              placeholder={t("search.textPlaceholder")}
               onChange={(event) => setText(event.target.value)}
             />
           </Field>
           <div className="toolbar">
-            <Field label="Kind">
+            <Field label={t("common.kind")}>
               <select
                 value={kind}
                 onChange={(event) => setKind(event.target.value as MemoryKind | "")}
               >
-                <option value="">Any kind</option>
+                <option value="">{t("search.anyKind")}</option>
                 {KINDS.map((item) => (
                   <option key={item} value={item}>
-                    {item}
+                    {t(`memoryKind.${item}`)}
                   </option>
                 ))}
               </select>
             </Field>
-            <Field label="Verification">
+            <Field label={t("common.verification")}>
               <select
                 value={verification}
                 onChange={(event) =>
                   setVerification(event.target.value as VerificationStatus | "")
                 }
               >
-                <option value="">Any status</option>
+                <option value="">{t("common.anyStatus")}</option>
                 {VERIFICATIONS.map((item) => (
                   <option key={item} value={item}>
-                    {item}
+                    {t(`verification.${item}`)}
                   </option>
                 ))}
               </select>
             </Field>
-            <Field label="Tag">
+            <Field label={t("common.tag")}>
               <input value={tag} onChange={(event) => setTag(event.target.value)} />
             </Field>
-            <Field label="Limit">
+            <Field label={t("common.limit")}>
               <input
                 type="number"
                 min={1}
@@ -170,7 +172,7 @@ export default function SearchExplorer() {
                 checked={includeArchived}
                 onChange={(event) => setIncludeArchived(event.target.checked)}
               />
-              Include archived
+              {t("common.includeArchived")}
             </label>
             <label className="check">
               <input
@@ -178,7 +180,7 @@ export default function SearchExplorer() {
                 checked={graphExpand}
                 onChange={(event) => setGraphExpand(event.target.checked)}
               />
-              Graph expand
+              {t("search.graphExpand")}
             </label>
             <label className="check">
               <input
@@ -186,7 +188,7 @@ export default function SearchExplorer() {
                 checked={adaptive}
                 onChange={(event) => setAdaptive(event.target.checked)}
               />
-              Adaptive
+              {t("search.adaptive")}
             </label>
             <label className="check">
               <input
@@ -194,7 +196,7 @@ export default function SearchExplorer() {
                 checked={rerank}
                 onChange={(event) => setRerank(event.target.checked)}
               />
-              Rerank
+              {t("search.rerank")}
             </label>
             <label className="check">
               <input
@@ -202,29 +204,31 @@ export default function SearchExplorer() {
                 checked={includeSources}
                 onChange={(event) => setIncludeSources(event.target.checked)}
               />
-              Include sources
+              {t("search.includeSources")}
             </label>
           </div>
           <div className="row-actions">
             <Button type="submit" disabled={loading}>
-              {loading ? "Searching…" : "Search"}
+              {loading ? t("common.searching") : t("common.search")}
             </Button>
           </div>
         </form>
       </Card>
 
       {error ? <ErrorBanner message={error} /> : null}
-      {loading ? <Loading label="Running hybrid retrieval…" /> : null}
+      {loading ? <Loading label={t("search.running")} /> : null}
 
       {result ? (
         <>
           <div className="result-summary">
-            <Badge tone="info">{result.hits.length} hits</Badge>
-            <Badge>{result.candidate_count} candidates</Badge>
-            {result.adaptive_expanded ? <Badge tone="warn">adaptive expanded</Badge> : null}
+            <Badge tone="info">{tp("common.hitCount", result.hits.length)}</Badge>
+            <Badge>{tp("common.candidateCount", result.candidate_count)}</Badge>
+            {result.adaptive_expanded ? (
+              <Badge tone="warn">{t("search.adaptiveExpanded")}</Badge>
+            ) : null}
             {result.expanded_entities.length > 0 ? (
               <span className="graph-entities">
-                <span className="muted">graph:</span>
+                <span className="muted">{t("search.graphEntities")}</span>
                 <TagList tags={result.expanded_entities} />
               </span>
             ) : null}
@@ -232,8 +236,8 @@ export default function SearchExplorer() {
 
           {result.hits.length === 0 ? (
             <EmptyState
-              title="No matches"
-              description="Try a broader query, clear filters, or enable graph expansion."
+              title={t("search.emptyTitle")}
+              description={t("search.emptyDescription")}
             />
           ) : (
             <div className="list">
@@ -241,11 +245,15 @@ export default function SearchExplorer() {
                 <article className="hit" key={hit.memory.id}>
                   <div className="hit-head">
                     <div className="badge-row">
-                      <Badge tone={kindTone(hit.memory.kind)}>{hit.memory.kind}</Badge>
-                      <Badge tone={verificationTone(hit.memory.verification)}>
-                        {hit.memory.verification}
+                      <Badge tone={kindTone(hit.memory.kind)}>
+                        {t(`memoryKind.${hit.memory.kind}`)}
                       </Badge>
-                      {hit.memory.archived_at ? <Badge tone="warn">archived</Badge> : null}
+                      <Badge tone={verificationTone(hit.memory.verification)}>
+                        {t(`verification.${hit.memory.verification}`)}
+                      </Badge>
+                      {hit.memory.archived_at ? (
+                        <Badge tone="warn">{t("common.archived")}</Badge>
+                      ) : null}
                       {hit.channels.map((channel) => (
                         <Badge key={channel} tone="info">
                           {channel}
@@ -261,13 +269,20 @@ export default function SearchExplorer() {
                   <p className="snippet hit-content">{hit.memory.content}</p>
 
                   <div className="hit-metrics">
-                    <ScoreBar label="Score" value={hit.score} max={Math.max(1, hit.score)} />
+                    <ScoreBar
+                      label={t("common.score")}
+                      value={hit.score}
+                      max={Math.max(1, hit.score)}
+                    />
                     {hit.vector_similarity !== null ? (
-                      <ScoreBar label="Vector" value={hit.vector_similarity} />
+                      <ScoreBar
+                        label={t("common.vector")}
+                        value={hit.vector_similarity}
+                      />
                     ) : null}
                     {hit.graph_score !== null ? (
                       <ScoreBar
-                        label="Graph"
+                        label={t("common.graph")}
                         value={hit.graph_score}
                         max={Math.max(1, hit.graph_score)}
                       />
@@ -275,20 +290,26 @@ export default function SearchExplorer() {
                   </div>
 
                   <div className="hit-meta muted small">
-                    <span>id {shortId(hit.memory.id)}</span>
-                    {hit.fts_rank !== null ? <span>fts rank {hit.fts_rank.toFixed(2)}</span> : null}
-                    <span>updated {formatDate(hit.memory.updated_at)}</span>
+                    <span>{t("common.id")} {shortId(hit.memory.id)}</span>
+                    {hit.fts_rank !== null ? (
+                      <span>
+                        {t("search.ftsRank", { rank: hit.fts_rank.toFixed(2) })}
+                      </span>
+                    ) : null}
+                    <span>{t("search.updatedAt", { date: date(hit.memory.updated_at) })}</span>
                   </div>
 
                   {hit.memory.tags.length > 0 ? <TagList tags={hit.memory.tags} /> : null}
 
                   {hit.sources.length > 0 ? (
                     <div className="hit-sources">
-                      <h4 className="section-title">Source evidence</h4>
+                      <h4 className="section-title">{t("search.sourceEvidence")}</h4>
                       {hit.sources.map((source) => (
                         <div className="hit-source" key={source.id}>
                           <div className="muted mono small">
-                            {source.document_id ? shortId(source.document_id) : "no document"}
+                            {source.document_id
+                              ? shortId(source.document_id)
+                              : t("search.noDocument")}
                             {source.locator ? ` · ${source.locator}` : ""}
                           </div>
                           {source.quote ? (
