@@ -77,7 +77,7 @@ else {
     Write-Host "==> Rust workspace tests skipped (-SkipTests)" -ForegroundColor Yellow
 }
 
-Invoke-NativeStep -Name "Release build: khemnora CLI" -WorkingDirectory $repoRoot `
+Invoke-NativeStep -Name "Release build: khem CLI" -WorkingDirectory $repoRoot `
     -FilePath "cargo" -Arguments @("build", "--release", "-p", "khemnora-cli")
 
 Invoke-NativeStep -Name "Desktop frontend production build" -WorkingDirectory $desktopDir `
@@ -92,7 +92,7 @@ Invoke-NativeStep -Name "Tauri desktop release build" -WorkingDirectory $desktop
 
 # ---------------------------------------------------------------- artifacts
 
-$cliExe = Join-Path $releaseDir "khemnora.exe"
+$cliExe = Join-Path $releaseDir "khem.exe"
 if (-not (Test-Path -LiteralPath $cliExe)) {
     throw "CLI executable was not produced: $cliExe"
 }

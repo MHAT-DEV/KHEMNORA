@@ -13,10 +13,10 @@ each verification entry records the command that was run and what it printed.
 
 | Artifact | Size | Purpose |
 | --- | --- | --- |
-| `khemnora.exe` | 6,773,760 bytes | Portable CLI |
+| `khem.exe` | 6,773,760 bytes | Portable CLI |
 | `khemnora-desktop.exe` | 11,897,856 bytes | Portable desktop app (Tauri) |
 | `KHEMNORA_0.1.0_x64_en-US.msi` | 4,431,872 bytes | Optional MSI installer |
-| `KHEMNORA_0.1.0_x64-setup.exe` | 3,178,443 bytes | Optional NSIS installer |
+| `KHEMNORA_0.1.0_x64-setup.exe` | 3,177,006 bytes | Optional NSIS installer |
 
 The CLI and desktop executable are standalone Windows binaries. The desktop
 executable additionally uses the system WebView2 runtime (see requirements).
@@ -48,10 +48,10 @@ No Node.js or Rust toolchain is needed to run the release artifacts.
 
 ### Portable
 
-1. Copy `khemnora.exe` and/or `khemnora-desktop.exe` to any folder, for example
+1. Copy `khem.exe` and/or `khemnora-desktop.exe` to any folder, for example
    `C:\Tools\KHEMNORA`.
-2. Optionally add that folder to `PATH` so the `khemnora` command is available.
-3. Run `khemnora-desktop.exe` for the GUI, or `khemnora --help` for the CLI.
+2. Optionally add that folder to `PATH` so the `khem` command is available.
+3. Run `khemnora-desktop.exe` for the GUI, or `khem --help` for the CLI.
 
 ### Uninstall
 
@@ -72,12 +72,12 @@ vault, schema version and statistics.
 ### CLI
 
 ```powershell
-khemnora init          # create vault directory, config.toml and khemnora.db
-khemnora stats         # confirm the vault is initialized
+khem init          # create vault directory, config.toml and khemnora.db
+khem stats         # confirm the vault is initialized
 ```
 
 Every other CLI command also migrates an existing vault on open, but run
-`khemnora init` first on a new machine.
+`khem init` first on a new machine.
 
 ## Vault location
 
@@ -98,7 +98,7 @@ not switch vaults.
 Back up the vault with:
 
 ```powershell
-khemnora backup --to D:\backups\khemnora-2026-12-19.db
+khem backup --to D:\backups\khemnora-2026-12-19.db
 ```
 
 The backup is a consistent `VACUUM INTO` snapshot, is integrity-checked, and
@@ -108,17 +108,17 @@ containing the backup renamed to `khemnora.db` (keep the original safe).
 ## CLI usage
 
 ```
-khemnora init
-khemnora doc add --title "notes" --content "..." --origin notes.md
-khemnora mem add semantic "KHEMNORA stores knowledge in SQLite" --tag rust
-khemnora mem search SQLite
-khemnora index
-khemnora search "Bangkok" --graph --adaptive
-khemnora context "How does hybrid retrieval rank results?"
-khemnora mcp                    # MCP server over stdio
-khemnora stats
-khemnora audit --limit 20
-khemnora backup --to D:\backups\vault.db
+khem init
+khem doc add --title "notes" --content "..." --origin notes.md
+khem mem add semantic "KHEMNORA stores knowledge in SQLite" --tag rust
+khem mem search SQLite
+khem index
+khem search "Bangkok" --graph --adaptive
+khem context "How does hybrid retrieval rank results?"
+khem mcp                    # MCP server over stdio
+khem stats
+khem audit --limit 20
+khem backup --to D:\backups\vault.db
 ```
 
 Every command accepts `--json`. See the README for the full command list.
@@ -184,13 +184,13 @@ Generated locally by the packaging script:
 
 ```
 dist/release/
-  khemnora.exe
+  khem.exe
   khemnora-desktop.exe
   KHEMNORA_0.1.0_x64_en-US.msi      (unless -NoBundle)
   KHEMNORA_0.1.0_x64-setup.exe      (unless -NoBundle)
 
 target/release/
-  khemnora.exe
+  khem.exe
   khemnora-desktop.exe
   bundle/msi/KHEMNORA_0.1.0_x64_en-US.msi
   bundle/nsis/KHEMNORA_0.1.0_x64-setup.exe
@@ -203,13 +203,13 @@ WebView2 runtime 159.
 
 | Command | Result |
 | --- | --- |
-| `cargo test --workspace` | 175 passed, 0 failed across 23 test binaries |
+| `cargo test --workspace` | 179 passed, 0 failed |
 | `cargo test -p khemnora-core --test migration_backup` | 7 passed, 0 failed |
 | `cargo test -p khemnora-core migration` | 5 passed (4 migration/backup-suite matches + 1 existing store test), 0 failed |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Finished with no warnings |
 | `npm test` (apps/desktop) | 16 passed, 0 failed (9 files) |
 | `npm run build` (apps/desktop) | TypeScript check and Vite build succeeded (57 modules) |
-| `pwsh -File scripts/package-windows.ps1 -SkipTests -NoBundle` | Produced `khemnora.exe` and `khemnora-desktop.exe` |
+| `pwsh -File scripts/package-windows.ps1 -SkipTests -NoBundle` | Produced `khem.exe` and `khemnora-desktop.exe` |
 | `pwsh -File scripts/package-windows.ps1 -SkipTests` | Produced both executables plus MSI and NSIS installers |
 | `pwsh -File scripts/package-windows.ps1` | Full run (tests included): finished, same four artifacts in `dist/release/` |
 
@@ -228,14 +228,19 @@ Current limitations are listed in [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md)
 
 ## Upgrade notes
 
+- **CLI command rename:** the v0.1.0 GitHub release shipped the CLI as
+  `khemnora.exe` (command `khemnora`). Current builds ship `khem.exe`
+  (command `khem`). Arguments, subcommands, configuration paths, exit codes and
+  vault data are unchanged - replace the executable and update any PATH entry,
+  shortcut or script that invokes the old name.
 - Migrations are forward-only and applied automatically when a vault is opened
-  (`khemnora init`, any CLI command, the desktop app, MCP server).
+  (`khem init`, any CLI command, the desktop app, MCP server).
 - Version 1 -> 3 and 2 -> 3 upgrade paths are covered by
   `crates/khemnora-core/tests/migration_backup.rs`.
 - **Back up the vault before upgrading** a vault created by an older build.
 - Downgrading to an older build after a migration is not supported; restore
   from a backup instead.
 - Derived search data (FTS5 rows, the content-hash ledger, embeddings) is
-  rebuildable from authoritative memories with `khemnora index --rebuild`.
+  rebuildable from authoritative memories with `khem index --rebuild`.
 - Migrating twice is a no-op: the second run reports no newly applied
   migrations.

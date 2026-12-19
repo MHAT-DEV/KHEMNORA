@@ -13,7 +13,7 @@ use khemnora_core::{
 
 #[derive(Parser)]
 #[command(
-    name = "khemnora",
+    name = "khem",
     version,
     about = "KHEMNORA - AI Memory & Knowledge OS",
     long_about = "Local-first memory and knowledge storage for humans and AI agents."
@@ -495,7 +495,7 @@ fn main() -> Result<()> {
 
     if !config.is_initialized() {
         bail!(
-            "vault not initialized at {}.\nRun `khemnora init` first.",
+            "vault not initialized at {}.\nRun `khem init` first.",
             config.vault_dir.display()
         );
     }

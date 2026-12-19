@@ -83,9 +83,9 @@ documented in this repository as of 2026-12-19.
   treated as untrusted by agents.
 - The API key is read from an environment variable; there is no Windows
   Credential Manager/keyring integration.
-- Backups are **manual** (`khemnora backup --to ...`): no scheduling,
+- Backups are **manual** (`khem backup --to ...`): no scheduling,
   retention policy or automatic verification job. There is no vault-restore
-  command (`khemnora mem restore` only un-archives a memory); restore means
+  command (`khem mem restore` only un-archives a memory); restore means
   copying the snapshot back as `khemnora.db` while the app is closed.
 - Backups were verified while a second connection was open, but no crash/fail
   injection testing was performed during backup.

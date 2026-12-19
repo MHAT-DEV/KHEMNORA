@@ -11,11 +11,11 @@ writes the same Rust core.
 
 ## Rules
 
-1. **Retrieve narrowly.** Ask for what the task needs: `khemnora context "<task>"`
-   or `khemnora search "<query>"`. Never dump the whole knowledge base
+1. **Retrieve narrowly.** Ask for what the task needs: `khem context "<task>"`
+   or `khem search "<query>"`. Never dump the whole knowledge base
    (`mem list` without filters is not context).
 2. **Reuse before storing.** Search first. If an equivalent memory exists,
-   update or merge it; do not add a duplicate. `khemnora mem duplicates` finds
+   update or merge it; do not add a duplicate. `khem mem duplicates` finds
    near-identical entries.
 3. **Preserve provenance.** Cite memory and document ids in your answer. When
    creating a memory, attach evidence with `--source-doc`, `--locator` and
@@ -36,10 +36,10 @@ writes the same Rust core.
 ## Retrieve
 
 ```sh
-khemnora context "fix the login timeout" --profile minimal --budget 2000
-khemnora search "login timeout" --tag auth --limit 5 --sources
-khemnora handoff "continue the migration" --budget 1200
-khemnora mem get <id> --revisions --sources
+khem context "fix the login timeout" --profile minimal --budget 2000
+khem search "login timeout" --tag auth --limit 5 --sources
+khem handoff "continue the migration" --budget 1200
+khem mem get <id> --revisions --sources
 ```
 
 Useful search filters: `--kind`, `--verification`, `--tag`, `--entity`,
@@ -49,11 +49,11 @@ Useful search filters: `--kind`, `--verification`, `--tag`, `--entity`,
 ## Store
 
 ```sh
-khemnora mem add semantic "Deploys use blue/green." \
+khem mem add semantic "Deploys use blue/green." \
   --tag deploy --verification user_provided --confidence 0.9 \
   --source-doc <doc-id> --locator "runbook.md:12"
-khemnora mem update <id> --content "Deploys use blue/green on Fridays." --note "corrected cadence"
-khemnora mem merge <source-id> <target-id> --note "same fact"
+khem mem update <id> --content "Deploys use blue/green on Fridays." --note "corrected cadence"
+khem mem merge <source-id> <target-id> --note "same fact"
 ```
 
 `mem add` takes a kind (`episodic`, `semantic`, `procedural`, `working`,
@@ -63,25 +63,25 @@ khemnora mem merge <source-id> <target-id> --note "same fact"
 ## Organize
 
 ```sh
-khemnora mem link <from-id> <to-id> --type supersedes
-khemnora entity resolve "Bangkok" --type place
-khemnora rel add <from-entity> contains <to-entity> --source-memory <id>
-khemnora graph show <entity-id> --depth 2
-khemnora index            # refresh FTS + embeddings after bulk changes
-khemnora index --rebuild  # drop and rebuild derived indexes
+khem mem link <from-id> <to-id> --type supersedes
+khem entity resolve "Bangkok" --type place
+khem rel add <from-entity> contains <to-entity> --source-memory <id>
+khem graph show <entity-id> --depth 2
+khem index            # refresh FTS + embeddings after bulk changes
+khem index --rebuild  # drop and rebuild derived indexes
 ```
 
 ## MCP
 
-`khemnora mcp` runs the MCP server on stdio. When the host supports MCP, use
+`khem mcp` runs the MCP server on stdio. When the host supports MCP, use
 its tools instead of shelling out to the CLI; they expose the same search,
 context, memory, graph and handoff operations.
 
 ## CLI notes
 
 - Global flags: `--vault <dir>`, `--json`.
-- `khemnora stats` and `khemnora audit --limit 20` show vault health and who
+- `khem stats` and `khem audit --limit 20` show vault health and who
   changed what.
-- `khemnora backup --to <file>` writes a consistent snapshot before risky work.
-- Source documents: `khemnora doc add --title <t> --content-file <path>`, then
+- `khem backup --to <file>` writes a consistent snapshot before risky work.
+- Source documents: `khem doc add --title <t> --content-file <path>`, then
   `doc get <id>`.

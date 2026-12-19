@@ -47,7 +47,7 @@ same database.
 
 ```
 ┌────────────────────── interfaces ──────────────────────┐
-│  CLI (`khemnora`)   MCP server   Agent API   Desktop UI │
+│  CLI (`khem`)   MCP server   Agent API   Desktop UI │
 └───────────────────────────┬────────────────────────────┘
                             │ one Rust core
                   ┌─────────▼──────────┐
@@ -67,7 +67,7 @@ same database.
 Authoritative knowledge lives in `documents` and `memories`. Tags, source
 links, revision snapshots and the audit log sit alongside it. FTS rows,
 embeddings and the content-hash ledger are derived data and can always be
-rebuilt with `khemnora index --rebuild`.
+rebuilt with `khem index --rebuild`.
 
 ### Repository layout
 
@@ -75,7 +75,7 @@ rebuilt with `khemnora index --rebuild`.
 crates/
   khemnora-core/   Memory model, SQLite storage, search, graph, context, MCP, AI
     migrations/    Versioned SQL schema
-  khemnora-cli/    `khemnora` command line interface
+  khemnora-cli/    `khem` command line interface
 apps/
   desktop/         Tauri 2 + React + TypeScript desktop application
     src/           React UI (10 views, Vitest tests)
@@ -108,7 +108,7 @@ Download the latest artifacts from GitHub Releases (or build them locally into
 
 - `KHEMNORA_0.1.0_x64_en-US.msi` - Windows installer
 - `KHEMNORA_0.1.0_x64-setup.exe` - NSIS installer
-- `khemnora.exe` - portable CLI
+- `khem.exe` - portable CLI
 - `khemnora-desktop.exe` - portable desktop app
 
 The desktop application needs Microsoft WebView2 (included in current Windows
@@ -142,32 +142,32 @@ the `KHEMNORA_VAULT` environment variable.
 
 ```powershell
 # Create the vault, config and database
-khemnora init
+khem init
 
 # Store and retrieve memories
-khemnora mem add semantic "SQLite WAL lets readers run during a write" --tag sqlite --verification user_provided
-khemnora mem list --kind semantic
-khemnora mem search SQLite
-khemnora mem get <memory-id> --revisions --sources
+khem mem add semantic "SQLite WAL lets readers run during a write" --tag sqlite --verification user_provided
+khem mem list --kind semantic
+khem mem search SQLite
+khem mem get <memory-id> --revisions --sources
 
 # Index and hybrid search
-khemnora index
-khemnora search "how does WAL work" --tag sqlite --limit 5
+khem index
+khem search "how does WAL work" --tag sqlite --limit 5
 
 # Context and handoff for an LLM task
-khemnora context "explain WAL concurrency" --profile balanced --budget 1200
-khemnora handoff "continue the storage work" --budget 800
+khem context "explain WAL concurrency" --profile balanced --budget 1200
+khem handoff "continue the storage work" --budget 800
 
 # Knowledge graph
-khemnora entity add SQLite --type database
-khemnora rel add <from-entity-id> used_by <to-entity-id> --confidence 0.9
-khemnora graph show <entity-id> --depth 2
-khemnora graph validate
+khem entity add SQLite --type database
+khem rel add <from-entity-id> used_by <to-entity-id> --confidence 0.9
+khem graph show <entity-id> --depth 2
+khem graph validate
 
 # Operations
-khemnora stats
-khemnora audit --limit 20
-khemnora backup --to D:\backups\khemnora.db
+khem stats
+khem audit --limit 20
+khem backup --to D:\backups\khemnora.db
 ```
 
 Every command accepts `--json` for machine-readable output.
@@ -175,7 +175,7 @@ Every command accepts `--json` for machine-readable output.
 ### MCP integration
 
 ```powershell
-khemnora mcp
+khem mcp
 ```
 
 Runs an MCP server (JSON-RPC 2.0 over stdio) exposing 18 tools: search, recall,
@@ -204,11 +204,11 @@ model = "llama3.2"
 
 ```powershell
 $env:KHEMNORA_API_KEY = "..."   # only when the endpoint needs a key
-khemnora ai extract "notes to turn into memories"
-khemnora ai summarize <memory-id> --save
-khemnora ai suggest-relations
-khemnora ai contradictions
-khemnora ai consolidate <tag>
+khem ai extract "notes to turn into memories"
+khem ai summarize <memory-id> --save
+khem ai suggest-relations
+khem ai contradictions
+khem ai consolidate <tag>
 ```
 
 ## Testing and verification
