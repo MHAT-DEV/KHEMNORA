@@ -1,0 +1,81 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Memory, RetrievalHit, RetrievalResult } from "../types";
+import SearchExplorer from "./SearchExplorer";
+
+const apiMock = vi.hoisted(() => ({
+  search: vi.fn(),
+}));
+
+vi.mock("../api", () => ({ api: apiMock }));
+
+const memory: Memory = {
+  id: "mem-search-1",
+  kind: "procedural",
+  content: "Run the migration before starting the desktop app.",
+  abstraction: "Migration order",
+  cue_anchors: ["migration"],
+  confidence: 0.8,
+  verification: "user_provided",
+  importance: 0.6,
+  valid_from: null,
+  valid_to: null,
+  created_at: "2026-02-01T10:00:00Z",
+  updated_at: "2026-02-02T10:00:00Z",
+  archived_at: null,
+  revision: 1,
+  tags: ["desktop", "migration"],
+  metadata: null,
+};
+
+const hit: RetrievalHit = {
+  memory,
+  score: 0.87,
+  channels: ["fts", "vector"],
+  fts_rank: -1.2,
+  vector_similarity: 0.81,
+  graph_score: null,
+  sources: [],
+};
+
+const result: RetrievalResult = {
+  hits: [hit],
+  candidate_count: 4,
+  expanded_entities: [],
+  adaptive_expanded: false,
+};
+
+describe("SearchExplorer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMock.search.mockResolvedValue(result);
+  });
+
+  it("submits the query and renders results with channels", async () => {
+    render(<SearchExplorer />);
+
+    fireEvent.change(screen.getByPlaceholderText("Search memories…"), {
+      target: { value: "migration" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(await screen.findByText(memory.content)).toBeInTheDocument();
+    expect(screen.getByText("fts")).toBeInTheDocument();
+    expect(screen.getByText("vector")).toBeInTheDocument();
+    expect(screen.getByText("0.870")).toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(apiMock.search).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "migration",
+          includeArchived: false,
+          graphExpand: true,
+          adaptive: true,
+          rerank: true,
+          includeSources: true,
+          limit: 10,
+        }),
+      ),
+    );
+  });
+});

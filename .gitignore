@@ -1,0 +1,50 @@
+# Rust build output
+/target
+**/target/
+
+# Node / frontend build output
+node_modules/
+**/node_modules/
+apps/desktop/dist/
+
+# Tauri generated files
+apps/desktop/src-tauri/gen/
+
+# Release artifacts (published to GitHub Releases, never committed)
+dist/
+
+# Local databases and user data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-wal
+**/*.sqlite-shm
+*.bak
+*.backup
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+secrets/
+credentials*
+!credentials.example
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.swp
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/

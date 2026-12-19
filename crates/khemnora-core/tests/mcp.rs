@@ -1,0 +1,572 @@
+//! Public-API integration tests for the MCP server.
+//!
+//! Every test drives `McpServer::handle_message` with raw JSON, exactly as a
+//! stdio client would.
+
+use khemnora_core::{McpServer, NewDocument, NewEntity, NewRelationship, Store};
+use serde_json::{json, Value};
+
+fn setup() -> McpServer {
+    let mut store = Store::open_in_memory().expect("open store");
+    store.migrate().expect("migrate");
+    McpServer::new(store)
+}
+
+fn send(server: &mut McpServer, message: Value) -> Value {
+    let line = server
+        .handle_message(&message.to_string())
+        .expect("expected a response");
+    serde_json::from_str(&line).expect("response is JSON")
+}
+
+fn request(id: Value, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+fn call(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+    let response = send(
+        server,
+        request(
+            json!(1),
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        ),
+    );
+    response["result"].clone()
+}
+
+/// Unwrap a successful tool result and parse its JSON text payload.
+fn tool_ok(result: &Value) -> Value {
+    assert_eq!(
+        result["isError"].as_bool(),
+        Some(false),
+        "tool failed: {result}"
+    );
+    let text = result["content"][0]["text"].as_str().expect("text content");
+    serde_json::from_str(text).expect("tool payload is JSON")
+}
+
+/// Unwrap a failed tool result and return its error text.
+fn tool_err(result: &Value) -> String {
+    assert_eq!(
+        result["isError"].as_bool(),
+        Some(true),
+        "expected tool error: {result}"
+    );
+    result["content"][0]["text"]
+        .as_str()
+        .expect("error text")
+        .to_string()
+}
+
+fn create(server: &mut McpServer, content: &str) -> Value {
+    tool_ok(&call(
+        server,
+        "memory_create",
+        json!({ "kind": "semantic", "content": content }),
+    ))
+}
+
+fn created_id(created: &Value) -> String {
+    created["id"].as_str().expect("memory id").to_string()
+}
+
+#[test]
+fn initialize_returns_protocol_and_server_info() {
+    let mut server = setup();
+    let response = send(
+        &mut server,
+        request(
+            json!(1),
+            "initialize",
+            json!({ "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "test" } }),
+        ),
+    );
+    assert_eq!(response["jsonrpc"], "2.0");
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
+    assert!(response["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(response["result"]["serverInfo"]["name"], "khemnora");
+    assert_eq!(
+        response["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[test]
+fn notifications_get_no_response() {
+    let mut server = setup();
+    let response = server
+        .handle_message(r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#);
+    assert!(response.is_none());
+}
+
+#[test]
+fn ping_returns_empty_result() {
+    let mut server = setup();
+    let response = send(&mut server, request(json!(2), "ping", json!({})));
+    assert_eq!(response["result"], json!({}));
+    assert!(response["error"].is_null());
+}
+
+#[test]
+fn tools_list_exposes_core_tools_with_schemas() {
+    let mut server = setup();
+    let response = send(&mut server, request(json!(3), "tools/list", json!({})));
+    let tools = response["result"]["tools"].as_array().expect("tools array");
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for expected in [
+        "memory_search",
+        "memory_recall",
+        "context_assemble",
+        "source_read",
+        "relationship_query",
+        "memory_create",
+        "memory_update",
+        "memory_correct",
+        "memory_merge",
+        "memory_archive",
+        "memory_delete",
+        "graph_query",
+        "temporal_query",
+        "project_context",
+        "task_handoff",
+        "index_maintain",
+        "memory_audit",
+        "vault_stats",
+    ] {
+        assert!(names.contains(&expected), "missing tool `{expected}`");
+    }
+    for tool in tools {
+        assert!(tool["description"]
+            .as_str()
+            .is_some_and(|description| !description.is_empty()));
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert!(tool["inputSchema"]["properties"].is_object());
+    }
+}
+
+#[test]
+fn created_memory_is_searchable_and_recallable() {
+    let mut server = setup();
+    let created = tool_ok(&call(
+        &mut server,
+        "memory_create",
+        json!({
+            "kind": "semantic",
+            "content": "Bangkok is the capital city of Thailand",
+            "abstraction": "Thai capital",
+            "tags": ["travel", "asia"],
+            "cue_anchors": ["bangkok"],
+            "confidence": 0.9,
+            "verification": "verified"
+        }),
+    ));
+    let id = created_id(&created);
+    assert_eq!(created["kind"], "semantic");
+    assert_eq!(created["confidence"], 0.9);
+    assert_eq!(created["tags"], json!(["asia", "travel"]));
+
+    let search = tool_ok(&call(
+        &mut server,
+        "memory_search",
+        json!({ "query": "Bangkok Thailand capital", "limit": 5 }),
+    ));
+    let items = search["items"].as_array().expect("items");
+    assert!(items
+        .iter()
+        .any(|item| item["id"].as_str() == Some(id.as_str())));
+    assert!(items.iter().all(|item| item["score"].as_f64().is_some()));
+
+    let recall = tool_ok(&call(&mut server, "memory_recall", json!({ "id": id })));
+    assert_eq!(
+        recall["memory"]["content"],
+        "Bangkok is the capital city of Thailand"
+    );
+    assert_eq!(recall["tags"], json!(["asia", "travel"]));
+    assert!(recall["sources"].as_array().expect("sources").is_empty());
+    assert!(recall["revision_count"].as_u64().expect("revisions") >= 1);
+}
+
+#[test]
+fn context_and_handoff_return_structured_json() {
+    let mut server = setup();
+    tool_ok(&call(
+        &mut server,
+        "memory_create",
+        json!({
+            "kind": "project",
+            "content": "Ship KHEMNORA Phase 5 MCP integration",
+            "tags": ["goal", "khemnora"]
+        }),
+    ));
+
+    let context = tool_ok(&call(
+        &mut server,
+        "context_assemble",
+        json!({ "task": "Ship Phase 5", "budget": 500, "max_memories": 5 }),
+    ));
+    assert!(context["sections"].is_array());
+    assert_eq!(context["token_budget"], 500);
+    assert!(context["tokens_used"].as_u64().is_some());
+
+    let handoff = tool_ok(&call(
+        &mut server,
+        "task_handoff",
+        json!({ "task": "Ship Phase 5", "budget": 500, "max_items": 5 }),
+    ));
+    assert_eq!(handoff["task"], "Ship Phase 5");
+    assert!(handoff["evidence"].is_array());
+    assert!(handoff["tokens_used"].as_u64().is_some());
+
+    let project = tool_ok(&call(
+        &mut server,
+        "project_context",
+        json!({ "task": "Ship Phase 5", "tag": "khemnora", "budget": 400 }),
+    ));
+    assert_eq!(project["scope"]["tag"], "khemnora");
+    assert!(project["context"]["sections"].is_array());
+}
+
+#[test]
+fn delete_requires_confirm() {
+    let mut server = setup();
+    let id = created_id(&create(&mut server, "Delete me"));
+
+    let error = tool_err(&call(&mut server, "memory_delete", json!({ "id": id })));
+    assert!(error.contains("confirm"));
+
+    // The memory is untouched by the refused delete.
+    let recall = tool_ok(&call(&mut server, "memory_recall", json!({ "id": id })));
+    assert_eq!(recall["memory"]["content"], "Delete me");
+
+    let deleted = tool_ok(&call(
+        &mut server,
+        "memory_delete",
+        json!({ "id": id, "confirm": true }),
+    ));
+    assert_eq!(deleted["deleted"], true);
+
+    let after = call(&mut server, "memory_recall", json!({ "id": id }));
+    assert_eq!(after["isError"].as_bool(), Some(true));
+}
+
+#[test]
+fn unknown_method_returns_method_not_found() {
+    let mut server = setup();
+    let response = send(&mut server, request(json!(9), "bogus/method", json!({})));
+    assert_eq!(response["error"]["code"], -32601);
+}
+
+#[test]
+fn malformed_json_returns_parse_error() {
+    let mut server = setup();
+    let response = server
+        .handle_message("{ definitely not json")
+        .expect("parse error response");
+    let value: Value = serde_json::from_str(&response).expect("response is JSON");
+    assert_eq!(value["id"], Value::Null);
+    assert_eq!(value["error"]["code"], -32700);
+}
+
+#[test]
+fn search_pages_are_structured() {
+    let mut server = setup();
+    for index in 0..3 {
+        create(&mut server, &format!("Memory number {index}"));
+    }
+
+    let first = tool_ok(&call(
+        &mut server,
+        "memory_search",
+        json!({ "limit": 2, "offset": 0 }),
+    ));
+    assert_eq!(first["limit"], 2);
+    assert_eq!(first["offset"], 0);
+    assert_eq!(first["returned"], 2);
+    assert_eq!(first["items"].as_array().expect("items").len(), 2);
+    assert_eq!(first["next_offset"], 2);
+
+    let second = tool_ok(&call(
+        &mut server,
+        "memory_search",
+        json!({ "limit": 2, "offset": 2 }),
+    ));
+    assert_eq!(second["offset"], 2);
+    assert_eq!(second["returned"], 1);
+    assert_eq!(second["next_offset"], Value::Null);
+}
+
+#[test]
+fn thai_content_round_trips() {
+    let mut server = setup();
+    let content = "ความจำภาษาไทย: กรุงเทพเป็นเมืองหลวงของประเทศไทย";
+    let created = tool_ok(&call(
+        &mut server,
+        "memory_create",
+        json!({ "kind": "semantic", "content": content, "tags": ["ภาษาไทย"] }),
+    ));
+    let id = created_id(&created);
+
+    let recall = tool_ok(&call(&mut server, "memory_recall", json!({ "id": id })));
+    assert_eq!(recall["memory"]["content"], content);
+    assert_eq!(recall["tags"], json!(["ภาษาไทย"]));
+
+    let search = tool_ok(&call(
+        &mut server,
+        "memory_search",
+        json!({ "query": content, "limit": 5 }),
+    ));
+    assert!(search["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .any(|item| item["id"].as_str() == Some(id.as_str())));
+}
+
+#[test]
+fn temporal_query_filters_by_valid_at() {
+    let mut server = setup();
+    let old = tool_ok(&call(
+        &mut server,
+        "memory_create",
+        json!({
+            "kind": "semantic",
+            "content": "Old policy",
+            "valid_from": "2020-01-01T00:00:00Z",
+            "valid_to": "2021-01-01T00:00:00Z"
+        }),
+    ));
+    let current = tool_ok(&call(
+        &mut server,
+        "memory_create",
+        json!({
+            "kind": "semantic",
+            "content": "Current policy",
+            "valid_from": "2021-01-01T00:00:00Z"
+        }),
+    ));
+
+    let now = tool_ok(&call(
+        &mut server,
+        "temporal_query",
+        json!({ "valid_at": "2022-06-01T00:00:00Z" }),
+    ));
+    let items = now["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], current["id"]);
+    assert_eq!(now["next_offset"], Value::Null);
+
+    let earlier = tool_ok(&call(
+        &mut server,
+        "temporal_query",
+        json!({ "valid_at": "2020-06-01T00:00:00Z" }),
+    ));
+    let items = earlier["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], old["id"]);
+}
+
+#[test]
+fn graph_tools_return_entities_and_relationships() {
+    let mut server = setup();
+    let alpha = server
+        .store_mut()
+        .create_entity(&NewEntity::new("Alpha", "project"), "test")
+        .expect("alpha entity");
+    let beta = server
+        .store_mut()
+        .create_entity(&NewEntity::new("Beta", "project"), "test")
+        .expect("beta entity");
+    server
+        .store_mut()
+        .create_relationship(
+            &NewRelationship::new(&alpha.id, "related_to", &beta.id),
+            "test",
+        )
+        .expect("relationship");
+
+    let relationships = tool_ok(&call(
+        &mut server,
+        "relationship_query",
+        json!({ "entity_id": alpha.id.clone() }),
+    ));
+    let items = relationships["relationships"]
+        .as_array()
+        .expect("relationships");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["type"], "related_to");
+    assert_eq!(items[0]["from"], alpha.id);
+    assert_eq!(items[0]["to"], beta.id);
+
+    let graph = tool_ok(&call(
+        &mut server,
+        "graph_query",
+        json!({ "entity_id": alpha.id.clone(), "depth": 2 }),
+    ));
+    assert_eq!(graph["root"], alpha.id);
+    assert_eq!(graph["depth"], 2);
+    assert_eq!(graph["entities"].as_array().expect("entities").len(), 2);
+    assert_eq!(
+        graph["relationships"]
+            .as_array()
+            .expect("relationships")
+            .len(),
+        1
+    );
+
+    let missing = call(
+        &mut server,
+        "relationship_query",
+        json!({ "entity_id": "does-not-exist" }),
+    );
+    assert_eq!(missing["isError"].as_bool(), Some(true));
+}
+
+#[test]
+fn update_correct_archive_and_merge() {
+    let mut server = setup();
+    let first = created_id(&create(&mut server, "First draft"));
+    let second = created_id(&create(&mut server, "Second draft"));
+
+    let updated = tool_ok(&call(
+        &mut server,
+        "memory_update",
+        json!({ "id": first, "content": "First revised", "importance": 0.8, "tags": ["revised"] }),
+    ));
+    assert_eq!(updated["content"], "First revised");
+    assert_eq!(updated["revision"], 2);
+
+    let corrected = tool_ok(&call(
+        &mut server,
+        "memory_correct",
+        json!({ "id": first, "content": "First corrected", "reason": "typo fix" }),
+    ));
+    assert_eq!(corrected["content"], "First corrected");
+    assert_eq!(corrected["revision"], 3);
+
+    let missing_reason = tool_err(&call(
+        &mut server,
+        "memory_correct",
+        json!({ "id": first, "content": "no reason given" }),
+    ));
+    assert!(missing_reason.contains("reason"));
+
+    let merged = tool_ok(&call(
+        &mut server,
+        "memory_merge",
+        json!({ "source": second, "target": first, "note": "duplicate" }),
+    ));
+    assert_eq!(merged["merged_into"], first);
+    let source_after = tool_ok(&call(&mut server, "memory_recall", json!({ "id": second })));
+    assert!(source_after["memory"]["archived_at"].is_string());
+
+    let archived = tool_ok(&call(&mut server, "memory_archive", json!({ "id": first })));
+    assert!(archived["archived_at"].is_string());
+
+    let search = tool_ok(&call(
+        &mut server,
+        "memory_search",
+        json!({ "query": "First corrected", "limit": 10 }),
+    ));
+    assert!(search["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .all(|item| item["id"].as_str() != Some(first.as_str())));
+}
+
+#[test]
+fn source_read_honours_offset_and_limit() {
+    let mut server = setup();
+    let text = "Hello 世界, this is a source document.";
+    let document = server
+        .store_mut()
+        .add_document(&NewDocument::new("Notes", text), "test")
+        .expect("document");
+
+    let window = tool_ok(&call(
+        &mut server,
+        "source_read",
+        json!({ "document_id": document.id.clone(), "offset": 1, "limit": 5 }),
+    ));
+    // Offset 1 skips the leading `H`, so five characters start at `e`.
+    assert_eq!(window["content"], "ello ");
+    assert_eq!(window["returned_chars"], 5);
+    assert_eq!(window["total_chars"], text.chars().count());
+    assert_eq!(window["truncated"], true);
+
+    let full = tool_ok(&call(
+        &mut server,
+        "source_read",
+        json!({ "document_id": document.id, "offset": 0, "limit": 1000 }),
+    ));
+    assert_eq!(full["content"], text);
+    assert_eq!(full["truncated"], false);
+
+    let missing = call(
+        &mut server,
+        "source_read",
+        json!({ "document_id": "no-such-document" }),
+    );
+    assert_eq!(missing["isError"].as_bool(), Some(true));
+}
+
+#[test]
+fn index_maintenance_audit_and_vault_stats() {
+    let mut server = setup();
+    create(&mut server, "Indexed memory");
+
+    let rebuild = tool_ok(&call(
+        &mut server,
+        "index_maintain",
+        json!({ "rebuild": true }),
+    ));
+    assert_eq!(rebuild["mode"], "rebuild");
+    assert!(rebuild["report"]["memories_scanned"].as_u64().unwrap() >= 1);
+    assert!(rebuild["report"]["fts_updated"].as_u64().unwrap() >= 1);
+
+    let incremental = tool_ok(&call(&mut server, "index_maintain", json!({})));
+    assert_eq!(incremental["mode"], "incremental");
+    assert_eq!(incremental["report"]["fts_updated"], 0);
+
+    let audit = tool_ok(&call(&mut server, "memory_audit", json!({ "limit": 5 })));
+    assert_eq!(audit["limit"], 5);
+    assert_eq!(audit["offset"], 0);
+    assert!(!audit["items"].as_array().expect("items").is_empty());
+
+    let stats = tool_ok(&call(&mut server, "vault_stats", json!({})));
+    assert!(stats["stats"]["memories_total"].as_u64().unwrap() >= 1);
+    assert!(stats["schema_version"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn invalid_params_return_minus_32602() {
+    let mut server = setup();
+
+    let missing_name = send(
+        &mut server,
+        request(json!(5), "tools/call", json!({ "arguments": {} })),
+    );
+    assert_eq!(missing_name["error"]["code"], -32602);
+
+    let bad_arguments = send(
+        &mut server,
+        request(
+            json!(6),
+            "tools/call",
+            json!({ "name": "memory_search", "arguments": 4 }),
+        ),
+    );
+    assert_eq!(bad_arguments["error"]["code"], -32602);
+
+    let bad_kind = tool_err(&call(
+        &mut server,
+        "memory_create",
+        json!({ "kind": "not-a-kind", "content": "x" }),
+    ));
+    assert!(bad_kind.contains("unknown memory kind"));
+}

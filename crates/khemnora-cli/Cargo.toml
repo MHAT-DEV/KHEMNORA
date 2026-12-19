@@ -1,0 +1,17 @@
+[package]
+name = "khemnora-cli"
+description = "Command line interface for KHEMNORA"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "khemnora"
+path = "src/main.rs"
+
+[dependencies]
+khemnora-core = { path = "../khemnora-core" }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }

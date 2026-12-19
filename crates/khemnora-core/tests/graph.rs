@@ -1,0 +1,312 @@
+use khemnora_core::{MemoryFilter, MemoryKind, NewEntity, NewMemory, NewRelationship, Store};
+
+fn setup() -> Store {
+    let mut store = Store::open_in_memory().expect("open store");
+    store.migrate().expect("migrate");
+    store
+}
+
+fn memory(content: &str) -> NewMemory {
+    NewMemory::new(MemoryKind::Semantic, content)
+}
+
+fn entity(store: &mut Store, name: &str, entity_type: &str, aliases: &[&str]) -> String {
+    let mut new = NewEntity::new(name, entity_type);
+    new.aliases = aliases.iter().map(|a| a.to_string()).collect();
+    store.create_entity(&new, "test").unwrap().id
+}
+
+#[test]
+fn entity_resolution_matches_names_and_aliases() {
+    let mut store = setup();
+    let bangkok = entity(&mut store, "Bangkok", "place", &["Krung Thep", "BKK"]);
+
+    let by_alias = store.resolve_entity("bkk", None, "test").unwrap();
+    assert_eq!(by_alias.id, bangkok);
+
+    let by_name = store
+        .resolve_entity("Bangkok", Some("place"), "test")
+        .unwrap();
+    assert_eq!(by_name.id, bangkok);
+
+    // Same name under another type is a distinct entity.
+    let concept = store
+        .resolve_entity("Bangkok", Some("concept"), "test")
+        .unwrap();
+    assert_ne!(concept.id, bangkok);
+
+    // Unknown names are created on resolution.
+    let thailand = store
+        .resolve_entity("Thailand", Some("place"), "test")
+        .unwrap();
+    assert_eq!(thailand.name, "Thailand");
+    let again = store.resolve_entity("thailand", None, "test").unwrap();
+    assert_eq!(again.id, thailand.id);
+
+    // Creating a duplicate name + type is a conflict.
+    let dup = NewEntity::new("bangkok", "place");
+    assert!(store.create_entity(&dup, "test").is_err());
+}
+
+#[test]
+fn relationship_crud_and_constraints() {
+    let mut store = setup();
+    let bangkok = entity(&mut store, "Bangkok", "place", &[]);
+    let thailand = entity(&mut store, "Thailand", "place", &[]);
+
+    let relationship = store
+        .create_relationship(
+            &NewRelationship::new(&thailand, "contains", &bangkok),
+            "test",
+        )
+        .unwrap();
+    assert_eq!(relationship.relation_type, "contains");
+    assert_eq!(relationship.confidence, 0.5);
+
+    // Duplicate triple is rejected.
+    assert!(store
+        .create_relationship(
+            &NewRelationship::new(&thailand, "contains", &bangkok),
+            "test"
+        )
+        .is_err());
+
+    // Self relationships and missing entities are rejected.
+    assert!(store
+        .create_relationship(
+            &NewRelationship::new(&bangkok, "contains", &bangkok),
+            "test"
+        )
+        .is_err());
+    assert!(store
+        .create_relationship(
+            &NewRelationship::new(&bangkok, "contains", "missing"),
+            "test"
+        )
+        .is_err());
+
+    let touching = store.relationships_for(&bangkok).unwrap();
+    assert_eq!(touching.len(), 1);
+    assert_eq!(touching[0].id, relationship.id);
+
+    assert!(store.delete_relationship(&relationship.id, "test").unwrap());
+    assert!(!store.delete_relationship(&relationship.id, "test").unwrap());
+}
+
+#[test]
+fn graph_traversal_respects_depth() {
+    let mut store = setup();
+    let a = entity(&mut store, "A", "node", &[]);
+    let b = entity(&mut store, "B", "node", &[]);
+    let c = entity(&mut store, "C", "node", &[]);
+    let d = entity(&mut store, "D", "node", &[]);
+    store
+        .create_relationship(&NewRelationship::new(&a, "next", &b), "test")
+        .unwrap();
+    store
+        .create_relationship(&NewRelationship::new(&b, "next", &c), "test")
+        .unwrap();
+    store
+        .create_relationship(&NewRelationship::new(&c, "next", &d), "test")
+        .unwrap();
+
+    let depth1 = store.graph_neighborhood(&a, 1).unwrap();
+    assert_eq!(depth1.entities.len(), 2);
+    assert_eq!(depth1.relationships.len(), 1);
+
+    let depth2 = store.graph_neighborhood(&a, 2).unwrap();
+    assert_eq!(depth2.entities.len(), 3);
+    assert_eq!(depth2.relationships.len(), 2);
+
+    let depth3 = store.graph_neighborhood(&a, 3).unwrap();
+    assert_eq!(depth3.entities.len(), 4);
+    assert_eq!(depth3.relationships.len(), 3);
+
+    // Directions do not matter for traversal.
+    let from_d = store.graph_neighborhood(&d, 3).unwrap();
+    assert_eq!(from_d.entities.len(), 4);
+
+    assert!(store.graph_neighborhood("missing", 1).is_err());
+}
+
+#[test]
+fn memory_entity_links() {
+    let mut store = setup();
+    let mem = store
+        .create_memory(&memory("Bangkok is the capital"), "test")
+        .unwrap();
+    let bangkok = entity(&mut store, "Bangkok", "place", &[]);
+
+    assert!(store
+        .link_memory_entity(&mem.id, &bangkok, "subject", "test")
+        .unwrap());
+    // Second identical link is a no-op.
+    assert!(!store
+        .link_memory_entity(&mem.id, &bangkok, "subject", "test")
+        .unwrap());
+
+    let entities = store.memory_entities(&mem.id).unwrap();
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].id, bangkok);
+
+    let memories = store.entity_memories(&bangkok, 10).unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0].id, mem.id);
+
+    assert!(store
+        .unlink_memory_entity(&mem.id, &bangkok, "subject", "test")
+        .unwrap());
+    assert!(store.memory_entities(&mem.id).unwrap().is_empty());
+}
+
+#[test]
+fn merge_memories_preserves_evidence() {
+    let mut store = setup();
+    let mut target_new = memory("KHEMNORA is a knowledge OS");
+    target_new.tags = vec!["project".into()];
+    let target = store.create_memory(&target_new, "test").unwrap();
+
+    let mut source_new = memory("KHEMNORA is a knowledge operating system");
+    source_new.tags = vec!["naming".into(), "project".into()];
+    let source = store.create_memory(&source_new, "test").unwrap();
+
+    let merged = store
+        .merge_memories(&source.id, &target.id, Some("consolidated"), "test")
+        .unwrap();
+    assert_eq!(merged.id, target.id);
+    assert_eq!(merged.tags, vec!["naming", "project"]);
+
+    let archived_source = store.get_memory(&source.id).unwrap().unwrap();
+    assert!(archived_source.archived_at.is_some());
+    assert_eq!(archived_source.revision, 2);
+
+    let links = store.memory_links(&source.id).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].link_type, "merged_into");
+    assert_eq!(links[0].to_memory_id, target.id);
+
+    let revisions = store.memory_revisions(&source.id).unwrap();
+    assert_eq!(revisions[0].change_kind, "merge");
+    assert_eq!(revisions[0].note.as_deref(), Some("consolidated"));
+
+    // Merging into itself is rejected.
+    assert!(store
+        .merge_memories(&target.id, &target.id, None, "test")
+        .is_err());
+}
+
+#[test]
+fn duplicate_detection_normalizes_content() {
+    let mut store = setup();
+    store
+        .create_memory(&memory("Hello   World"), "test")
+        .unwrap();
+    store.create_memory(&memory("hello world"), "test").unwrap();
+    store
+        .create_memory(&memory("unrelated fact"), "test")
+        .unwrap();
+
+    let groups = store.find_duplicate_memories().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].memories.len(), 2);
+    assert_eq!(groups[0].normalized, "hello world");
+}
+
+#[test]
+fn contradiction_detection_finds_negation_and_explicit_links() {
+    let mut store = setup();
+    let positive = store
+        .create_memory(&memory("The sky is blue"), "test")
+        .unwrap();
+    let negative = store
+        .create_memory(&memory("The sky is not blue"), "test")
+        .unwrap();
+
+    let candidates = store.find_contradictions().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].score, 1.0);
+    let ids = [&candidates[0].memory_a.id, &candidates[0].memory_b.id];
+    assert!(ids.contains(&&positive.id));
+    assert!(ids.contains(&&negative.id));
+
+    // Explicit links are reported even without lexical overlap.
+    let cats = store
+        .create_memory(&memory("Cats sleep a lot"), "test")
+        .unwrap();
+    let dogs = store
+        .create_memory(&memory("Dogs bark loudly"), "test")
+        .unwrap();
+    store
+        .link_memories(&cats.id, &dogs.id, "contradicts", "test")
+        .unwrap();
+    let candidates = store.find_contradictions().unwrap();
+    assert!(candidates.iter().any(|c| {
+        c.reason == "explicit contradicts link"
+            && ((c.memory_a.id == cats.id && c.memory_b.id == dogs.id)
+                || (c.memory_a.id == dogs.id && c.memory_b.id == cats.id))
+    }));
+}
+
+#[test]
+fn graph_validation_reports_ambiguous_aliases() {
+    let mut store = setup();
+    entity(&mut store, "Sam", "person", &["sam"]);
+    entity(&mut store, "Sam Project", "project", &["SAM"]);
+    entity(&mut store, "Bangkok", "place", &[]);
+
+    let issues = store.validate_graph().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, "ambiguous_alias");
+    assert!(issues[0].detail.contains("sam"));
+
+    // A clean graph validates without issues.
+    let mut clean = setup();
+    let a = entity(&mut clean, "A", "node", &[]);
+    let b = entity(&mut clean, "B", "node", &[]);
+    clean
+        .create_relationship(&NewRelationship::new(&a, "next", &b), "test")
+        .unwrap();
+    assert!(clean.validate_graph().unwrap().is_empty());
+}
+
+#[test]
+fn deleting_entity_cascades_links_and_relationships() {
+    let mut store = setup();
+    let mem = store
+        .create_memory(&memory("linked memory"), "test")
+        .unwrap();
+    let a = entity(&mut store, "A", "node", &[]);
+    let b = entity(&mut store, "B", "node", &[]);
+    store
+        .create_relationship(&NewRelationship::new(&a, "next", &b), "test")
+        .unwrap();
+    store
+        .link_memory_entity(&mem.id, &a, "mentioned", "test")
+        .unwrap();
+
+    assert!(store.delete_entity(&a, "test").unwrap());
+    assert!(store.get_entity(&a).unwrap().is_none());
+    assert!(store.relationships_for(&b).unwrap().is_empty());
+    assert!(store.memory_entities(&mem.id).unwrap().is_empty());
+    assert!(store.validate_graph().unwrap().is_empty());
+}
+
+#[test]
+fn archived_memories_are_excluded_from_entity_memory_lists() {
+    let mut store = setup();
+    let mem = store
+        .create_memory(&memory("archived fact"), "test")
+        .unwrap();
+    let a = entity(&mut store, "A", "node", &[]);
+    store
+        .link_memory_entity(&mem.id, &a, "mentioned", "test")
+        .unwrap();
+    store.archive_memory(&mem.id, "test").unwrap();
+
+    assert!(store.entity_memories(&a, 10).unwrap().is_empty());
+    let filter = MemoryFilter {
+        include_archived: true,
+        ..Default::default()
+    };
+    assert_eq!(store.list_memories(&filter).unwrap().len(), 1);
+}

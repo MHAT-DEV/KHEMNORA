@@ -1,0 +1,764 @@
+//! Entities, typed relationships, graph traversal and graph validation.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::db::{audit, read_memory, validate_validity, Store};
+use crate::error::{KhemnoraError, Result};
+use crate::models::{
+    validate_unit, Entity, GraphIssue, GraphNeighborhood, Memory, NewEntity, NewRelationship,
+    Relationship,
+};
+use crate::now_rfc3339;
+
+const ENTITY_COLUMNS: &str =
+    "id, name, entity_type, description, created_at, updated_at, metadata_json";
+
+const RELATIONSHIP_COLUMNS: &str = "id, from_entity_id, to_entity_id, relation_type, confidence, \
+     valid_from, valid_to, source_memory_id, created_at, updated_at, metadata_json";
+
+/// Maximum entities returned by one graph traversal.
+const MAX_TRAVERSAL_NODES: usize = 1000;
+
+/// Normalize a name for matching: trimmed, whitespace collapsed, lowercase.
+pub fn normalize_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Normalize an entity type: lowercase with underscores.
+pub fn normalize_entity_type(entity_type: &str) -> String {
+    let normalized = entity_type.trim().to_lowercase().replace([' ', '-'], "_");
+    if normalized.is_empty() {
+        "concept".to_string()
+    } else {
+        normalized
+    }
+}
+
+/// Normalize a relation type: lowercase with underscores.
+pub fn normalize_relation_type(relation_type: &str) -> String {
+    relation_type.trim().to_lowercase().replace([' ', '-'], "_")
+}
+
+impl Store {
+    // ---------------------------------------------------------------- entities
+
+    /// Create an entity with aliases. Names are unique per entity type.
+    pub fn create_entity(&mut self, new: &NewEntity, actor: &str) -> Result<Entity> {
+        let name = new.name.trim();
+        if name.is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "entity name cannot be empty".to_string(),
+            ));
+        }
+        let entity_type = normalize_entity_type(&new.entity_type);
+        let normalized_name = normalize_name(name);
+        if let Some(existing) = find_entity_exact(&self.conn, &normalized_name, &entity_type)? {
+            return Err(KhemnoraError::Conflict(format!(
+                "entity `{name}` of type `{entity_type}` already exists as {existing}"
+            )));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = now_rfc3339();
+        let metadata = serde_json::to_string(&new.metadata)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO entities (id, name, normalized_name, entity_type, description, \
+             created_at, updated_at, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            params![
+                id,
+                name,
+                normalized_name,
+                entity_type,
+                new.description,
+                now,
+                metadata
+            ],
+        )?;
+        for alias in &new.aliases {
+            let alias = alias.trim();
+            if alias.is_empty() {
+                continue;
+            }
+            let normalized_alias = normalize_name(alias);
+            if normalized_alias == normalized_name {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, normalized_alias) \
+                 VALUES (?1, ?2, ?3)",
+                params![id, alias, normalized_alias],
+            )?;
+        }
+        let entity = read_entity(&tx, &id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("entity {id} after insert")))?;
+        audit(
+            &tx,
+            actor,
+            "entity.create",
+            "entity",
+            Some(&id),
+            serde_json::json!({ "name": entity.name, "type": entity.entity_type }),
+        )?;
+        tx.commit()?;
+        Ok(entity)
+    }
+
+    pub fn get_entity(&self, id: &str) -> Result<Option<Entity>> {
+        read_entity(&self.conn, id)
+    }
+
+    pub fn list_entities(
+        &self,
+        entity_type: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Entity>> {
+        let entity_type = entity_type.map(normalize_entity_type);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {ENTITY_COLUMNS} FROM entities \
+             WHERE (:type IS NULL OR entity_type = :type) \
+             ORDER BY updated_at DESC, id LIMIT :limit OFFSET :offset"
+        ))?;
+        let rows = stmt.query_map(
+            rusqlite::named_params! {
+                ":type": entity_type,
+                ":limit": limit as i64,
+                ":offset": offset as i64,
+            },
+            entity_from_row,
+        )?;
+        let mut entities = Vec::new();
+        for row in rows {
+            let mut entity = row?;
+            entity.aliases = read_aliases(&self.conn, &entity.id)?;
+            entities.push(entity);
+        }
+        Ok(entities)
+    }
+
+    /// Find an entity by primary name or alias, creating it when absent.
+    ///
+    /// Exact name matches win over alias matches. Ambiguous matches are an error.
+    pub fn resolve_entity(
+        &mut self,
+        name: &str,
+        entity_type: Option<&str>,
+        actor: &str,
+    ) -> Result<Entity> {
+        if name.trim().is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "entity name cannot be empty".to_string(),
+            ));
+        }
+        let normalized = normalize_name(name);
+        let entity_type = entity_type.map(normalize_entity_type);
+
+        let by_name = find_entity_ids_by_name(&self.conn, &normalized, entity_type.as_deref())?;
+        if let Some(entity) = self.unique_match(by_name, name, "name")? {
+            return Ok(entity);
+        }
+
+        let by_alias = find_entity_ids_by_alias(&self.conn, &normalized, entity_type.as_deref())?;
+        if let Some(entity) = self.unique_match(by_alias, name, "alias")? {
+            return Ok(entity);
+        }
+
+        let new = NewEntity::new(name.trim(), entity_type.as_deref().unwrap_or("concept"));
+        self.create_entity(&new, actor)
+    }
+
+    fn unique_match(&self, ids: Vec<String>, name: &str, field: &str) -> Result<Option<Entity>> {
+        match ids.len() {
+            0 => Ok(None),
+            1 => self
+                .get_entity(&ids[0])?
+                .ok_or_else(|| KhemnoraError::NotFound(format!("entity {}", ids[0])))
+                .map(Some),
+            _ => Err(KhemnoraError::Conflict(format!(
+                "{field} `{name}` is ambiguous between entities: {}",
+                ids.join(", ")
+            ))),
+        }
+    }
+
+    /// Delete an entity and everything that references it (relationships, links).
+    pub fn delete_entity(&mut self, id: &str, actor: &str) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let exists = read_entity(&tx, id)?.is_some();
+        if !exists {
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM entities WHERE id = ?1", [id])?;
+        audit(
+            &tx,
+            actor,
+            "entity.delete",
+            "entity",
+            Some(id),
+            serde_json::json!({}),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    // ----------------------------------------------------------- relationships
+
+    /// Create a typed relationship between two distinct entities.
+    pub fn create_relationship(
+        &mut self,
+        new: &NewRelationship,
+        actor: &str,
+    ) -> Result<Relationship> {
+        if new.from_entity_id == new.to_entity_id {
+            return Err(KhemnoraError::Invalid(
+                "a relationship cannot connect an entity to itself".to_string(),
+            ));
+        }
+        if self.get_entity(&new.from_entity_id)?.is_none() {
+            return Err(KhemnoraError::NotFound(format!(
+                "entity {}",
+                new.from_entity_id
+            )));
+        }
+        if self.get_entity(&new.to_entity_id)?.is_none() {
+            return Err(KhemnoraError::NotFound(format!(
+                "entity {}",
+                new.to_entity_id
+            )));
+        }
+        if let Some(memory_id) = &new.source_memory_id {
+            if self.get_memory(memory_id)?.is_none() {
+                return Err(KhemnoraError::NotFound(format!("memory {memory_id}")));
+            }
+        }
+        validate_unit("confidence", new.confidence)?;
+        validate_validity(&new.valid_from, &new.valid_to)?;
+
+        let relation_type = normalize_relation_type(&new.relation_type);
+        if relation_type.is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "relation type cannot be empty".to_string(),
+            ));
+        }
+        if let Some(existing) = find_relationship(
+            &self.conn,
+            &new.from_entity_id,
+            &new.to_entity_id,
+            &relation_type,
+        )? {
+            return Err(KhemnoraError::Conflict(format!(
+                "relationship `{relation_type}` already exists as {existing}"
+            )));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = now_rfc3339();
+        let metadata = serde_json::to_string(&new.metadata)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO relationships (id, from_entity_id, to_entity_id, relation_type, \
+             confidence, valid_from, valid_to, source_memory_id, created_at, updated_at, \
+             metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+            params![
+                id,
+                new.from_entity_id,
+                new.to_entity_id,
+                relation_type,
+                new.confidence,
+                new.valid_from,
+                new.valid_to,
+                new.source_memory_id,
+                now,
+                metadata
+            ],
+        )?;
+        audit(
+            &tx,
+            actor,
+            "relationship.create",
+            "relationship",
+            Some(&id),
+            serde_json::json!({
+                "from": new.from_entity_id,
+                "to": new.to_entity_id,
+                "type": relation_type,
+            }),
+        )?;
+        tx.commit()?;
+        read_relationship(&self.conn, &id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("relationship {id} after insert")))
+    }
+
+    pub fn get_relationship(&self, id: &str) -> Result<Option<Relationship>> {
+        read_relationship(&self.conn, id)
+    }
+
+    /// All relationships where `entity_id` is either endpoint, newest first.
+    pub fn relationships_for(&self, entity_id: &str) -> Result<Vec<Relationship>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RELATIONSHIP_COLUMNS} FROM relationships \
+             WHERE from_entity_id = ?1 OR to_entity_id = ?1 \
+             ORDER BY updated_at DESC, id"
+        ))?;
+        let rows = stmt.query_map([entity_id], relationship_from_row)?;
+        let mut relationships = Vec::new();
+        for row in rows {
+            relationships.push(row?);
+        }
+        Ok(relationships)
+    }
+
+    pub fn delete_relationship(&mut self, id: &str, actor: &str) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let deleted = tx.execute("DELETE FROM relationships WHERE id = ?1", [id])? > 0;
+        if deleted {
+            audit(
+                &tx,
+                actor,
+                "relationship.delete",
+                "relationship",
+                Some(id),
+                serde_json::json!({}),
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    // ------------------------------------------------------- memory <-> entity
+
+    /// Attach a memory to an entity with a role (default `mentioned`).
+    pub fn link_memory_entity(
+        &mut self,
+        memory_id: &str,
+        entity_id: &str,
+        role: &str,
+        actor: &str,
+    ) -> Result<bool> {
+        if self.get_memory(memory_id)?.is_none() {
+            return Err(KhemnoraError::NotFound(format!("memory {memory_id}")));
+        }
+        if self.get_entity(entity_id)?.is_none() {
+            return Err(KhemnoraError::NotFound(format!("entity {entity_id}")));
+        }
+        let role = normalize_role(role);
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, role) \
+             VALUES (?1, ?2, ?3)",
+            params![memory_id, entity_id, role],
+        )? > 0;
+        if inserted {
+            audit(
+                &self.conn,
+                actor,
+                "memory.entity.link",
+                "memory",
+                Some(memory_id),
+                serde_json::json!({ "entity_id": entity_id, "role": role }),
+            )?;
+        }
+        Ok(inserted)
+    }
+
+    pub fn unlink_memory_entity(
+        &mut self,
+        memory_id: &str,
+        entity_id: &str,
+        role: &str,
+        actor: &str,
+    ) -> Result<bool> {
+        let role = normalize_role(role);
+        let removed = self.conn.execute(
+            "DELETE FROM memory_entities WHERE memory_id = ?1 AND entity_id = ?2 AND role = ?3",
+            params![memory_id, entity_id, role],
+        )? > 0;
+        if removed {
+            audit(
+                &self.conn,
+                actor,
+                "memory.entity.unlink",
+                "memory",
+                Some(memory_id),
+                serde_json::json!({ "entity_id": entity_id, "role": role }),
+            )?;
+        }
+        Ok(removed)
+    }
+
+    /// Entities mentioned by a memory.
+    pub fn memory_entities(&self, memory_id: &str) -> Result<Vec<Entity>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {ENTITY_COLUMNS} FROM entities e \
+             JOIN memory_entities me ON me.entity_id = e.id \
+             WHERE me.memory_id = ?1 ORDER BY me.role, e.name"
+        ))?;
+        let rows = stmt.query_map([memory_id], entity_from_row)?;
+        let mut entities = Vec::new();
+        for row in rows {
+            let mut entity = row?;
+            entity.aliases = read_aliases(&self.conn, &entity.id)?;
+            entities.push(entity);
+        }
+        Ok(entities)
+    }
+
+    /// Active memories linked to an entity.
+    pub fn entity_memories(&self, entity_id: &str, limit: usize) -> Result<Vec<Memory>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT me.memory_id FROM memory_entities me \
+             JOIN memories m ON m.id = me.memory_id \
+             WHERE me.entity_id = ?1 AND m.archived_at IS NULL \
+             ORDER BY m.updated_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![entity_id, limit as i64], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut memories = Vec::new();
+        for row in rows {
+            if let Some(memory) = read_memory(&self.conn, &row?)? {
+                memories.push(memory);
+            }
+        }
+        Ok(memories)
+    }
+
+    // ------------------------------------------------------------------ graph
+
+    /// Breadth-first neighborhood around an entity, up to `depth` hops.
+    pub fn graph_neighborhood(&self, root: &str, depth: usize) -> Result<GraphNeighborhood> {
+        if self.get_entity(root)?.is_none() {
+            return Err(KhemnoraError::NotFound(format!("entity {root}")));
+        }
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut edges: BTreeMap<String, Relationship> = BTreeMap::new();
+        let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+
+        visited.insert(root.to_string());
+        queue.push_back((root.to_string(), 0));
+
+        while let Some((current, distance)) = queue.pop_front() {
+            if distance >= depth || visited.len() >= MAX_TRAVERSAL_NODES {
+                continue;
+            }
+            for relationship in self.relationships_for(&current)? {
+                let other = if relationship.from_entity_id == current {
+                    relationship.to_entity_id.clone()
+                } else {
+                    relationship.from_entity_id.clone()
+                };
+                edges.insert(relationship.id.clone(), relationship);
+                if !visited.contains(&other) && visited.len() < MAX_TRAVERSAL_NODES {
+                    visited.insert(other.clone());
+                    queue.push_back((other, distance + 1));
+                }
+            }
+        }
+
+        let mut entities = Vec::new();
+        for id in &visited {
+            if let Some(entity) = self.get_entity(id)? {
+                entities.push(entity);
+            }
+        }
+        let relationships = edges
+            .into_values()
+            .filter(|r| visited.contains(&r.from_entity_id) && visited.contains(&r.to_entity_id))
+            .collect();
+
+        Ok(GraphNeighborhood {
+            root: root.to_string(),
+            depth,
+            entities,
+            relationships,
+        })
+    }
+
+    /// Check referential and semantic consistency of the graph.
+    pub fn validate_graph(&self) -> Result<Vec<GraphIssue>> {
+        let mut issues = Vec::new();
+
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id FROM relationships r \
+             LEFT JOIN entities f ON f.id = r.from_entity_id \
+             LEFT JOIN entities t ON t.id = r.to_entity_id \
+             WHERE f.id IS NULL OR t.id IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            issues.push(GraphIssue {
+                kind: "orphan_relationship".into(),
+                detail: format!("relationship {} references a missing entity", row?),
+            });
+        }
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM relationships WHERE from_entity_id = to_entity_id")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            issues.push(GraphIssue {
+                kind: "self_relationship".into(),
+                detail: format!("relationship {} connects an entity to itself", row?),
+            });
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, valid_from, valid_to FROM relationships \
+             WHERE valid_from IS NOT NULL AND valid_to IS NOT NULL AND valid_from > valid_to",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, from, to) = row?;
+            issues.push(GraphIssue {
+                kind: "invalid_validity".into(),
+                detail: format!("relationship {id} has valid_from {from} after valid_to {to}"),
+            });
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT normalized_alias, COUNT(DISTINCT entity_id) FROM entity_aliases \
+             GROUP BY normalized_alias HAVING COUNT(DISTINCT entity_id) > 1",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (alias, count) = row?;
+            issues.push(GraphIssue {
+                kind: "ambiguous_alias".into(),
+                detail: format!("alias `{alias}` is shared by {count} entities"),
+            });
+        }
+
+        // An alias that equals another entity's primary name is ambiguous too.
+        let mut stmt = self.conn.prepare(
+            "SELECT a.normalized_alias, a.entity_id, e2.id FROM entity_aliases a \
+             JOIN entities e2 ON e2.normalized_name = a.normalized_alias \
+                 AND e2.id <> a.entity_id \
+             ORDER BY a.normalized_alias, e2.id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (alias, entity_id, other_id) = row?;
+            issues.push(GraphIssue {
+                kind: "ambiguous_alias".into(),
+                detail: format!(
+                    "alias `{alias}` of entity {entity_id} is also the name of entity {other_id}"
+                ),
+            });
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT me.memory_id, me.entity_id FROM memory_entities me \
+             LEFT JOIN memories m ON m.id = me.memory_id \
+             LEFT JOIN entities e ON e.id = me.entity_id \
+             WHERE m.id IS NULL OR e.id IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (memory_id, entity_id) = row?;
+            issues.push(GraphIssue {
+                kind: "dangling_memory_entity".into(),
+                detail: format!("memory {memory_id} links to missing entity {entity_id}"),
+            });
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT ml.from_memory_id, ml.to_memory_id FROM memory_links ml \
+             LEFT JOIN memories f ON f.id = ml.from_memory_id \
+             LEFT JOIN memories t ON t.id = ml.to_memory_id \
+             WHERE f.id IS NULL OR t.id IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (from, to) = row?;
+            issues.push(GraphIssue {
+                kind: "dangling_memory_link".into(),
+                detail: format!("memory link {from} -> {to} references a missing memory"),
+            });
+        }
+
+        Ok(issues)
+    }
+}
+
+// ------------------------------------------------------------------- helpers
+
+fn normalize_role(role: &str) -> String {
+    let role = role.trim().to_lowercase().replace([' ', '-'], "_");
+    if role.is_empty() {
+        "mentioned".to_string()
+    } else {
+        role
+    }
+}
+
+fn find_entity_exact(
+    conn: &Connection,
+    normalized_name: &str,
+    entity_type: &str,
+) -> Result<Option<String>> {
+    let id = conn
+        .query_row(
+            "SELECT id FROM entities WHERE normalized_name = ?1 AND entity_type = ?2",
+            params![normalized_name, entity_type],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(id)
+}
+
+fn find_entity_ids_by_name(
+    conn: &Connection,
+    normalized_name: &str,
+    entity_type: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM entities \
+         WHERE normalized_name = ?1 AND (?2 IS NULL OR entity_type = ?2) \
+         ORDER BY created_at, id",
+    )?;
+    let rows = stmt.query_map(params![normalized_name, entity_type], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
+}
+
+fn find_entity_ids_by_alias(
+    conn: &Connection,
+    normalized_alias: &str,
+    entity_type: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT e.id FROM entity_aliases a \
+         JOIN entities e ON e.id = a.entity_id \
+         WHERE a.normalized_alias = ?1 AND (?2 IS NULL OR e.entity_type = ?2) \
+         ORDER BY e.created_at, e.id",
+    )?;
+    let rows = stmt.query_map(params![normalized_alias, entity_type], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
+}
+
+fn find_relationship(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    relation_type: &str,
+) -> Result<Option<String>> {
+    let id = conn
+        .query_row(
+            "SELECT id FROM relationships \
+             WHERE from_entity_id = ?1 AND to_entity_id = ?2 AND relation_type = ?3",
+            params![from, to, relation_type],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(id)
+}
+
+fn read_entity(conn: &Connection, id: &str) -> Result<Option<Entity>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ENTITY_COLUMNS} FROM entities WHERE id = ?1"
+    ))?;
+    let entity = stmt.query_row([id], entity_from_row).optional()?;
+    match entity {
+        Some(mut entity) => {
+            entity.aliases = read_aliases(conn, &entity.id)?;
+            Ok(Some(entity))
+        }
+        None => Ok(None),
+    }
+}
+
+fn read_aliases(conn: &Connection, entity_id: &str) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT alias FROM entity_aliases WHERE entity_id = ?1 ORDER BY alias")?;
+    let rows = stmt.query_map([entity_id], |row| row.get::<_, String>(0))?;
+    let mut aliases = Vec::new();
+    for row in rows {
+        aliases.push(row?);
+    }
+    Ok(aliases)
+}
+
+fn read_relationship(conn: &Connection, id: &str) -> Result<Option<Relationship>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RELATIONSHIP_COLUMNS} FROM relationships WHERE id = ?1"
+    ))?;
+    let relationship = stmt.query_row([id], relationship_from_row).optional()?;
+    Ok(relationship)
+}
+
+fn entity_from_row(row: &Row<'_>) -> rusqlite::Result<Entity> {
+    let metadata_json: String = row.get(6)?;
+    Ok(Entity {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        entity_type: row.get(2)?,
+        description: row.get(3)?,
+        aliases: Vec::new(),
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+        metadata: serde_json::from_str::<Value>(&metadata_json).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+        })?,
+    })
+}
+
+fn relationship_from_row(row: &Row<'_>) -> rusqlite::Result<Relationship> {
+    let metadata_json: String = row.get(10)?;
+    Ok(Relationship {
+        id: row.get(0)?,
+        from_entity_id: row.get(1)?,
+        to_entity_id: row.get(2)?,
+        relation_type: row.get(3)?,
+        confidence: row.get(4)?,
+        valid_from: row.get(5)?,
+        valid_to: row.get(6)?,
+        source_memory_id: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        metadata: serde_json::from_str::<Value>(&metadata_json).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                10,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            )
+        })?,
+    })
+}

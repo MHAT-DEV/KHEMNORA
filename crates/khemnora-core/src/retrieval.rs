@@ -1,0 +1,1050 @@
+//! Hybrid retrieval over memories: FTS5/BM25, dense vectors, cue anchors,
+//! metadata filters and graph expansion, fused into one ranked result.
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use crate::db::{read_memory, Store};
+use crate::embedding::{cosine_similarity, decode_vector, Embedder};
+use crate::error::Result;
+use crate::models::{Memory, MemoryKind, MemorySource, VerificationStatus};
+
+/// Reciprocal-rank-fusion smoothing constant.
+const RRF_K: f64 = 60.0;
+/// Hard cap on any candidate pool, whatever the caller asks for.
+const MAX_POOL: usize = 5000;
+/// Maximum distinct tokens kept in one FTS5 MATCH expression.
+const MAX_FTS_TOKENS: usize = 16;
+/// Maximum entities visited by one graph expansion.
+const MAX_GRAPH_ENTITIES: usize = 1000;
+/// How many fused hits may seed graph expansion.
+const MAX_SEED_HITS: usize = 10;
+
+/// One retrieval request. All filters are optional and combine with AND.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalQuery {
+    /// Free-text query, matched by FTS5 and dense vector search.
+    pub text: Option<String>,
+    pub kind: Option<MemoryKind>,
+    pub verification: Option<VerificationStatus>,
+    /// Exact tag name.
+    pub tag: Option<String>,
+    /// Restrict to memories linked to this entity.
+    pub entity_id: Option<String>,
+    /// Match a cue anchor exactly (case-insensitive).
+    pub cue: Option<String>,
+    /// RFC 3339 instant; keeps memories valid at that time.
+    pub valid_at: Option<String>,
+    pub include_archived: bool,
+    /// Expand results through entities of the top hits.
+    pub graph_expand: bool,
+    /// Expand only when the first pass returns fewer than `limit` hits.
+    pub adaptive: bool,
+    /// Attach evidence sources to each hit.
+    pub include_sources: bool,
+    /// Apply provenance/confidence/importance weighting after fusion.
+    pub rerank: bool,
+    /// Maximum hits returned.
+    pub limit: usize,
+    /// Maximum per-channel candidate pool.
+    pub candidate_pool: usize,
+}
+
+impl Default for RetrievalQuery {
+    fn default() -> Self {
+        Self {
+            text: None,
+            kind: None,
+            verification: None,
+            tag: None,
+            entity_id: None,
+            cue: None,
+            valid_at: None,
+            include_archived: false,
+            graph_expand: false,
+            adaptive: false,
+            include_sources: false,
+            rerank: false,
+            limit: 10,
+            candidate_pool: 200,
+        }
+    }
+}
+
+impl RetrievalQuery {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn for_text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+}
+
+/// One ranked memory with its channel contributions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalHit {
+    pub memory: Memory,
+    /// Normalized fused score in `0.0..=1.0` (best hit is 1.0 before rerank).
+    pub score: f64,
+    /// Contributing channels: `fts`, `vector`, `cue`, `graph`, `filter`.
+    pub channels: Vec<String>,
+    /// Raw FTS5 BM25 rank (lower is better).
+    pub fts_rank: Option<f64>,
+    /// Cosine similarity from the dense vector channel.
+    pub vector_similarity: Option<f64>,
+    /// Graph proximity score.
+    pub graph_score: Option<f64>,
+    /// Evidence sources, populated when `include_sources` is set.
+    pub sources: Vec<MemorySource>,
+}
+
+/// Complete retrieval response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalResult {
+    pub hits: Vec<RetrievalHit>,
+    /// Number of memories that passed the metadata filters.
+    pub candidate_count: usize,
+    /// Entity ids used for graph expansion.
+    pub expanded_entities: Vec<String>,
+    /// True when adaptive mode triggered a second pass.
+    pub adaptive_expanded: bool,
+}
+
+/// Output of the graph channel: scored memories and the entities visited.
+struct GraphChannelOutput {
+    entries: Vec<(String, f64)>,
+    visited_entities: Vec<String>,
+}
+
+/// Accumulated per-memory fusion state.
+#[derive(Debug, Default)]
+struct FusedEntry {
+    /// Raw reciprocal-rank-fusion score.
+    score: f64,
+    channels: BTreeSet<&'static str>,
+    fts_rank: Option<f64>,
+    vector_similarity: Option<f64>,
+    graph_score: Option<f64>,
+}
+
+impl Store {
+    /// Run a hybrid retrieval query. The search index should be fresh; call
+    /// [`Store::reindex`] first when authoritative memories changed.
+    pub fn hybrid_search(
+        &self,
+        query: &RetrievalQuery,
+        embedder: &dyn Embedder,
+    ) -> Result<RetrievalResult> {
+        let pool = query.limit.max(query.candidate_pool).clamp(1, MAX_POOL);
+
+        // 1. Base candidate set: metadata filters only, never full contents.
+        let candidates = self.retrieval_candidates(query, pool)?;
+        let candidate_count = candidates.len();
+        if candidates.is_empty() || query.limit == 0 {
+            return Ok(RetrievalResult {
+                hits: Vec::new(),
+                candidate_count,
+                expanded_entities: Vec::new(),
+                adaptive_expanded: false,
+            });
+        }
+        let candidate_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+
+        // 2-4. Lexical, dense and cue channels.
+        let mut channels: Vec<(&'static str, Vec<(String, f64)>)> = Vec::new();
+        if let Some(text) = query.text.as_deref() {
+            channels.push(("fts", self.fts_channel(text, &candidate_set, pool)?));
+            channels.push((
+                "vector",
+                self.vector_channel(text, embedder, &candidate_set, pool)?,
+            ));
+        }
+        if let Some(cue) = query.cue.as_deref() {
+            channels.push(("cue", self.cue_channel(cue, &candidate_set, pool)?));
+        }
+        let filter_only = query.text.is_none() && query.cue.is_none() && query.entity_id.is_none();
+        if filter_only {
+            channels.push((
+                "filter",
+                candidates.iter().map(|id| (id.clone(), 0.0f64)).collect(),
+            ));
+        }
+
+        // First pass fusion, needed to decide graph seeding and adaptivity.
+        let mut fused: HashMap<String, FusedEntry> = HashMap::new();
+        for (name, entries) in &channels {
+            fuse_channel(&mut fused, name, entries);
+        }
+
+        // 5. Graph channel.
+        let mut expanded_entities: Vec<String> = Vec::new();
+        let mut adaptive_expanded = false;
+        let first_pass_count = fused.len();
+        let mut seed_entities: BTreeSet<String> = BTreeSet::new();
+        let mut graph_depth = 1usize;
+        match query.entity_id.as_deref() {
+            Some(entity_id) => {
+                seed_entities.insert(entity_id.to_string());
+            }
+            None => {
+                let adaptive_trigger = query.adaptive && first_pass_count < query.limit;
+                if adaptive_trigger {
+                    graph_depth = 2;
+                }
+                if query.graph_expand || adaptive_trigger {
+                    let seed_count = MAX_SEED_HITS.min(query.limit.max(1));
+                    for memory_id in top_fused_ids(&fused, seed_count) {
+                        for entity in self.memory_entities(&memory_id)? {
+                            seed_entities.insert(entity.id);
+                        }
+                    }
+                }
+                // Only report the second pass when it actually runs.
+                if adaptive_trigger && !seed_entities.is_empty() {
+                    adaptive_expanded = true;
+                }
+            }
+        }
+        if !seed_entities.is_empty() {
+            let seeds: Vec<String> = seed_entities.into_iter().collect();
+            let output = self.graph_channel(&seeds, graph_depth, &candidate_set, pool)?;
+            expanded_entities.extend(output.visited_entities);
+            fuse_channel(&mut fused, "graph", &output.entries);
+        }
+        expanded_entities.sort();
+        expanded_entities.dedup();
+
+        if fused.is_empty() {
+            return Ok(RetrievalResult {
+                hits: Vec::new(),
+                candidate_count,
+                expanded_entities,
+                adaptive_expanded,
+            });
+        }
+
+        // 6. Normalize fused scores against the best hit.
+        let best = fused
+            .values()
+            .map(|entry| entry.score)
+            .fold(0.0f64, f64::max);
+        let normalize = |score: f64| if best > 0.0 { score / best } else { 0.0 };
+
+        let mut ranked: Vec<(String, FusedEntry)> = fused.into_iter().collect();
+        ranked.sort_by(|a, b| {
+            normalize(b.1.score)
+                .total_cmp(&normalize(a.1.score))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        if !query.rerank {
+            ranked.truncate(query.limit);
+        }
+
+        // 7-9. Materialize hits, rerank when asked, attach sources.
+        let mut hits = Vec::new();
+        for (memory_id, entry) in ranked {
+            let Some(memory) = read_memory(&self.conn, &memory_id)? else {
+                continue;
+            };
+            let mut score = normalize(entry.score);
+            if query.rerank {
+                score = (score * trust_factor(&memory)).clamp(0.0, 1.0);
+            }
+            let sources = if query.include_sources {
+                self.memory_sources(&memory_id)?
+            } else {
+                Vec::new()
+            };
+            hits.push(RetrievalHit {
+                memory,
+                score,
+                channels: entry.channels.iter().map(|c| (*c).to_string()).collect(),
+                fts_rank: entry.fts_rank,
+                vector_similarity: entry.vector_similarity,
+                graph_score: entry.graph_score,
+                sources,
+            });
+        }
+        if query.rerank {
+            hits.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.memory.id.cmp(&b.memory.id))
+            });
+        }
+        hits.truncate(query.limit);
+
+        Ok(RetrievalResult {
+            hits,
+            candidate_count,
+            expanded_entities,
+            adaptive_expanded,
+        })
+    }
+
+    /// Filtered memory ids ordered by importance then recency.
+    fn retrieval_candidates(&self, query: &RetrievalQuery, pool: usize) -> Result<Vec<String>> {
+        let kind = query.kind.map(|kind| kind.as_str());
+        let verification = query.verification.map(|status| status.as_str());
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id FROM memories m \
+             WHERE (?1 = 1 OR m.archived_at IS NULL) \
+               AND (?2 IS NULL OR m.kind = ?2) \
+               AND (?3 IS NULL OR m.verification = ?3) \
+               AND (?4 IS NULL OR EXISTS ( \
+                     SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id \
+                     WHERE mt.memory_id = m.id AND t.name = ?4)) \
+               AND (?5 IS NULL OR EXISTS ( \
+                     SELECT 1 FROM memory_entities me \
+                     WHERE me.memory_id = m.id AND me.entity_id = ?5)) \
+               AND (?6 IS NULL OR (COALESCE(m.valid_from, '') <= ?6 \
+                     AND (m.valid_to IS NULL OR m.valid_to >= ?6))) \
+             ORDER BY m.importance DESC, m.updated_at DESC, m.id \
+             LIMIT ?7",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                if query.include_archived { 1i64 } else { 0i64 },
+                kind,
+                verification,
+                query.tag.as_deref(),
+                query.entity_id.as_deref(),
+                query.valid_at.as_deref(),
+                pool as i64,
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    /// FTS5/BM25 channel. Returns `(memory_id, rank)` best-first.
+    fn fts_channel(
+        &self,
+        text: &str,
+        candidates: &HashSet<&str>,
+        pool: usize,
+    ) -> Result<Vec<(String, f64)>> {
+        let Some(expression) = fts_match_expression(text) else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT memory_id, rank FROM memory_fts \
+             WHERE memory_fts MATCH ?1 ORDER BY rank, memory_id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![expression, pool as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for row in rows {
+            let (memory_id, rank) = row?;
+            if candidates.contains(memory_id.as_str()) && seen.insert(memory_id.clone()) {
+                entries.push((memory_id, rank));
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Dense vector channel. Returns `(memory_id, cosine similarity)` best-first.
+    fn vector_channel(
+        &self,
+        text: &str,
+        embedder: &dyn Embedder,
+        candidates: &HashSet<&str>,
+        pool: usize,
+    ) -> Result<Vec<(String, f64)>> {
+        let query_vector = embedder.embed(text);
+        if query_vector.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT memory_id, dim, vector FROM memory_embeddings WHERE model = ?1")?;
+        let rows = stmt.query_map(params![embedder.model_id()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (memory_id, dim, blob) = row?;
+            if !candidates.contains(memory_id.as_str()) || dim.max(0) as usize != query_vector.len()
+            {
+                continue;
+            }
+            let stored = decode_vector(&blob);
+            if stored.len() != query_vector.len() {
+                continue;
+            }
+            let similarity = cosine_similarity(&query_vector, &stored);
+            if similarity > 0.0 {
+                entries.push((memory_id, similarity));
+            }
+        }
+        entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries.truncate(pool);
+        Ok(entries)
+    }
+
+    /// Cue-anchor channel. Returns matching candidate ids, most important first.
+    fn cue_channel(
+        &self,
+        cue: &str,
+        candidates: &HashSet<&str>,
+        pool: usize,
+    ) -> Result<Vec<(String, f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id FROM memories m \
+             WHERE EXISTS (SELECT 1 FROM json_each(m.cue_anchors_json) \
+                           WHERE lower(value) = lower(?1)) \
+             ORDER BY m.importance DESC, m.updated_at DESC, m.id \
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cue, pool as i64], |row| row.get::<_, String>(0))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let memory_id = row?;
+            if candidates.contains(memory_id.as_str()) {
+                entries.push((memory_id, 0.0));
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Graph channel. Walks `depth` hops from the seeds and scores linked
+    /// memories by proximity (`1 / (1 + distance)`), keeping the best score per
+    /// memory. Returns the scored entries and every entity visited.
+    fn graph_channel(
+        &self,
+        seeds: &[String],
+        depth: usize,
+        candidates: &HashSet<&str>,
+        pool: usize,
+    ) -> Result<GraphChannelOutput> {
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        for seed in seeds {
+            if visited.insert(seed.clone()) {
+                queue.push_back((seed.clone(), 0));
+            }
+        }
+
+        let mut scores: HashMap<String, f64> = HashMap::new();
+        // Candidates already encode the archive policy, so graph expansion must
+        // not apply a second, stricter one (entity_memories excludes archived).
+        let mut linked = self
+            .conn
+            .prepare("SELECT DISTINCT memory_id FROM memory_entities WHERE entity_id = ?1")?;
+        while let Some((entity_id, distance)) = queue.pop_front() {
+            let proximity = 1.0 / (1.0 + distance as f64);
+            let rows = linked.query_map([&entity_id], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                let memory_id = row?;
+                if !candidates.contains(memory_id.as_str()) {
+                    continue;
+                }
+                let entry = scores.entry(memory_id).or_insert(0.0);
+                if proximity > *entry {
+                    *entry = proximity;
+                }
+            }
+            if distance >= depth {
+                continue;
+            }
+            for relationship in self.relationships_for(&entity_id)? {
+                let other = if relationship.from_entity_id == entity_id {
+                    relationship.to_entity_id
+                } else {
+                    relationship.from_entity_id
+                };
+                if !visited.contains(&other) && visited.len() < MAX_GRAPH_ENTITIES {
+                    visited.insert(other.clone());
+                    queue.push_back((other, distance + 1));
+                }
+            }
+        }
+
+        let mut entries: Vec<(String, f64)> = scores.into_iter().collect();
+        entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries.truncate(pool);
+        Ok(GraphChannelOutput {
+            entries,
+            visited_entities: visited.into_iter().collect(),
+        })
+    }
+}
+
+/// Add one ranked channel to the fusion map using reciprocal rank fusion.
+fn fuse_channel(
+    fused: &mut HashMap<String, FusedEntry>,
+    name: &'static str,
+    entries: &[(String, f64)],
+) {
+    for (index, (memory_id, value)) in entries.iter().enumerate() {
+        let entry = fused.entry(memory_id.clone()).or_default();
+        entry.score += 1.0 / (RRF_K + index as f64 + 1.0);
+        entry.channels.insert(name);
+        match name {
+            "fts" => entry.fts_rank = Some(*value),
+            "vector" => entry.vector_similarity = Some(*value),
+            "graph" => {
+                let current = entry.graph_score;
+                entry.graph_score = Some(current.map_or(*value, |old| old.max(*value)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Best fused memory ids, deterministic on ties.
+fn top_fused_ids(fused: &HashMap<String, FusedEntry>, count: usize) -> Vec<String> {
+    let mut entries: Vec<(&String, &FusedEntry)> = fused.iter().collect();
+    entries.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(b.0)));
+    entries
+        .into_iter()
+        .take(count)
+        .map(|(memory_id, _)| memory_id.clone())
+        .collect()
+}
+
+/// Turn arbitrary user input into a safe FTS5 MATCH expression: lowercase
+/// alphanumeric tokens, each double-quoted, OR-joined, deduped and capped.
+/// Returns `None` when the input has no usable token.
+fn fts_match_expression(input: &str) -> Option<String> {
+    let mut seen = HashSet::new();
+    let mut tokens = Vec::new();
+    for token in input.split(|c: char| !c.is_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        let token = token.to_lowercase();
+        if seen.insert(token.clone()) {
+            tokens.push(token);
+        }
+        if tokens.len() >= MAX_FTS_TOKENS {
+            break;
+        }
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = tokens
+        .into_iter()
+        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+        .collect();
+    Some(quoted.join(" OR "))
+}
+
+/// Rerank trust multiplier for one memory.
+///
+/// `(0.6 + 0.2*confidence + 0.1*importance + verification_bonus).clamp(0.1, 1.0)`
+///
+/// Verified and user-provided memories get a bonus; conflicting and outdated
+/// ones are penalized.
+fn trust_factor(memory: &Memory) -> f64 {
+    let verification_bonus = match memory.verification {
+        VerificationStatus::Verified => 0.15,
+        VerificationStatus::UserProvided => 0.12,
+        VerificationStatus::Inference => 0.0,
+        VerificationStatus::AiGenerated => -0.02,
+        VerificationStatus::Unverified => 0.0,
+        VerificationStatus::Conflicting => -0.15,
+        VerificationStatus::Outdated => -0.2,
+    };
+    (0.6 + 0.2 * memory.confidence + 0.1 * memory.importance + verification_bonus).clamp(0.1, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedding::{encode_vector, HashingEmbedder};
+    use crate::models::{NewEntity, NewMemory, NewRelationship};
+
+    fn setup() -> Store {
+        let mut store = Store::open_in_memory().expect("open store");
+        store.migrate().expect("migrate");
+        store
+    }
+
+    /// Seed the derived index by hand: indexing runs concurrently elsewhere.
+    fn seed_memory(store: &Store, memory: &Memory, embedder: &dyn Embedder) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO memory_fts (memory_id, content, abstraction, tags) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    memory.id,
+                    memory.content,
+                    memory.abstraction,
+                    memory.tags.join(" ")
+                ],
+            )
+            .expect("seed fts");
+        let vector = embedder.embed(&memory.content);
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO memory_embeddings \
+                 (memory_id, model, dim, vector, content_hash, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, 'test', ?5)",
+                params![
+                    memory.id,
+                    embedder.model_id(),
+                    vector.len() as i64,
+                    encode_vector(&vector),
+                    crate::now_rfc3339()
+                ],
+            )
+            .expect("seed embedding");
+    }
+
+    fn semantic(store: &mut Store, content: &str) -> Memory {
+        store
+            .create_memory(&NewMemory::new(MemoryKind::Semantic, content), "test")
+            .expect("create memory")
+    }
+
+    #[test]
+    fn text_query_returns_relevant_memory() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let bangkok = semantic(&mut store, "Bangkok is the capital city of Thailand");
+        let rust = semantic(&mut store, "Rust is a systems programming language");
+        let cats = semantic(&mut store, "Cats sleep for many hours");
+        for memory in [&bangkok, &rust, &cats] {
+            seed_memory(&store, memory, &embedder);
+        }
+
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery::for_text("Bangkok capital Thailand"),
+                &embedder,
+            )
+            .expect("search");
+        assert_eq!(result.candidate_count, 3);
+        assert!(!result.hits.is_empty());
+        assert_eq!(result.hits[0].memory.id, bangkok.id);
+        assert_eq!(result.hits[0].score, 1.0);
+        assert!(result.hits[0].channels.iter().any(|c| c == "fts"));
+        assert!(result.hits[0].channels.iter().any(|c| c == "vector"));
+        assert!(result.hits[0].fts_rank.is_some());
+        assert!(result.hits[0].vector_similarity.is_some());
+
+        // Scores are normalized into 0..=1 and ordered descending.
+        let mut previous = f64::MAX;
+        for hit in &result.hits {
+            assert!((0.0..=1.0).contains(&hit.score));
+            assert!(hit.score <= previous);
+            previous = hit.score;
+        }
+    }
+
+    #[test]
+    fn thai_query_matches_via_vector_channel() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let bangkok = semantic(&mut store, "กรุงเทพเป็นเมืองหลวงของประเทศไทย");
+        let greeting = semantic(&mut store, "สวัสดีชาวโลก");
+        seed_memory(&store, &bangkok, &embedder);
+        seed_memory(&store, &greeting, &embedder);
+
+        let result = store
+            .hybrid_search(&RetrievalQuery::for_text("กรุงเทพ"), &embedder)
+            .expect("search");
+        assert!(!result.hits.is_empty());
+        assert_eq!(result.hits[0].memory.id, bangkok.id);
+        assert!(result.hits[0].channels.iter().any(|c| c == "vector"));
+    }
+
+    #[test]
+    fn metadata_filters_narrow_candidates() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+
+        let mut travel = NewMemory::new(MemoryKind::Project, "Bangkok travel plan");
+        travel.tags = vec!["travel".into()];
+        let travel = store.create_memory(&travel, "test").unwrap();
+
+        let mut food = NewMemory::new(MemoryKind::Semantic, "Bangkok food guide");
+        food.tags = vec!["travel".into(), "food".into()];
+        store.create_memory(&food, "test").unwrap();
+
+        let mut work = NewMemory::new(MemoryKind::Project, "Bangkok office project");
+        work.tags = vec!["work".into()];
+        store.create_memory(&work, "test").unwrap();
+
+        let query = RetrievalQuery {
+            kind: Some(MemoryKind::Project),
+            tag: Some("travel".into()),
+            ..RetrievalQuery::default()
+        };
+        let result = store.hybrid_search(&query, &embedder).expect("search");
+        assert_eq!(result.candidate_count, 1);
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].memory.id, travel.id);
+        assert!(result.hits[0].channels.iter().any(|c| c == "filter"));
+    }
+
+    #[test]
+    fn cue_query_matches_anchor_case_insensitively() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let mut new = NewMemory::new(MemoryKind::Episodic, "Trip notes");
+        new.cue_anchors = vec!["Bangkok".into(), "Travel".into()];
+        let memory = store.create_memory(&new, "test").unwrap();
+        semantic(&mut store, "Unrelated memory");
+
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    cue: Some("bangkok".into()),
+                    ..RetrievalQuery::default()
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].memory.id, memory.id);
+        assert!(result.hits[0].channels.iter().any(|c| c == "cue"));
+
+        let missing = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    cue: Some("nowhere".into()),
+                    ..RetrievalQuery::default()
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(missing.hits.is_empty());
+    }
+
+    #[test]
+    fn entity_query_returns_linked_memories() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let entity = store
+            .create_entity(&NewEntity::new("Bangkok", "place"), "test")
+            .unwrap();
+        let first = semantic(&mut store, "Bangkok is hot");
+        let second = semantic(&mut store, "Bangkok has temples");
+        semantic(&mut store, "Unlinked memory");
+        store
+            .link_memory_entity(&first.id, &entity.id, "mentioned", "test")
+            .unwrap();
+        store
+            .link_memory_entity(&second.id, &entity.id, "mentioned", "test")
+            .unwrap();
+
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    entity_id: Some(entity.id.clone()),
+                    ..RetrievalQuery::default()
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert_eq!(result.candidate_count, 2);
+        assert_eq!(result.hits.len(), 2);
+        let ids: Vec<&str> = result.hits.iter().map(|h| h.memory.id.as_str()).collect();
+        assert!(ids.contains(&first.id.as_str()));
+        assert!(ids.contains(&second.id.as_str()));
+        assert!(result.expanded_entities.contains(&entity.id));
+        assert!(result.hits.iter().all(|h| h.graph_score.is_some()));
+    }
+
+    #[test]
+    fn graph_expand_adds_neighbor_memories() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let alpha = store
+            .create_entity(&NewEntity::new("Alpha", "project"), "test")
+            .unwrap();
+        let beta = store
+            .create_entity(&NewEntity::new("Beta", "project"), "test")
+            .unwrap();
+        store
+            .create_relationship(
+                &NewRelationship::new(&alpha.id, "related_to", &beta.id),
+                "test",
+            )
+            .unwrap();
+
+        let launch = semantic(&mut store, "Alpha launch sequence");
+        let retrospective = semantic(&mut store, "Beta retrospective notes");
+        store
+            .link_memory_entity(&launch.id, &alpha.id, "mentioned", "test")
+            .unwrap();
+        store
+            .link_memory_entity(&retrospective.id, &beta.id, "mentioned", "test")
+            .unwrap();
+        // Only the seed memory is indexed; the neighbor must come from graph.
+        seed_memory(&store, &launch, &embedder);
+
+        let plain = store
+            .hybrid_search(&RetrievalQuery::for_text("Alpha launch"), &embedder)
+            .expect("search");
+        assert_eq!(plain.hits.len(), 1);
+        assert_eq!(plain.hits[0].memory.id, launch.id);
+
+        let expanded = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    graph_expand: true,
+                    ..RetrievalQuery::for_text("Alpha launch")
+                },
+                &embedder,
+            )
+            .expect("search");
+        let ids: Vec<&str> = expanded.hits.iter().map(|h| h.memory.id.as_str()).collect();
+        assert!(ids.contains(&launch.id.as_str()));
+        assert!(ids.contains(&retrospective.id.as_str()));
+        assert!(expanded.expanded_entities.contains(&alpha.id));
+        assert!(expanded.expanded_entities.contains(&beta.id));
+        assert!(!expanded.adaptive_expanded);
+    }
+
+    #[test]
+    fn adaptive_expands_only_when_first_pass_is_short() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let alpha = store
+            .create_entity(&NewEntity::new("Alpha", "project"), "test")
+            .unwrap();
+        let beta = store
+            .create_entity(&NewEntity::new("Beta", "project"), "test")
+            .unwrap();
+        store
+            .create_relationship(
+                &NewRelationship::new(&alpha.id, "related_to", &beta.id),
+                "test",
+            )
+            .unwrap();
+        let launch = semantic(&mut store, "Alpha launch sequence");
+        let retrospective = semantic(&mut store, "Beta retrospective notes");
+        store
+            .link_memory_entity(&launch.id, &alpha.id, "mentioned", "test")
+            .unwrap();
+        store
+            .link_memory_entity(&retrospective.id, &beta.id, "mentioned", "test")
+            .unwrap();
+        seed_memory(&store, &launch, &embedder);
+
+        let adaptive = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    adaptive: true,
+                    ..RetrievalQuery::for_text("Alpha launch")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(adaptive.adaptive_expanded);
+        assert!(adaptive
+            .hits
+            .iter()
+            .any(|h| h.memory.id == retrospective.id));
+
+        // Plenty of hits: no second pass.
+        let enough = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    adaptive: true,
+                    ..RetrievalQuery::default().with_limit(1)
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(!enough.adaptive_expanded);
+    }
+
+    #[test]
+    fn include_sources_attaches_evidence() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let memory = semantic(&mut store, "Sourced fact");
+        store
+            .attach_source(&memory.id, None, Some("page 3"), Some("the quote"), "test")
+            .unwrap();
+
+        let with_sources = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    include_sources: true,
+                    ..RetrievalQuery::default()
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert_eq!(with_sources.hits.len(), 1);
+        assert_eq!(with_sources.hits[0].sources.len(), 1);
+        assert_eq!(
+            with_sources.hits[0].sources[0].locator.as_deref(),
+            Some("page 3")
+        );
+
+        let plain = store
+            .hybrid_search(&RetrievalQuery::default(), &embedder)
+            .expect("search");
+        assert!(plain.hits[0].sources.is_empty());
+    }
+
+    #[test]
+    fn archived_memories_are_excluded_by_default() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let memory = semantic(&mut store, "Archived secret");
+        store.archive_memory(&memory.id, "test").unwrap();
+        seed_memory(
+            &store,
+            &store.get_memory(&memory.id).unwrap().unwrap(),
+            &embedder,
+        );
+
+        let default = store
+            .hybrid_search(&RetrievalQuery::for_text("Archived secret"), &embedder)
+            .expect("search");
+        assert!(default.hits.is_empty());
+        assert_eq!(default.candidate_count, 0);
+
+        let included = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    include_archived: true,
+                    ..RetrievalQuery::for_text("Archived secret")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert_eq!(included.hits.len(), 1);
+        assert_eq!(included.hits[0].memory.id, memory.id);
+    }
+
+    #[test]
+    fn empty_index_returns_empty_result() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let empty = store
+            .hybrid_search(&RetrievalQuery::for_text("anything"), &embedder)
+            .expect("search");
+        assert!(empty.hits.is_empty());
+        assert_eq!(empty.candidate_count, 0);
+
+        // Memories exist but no index rows: still no error, no hits.
+        semantic(&mut store, "Not indexed yet");
+        let unindexed = store
+            .hybrid_search(&RetrievalQuery::for_text("anything"), &embedder)
+            .expect("search");
+        assert!(unindexed.hits.is_empty());
+        assert_eq!(unindexed.candidate_count, 1);
+    }
+
+    #[test]
+    fn rerank_prefers_trusted_memory() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+
+        let mut less = NewMemory::new(MemoryKind::Semantic, "Less trusted memory");
+        less.importance = 0.9;
+        less.confidence = 0.5;
+        less.verification = VerificationStatus::Outdated;
+        let less = store.create_memory(&less, "test").unwrap();
+
+        let mut more = NewMemory::new(MemoryKind::Semantic, "Trusted memory");
+        more.importance = 0.1;
+        more.confidence = 1.0;
+        more.verification = VerificationStatus::Verified;
+        let more = store.create_memory(&more, "test").unwrap();
+
+        let base = store
+            .hybrid_search(&RetrievalQuery::default(), &embedder)
+            .expect("search");
+        assert_eq!(base.hits[0].memory.id, less.id);
+
+        let reranked = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    rerank: true,
+                    ..RetrievalQuery::default()
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert_eq!(reranked.hits[0].memory.id, more.id);
+        assert!(reranked.hits.iter().all(|h| (0.0..=1.0).contains(&h.score)));
+    }
+
+    #[test]
+    fn zero_limit_returns_no_hits() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        semantic(&mut store, "Some memory");
+        let result = store
+            .hybrid_search(&RetrievalQuery::default().with_limit(0), &embedder)
+            .expect("search");
+        assert!(result.hits.is_empty());
+    }
+
+    #[test]
+    fn fts_expression_is_sanitized() {
+        let expression =
+            fts_match_expression("Hello, WORLD! hello \"quoted\" -- DROP TABLE").unwrap();
+        assert_eq!(
+            expression,
+            "\"hello\" OR \"world\" OR \"quoted\" OR \"drop\" OR \"table\""
+        );
+        assert!(fts_match_expression("!!! ??? ---").is_none());
+
+        let many: String = (0..20).map(|i| format!("token{i} ")).collect();
+        let capped = fts_match_expression(&many).unwrap();
+        assert_eq!(capped.matches(" OR ").count(), MAX_FTS_TOKENS - 1);
+    }
+
+    #[test]
+    fn valid_at_filters_by_temporal_window() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let mut old = NewMemory::new(MemoryKind::Semantic, "Old policy");
+        old.valid_from = Some("2020-01-01T00:00:00Z".into());
+        old.valid_to = Some("2021-01-01T00:00:00Z".into());
+        let old = store.create_memory(&old, "test").unwrap();
+        let mut current = NewMemory::new(MemoryKind::Semantic, "Current policy");
+        current.valid_from = Some("2021-01-01T00:00:00Z".into());
+        let current = store.create_memory(&current, "test").unwrap();
+
+        let at = RetrievalQuery {
+            valid_at: Some("2022-06-01T00:00:00Z".into()),
+            ..RetrievalQuery::default()
+        };
+        let result = store.hybrid_search(&at, &embedder).expect("search");
+        assert_eq!(result.candidate_count, 1);
+        assert_eq!(result.hits[0].memory.id, current.id);
+
+        let earlier = RetrievalQuery {
+            valid_at: Some("2020-06-01T00:00:00Z".into()),
+            ..RetrievalQuery::default()
+        };
+        let result = store.hybrid_search(&earlier, &embedder).expect("search");
+        assert_eq!(result.candidate_count, 1);
+        assert_eq!(result.hits[0].memory.id, old.id);
+    }
+}
