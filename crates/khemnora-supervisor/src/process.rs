@@ -85,6 +85,8 @@ pub fn detach(command: &mut std::process::Command) {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// Run a short helper without showing a console window.
@@ -95,6 +97,8 @@ pub fn hidden(command: &mut std::process::Command) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[cfg(windows)]

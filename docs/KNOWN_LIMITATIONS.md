@@ -1,7 +1,8 @@
 # KHEMNORA 0.2.0 - Known Limitations
 
-Honest limits of the 0.2.0 Windows release (schema version 6), observed or
-documented in this repository as of 2026-12-20.
+Honest limits of the 0.2.0 release (schema version 7), observed or
+documented in this repository as of 2026-12-20. The desktop application is
+release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
 
@@ -34,9 +35,10 @@ documented in this repository as of 2026-12-20.
   shared vocabulary may not be retrieved through the vector channel. The
   `Embedder` trait is the provider seam, but no neural embedding provider is
   wired in.
-- There is **no ANN index**. Dense vector search scans stored vectors; latency
-  grows with vault size. The Phase 9 harness measures the actual cost rather
-  than extrapolating.
+- There is **no neural embedding model**. Dense vector search uses lexical
+  feature hashing; latency grows with vault size. The ANN index is opt-in and
+  off by default (see below). The Phase 9/10 harness measures the actual cost
+  rather than extrapolating.
 - FTS5 uses the `unicode61` tokenizer. Thai, Chinese, Japanese and Korean runs
   are bigram-expanded in the index and in queries, so substrings can match
   without a dictionary; this is not linguistic segmentation and can produce
@@ -154,12 +156,16 @@ documented in this repository as of 2026-12-20.
 
 - **No code signing.** Windows SmartScreen may warn on first run.
 - **Update channel is new.** The previously released 0.1.0 has no updater, so
-  moving to a newer release is a manual install. No GitHub signing secret is
-  configured and no newer release exists to update from. See `UPDATES.md` and
-  `RECOVERY.md`.
+  moving to 0.2.0 is a manual install. Windows 0.2.0-1 Beta to 0.2.0 can update
+  in place when the signed manifest is available. Linux packages (`.deb`,
+  `.tar.gz`) have no Tauri updater and are updated manually. See `UPDATES.md`
+  and `RECOVERY.md`.
 - Application recovery is CLI-first; there is no separate recovery window.
-- Only **Windows x64** is built and release-verified. ARM64 Windows, Linux and
-  macOS are not validated.
+- **Windows x64** desktop and CLI are built and release-verified. **Linux x64**
+  CLI is built and runtime-verified; the Linux desktop bundle is not built in
+  this release because the Linux WebKitGTK/GTK build dependencies were not
+  available in the release environment. ARM64 Windows, ARM64 Linux and macOS
+  are not validated.
 - Installers use the default WebView2 bootstrapper, which may need network
   access on a machine without WebView2.
 

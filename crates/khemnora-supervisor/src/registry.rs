@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use crate::error::{io_error, Result};
+#[cfg(windows)]
+use crate::error::io_error;
+use crate::error::Result;
 
 pub const RUN_ONCE_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce";
 pub const RUN_ONCE_VALUE: &str = "KHEMNORA-Recovery";

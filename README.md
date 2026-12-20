@@ -151,7 +151,7 @@ independent `khem recovery` tooling for the vault and the application.
 crates/
   khemnora-core/     Memory model, storage, retrieval, graph, context, MCP,
                      vault encryption, MCP auth and audit chain
-    migrations/      Versioned SQL schema (v1..v6)
+    migrations/      Versioned SQL schema (v1..v7)
   khemnora-cli/      `khem` command line interface
   khemnora-sqlite/   SQLCipher-compatible encrypted SQLite native library
   khemnora-supervisor/  Windows update supervisor and rollback
@@ -175,12 +175,16 @@ scripts/             Windows release packaging
 | Desktop UI | React 18, TypeScript, Vite |
 | Agent integration | MCP over stdio (JSON-RPC 2.0), CLI, Agent Skill |
 | AI providers | Optional OpenAI-compatible HTTP APIs |
-| Platform | Windows 10/11; the Rust core is portable, other platforms are not release-verified |
+| Platform | Windows 10/11 x64 (desktop + CLI); Linux x64 (CLI). Other platforms are not release-verified |
 
 ## Supported platforms and prerequisites
 
-- **Windows 10/11 x64** is the supported release platform. WebView2 is required
-  for the desktop app (present on current Windows).
+- **Windows 10/11 x64** is the supported release platform for the desktop app
+  and CLI. WebView2 is required for the desktop app (present on current
+  Windows).
+- **Linux x64** ships the CLI (static musl build, `.deb` and `.tar.gz`). The
+  Linux desktop bundle is not part of the 0.2.0 release; Linux key storage uses
+  a 0600 key file because Secret Service integration is not implemented.
 - **Rust** stable with the MSVC toolchain, **Node.js 20+** and npm to build from
   source.
 - No network connection is required at runtime. AI features need a reachable
@@ -199,6 +203,22 @@ Download the latest artifacts from GitHub Releases, or build them locally into
 - `khemnora-desktop.exe` - portable desktop app
 
 Installers are not code-signed, so Windows SmartScreen may warn.
+
+### Prebuilt Linux release (CLI)
+
+Download `khem_<version>_amd64.deb` or `khem-<version>-linux-x86_64.tar.gz`
+from GitHub Releases:
+
+```bash
+sudo dpkg -i khem_0.2.0_amd64.deb
+# or
+tar -xzf khem-0.2.0-linux-x86_64.tar.gz
+./khem-0.2.0-linux-x86_64/khem --version
+```
+
+The binary is statically linked (musl), so it does not need a Rust toolchain or
+a system SQLite. Vault keys fall back to protected key files on Linux; see
+[`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md).
 
 ### Build from source
 
@@ -260,8 +280,8 @@ khem recovery status
 Every command accepts `--json` for machine-readable output.
 
 **Keep the recovery key.** The master key lives in Windows Credential Manager
-(or `KHEMNORA_MASTER_KEY` for headless use). If the credential entry is lost,
-the recovery key is the only way back into the vault.
+(on Linux, a 0600 key file; or `KHEMNORA_MASTER_KEY` for headless use). If the
+credential entry is lost, the recovery key is the only way back into the vault.
 
 ## Vault encryption and key lifecycle
 
@@ -376,7 +396,8 @@ The update channel is documented in [`docs/UPDATES.md`](docs/UPDATES.md) and the
 release process in [`docs/RELEASE.md`](docs/RELEASE.md). Stable and Beta
 channels are backed by GitHub Releases. Windows updates are supervised: the
 application snapshots its installation, verifies startup health, and restores
-the previous binaries on failure or reboot. No Stable release is published
+the previous binaries on failure or reboot. Linux CLI packages are updated
+manually (no Linux AppImage is shipped in 0.2.0). No Stable release is published
 automatically.
 
 ## Development

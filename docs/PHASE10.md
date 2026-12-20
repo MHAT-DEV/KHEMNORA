@@ -2,8 +2,7 @@
 
 Status: **COMPLETE WITH LIMITATIONS**. ANN is implemented, integrated and
 measured. The 1M latency targets were missed; the recall and no-op targets were
-met. Final gates and commit are pending because a concurrent Phase 11
-workstream is uncommitted in the same working tree.
+met. Final gates and the Git record are in section 8.
 
 Baseline: Phase 9 at commit `7ca5e95`, accepted as COMPLETE WITH LIMITATIONS.
 1M plaintext Phase 9 baseline: hybrid search p50 3,912.5 ms, p95 7,712.3 ms,

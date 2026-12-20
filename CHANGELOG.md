@@ -4,7 +4,12 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-20
+
+First stable release of the 0.2 series. It includes everything from
+[0.2.0-1] (signed update channel, supervised Windows updates with rollback,
+`khem recovery app`) plus the Phase 9 security work, the Phase 10 retrieval
+performance work and the Phase 11 knowledge intelligence layer described below.
 
 ### Added
 
