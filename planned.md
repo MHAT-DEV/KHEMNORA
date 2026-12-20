@@ -7,7 +7,7 @@ Build a standalone, local-first Windows AI Memory and Knowledge Operating System
 
 KHEMNORA must own its complete knowledge lifecycle: storage, memory, retrieval, relationships, knowledge graphs, consolidation, context assembly, and agent integration.
 
-It must not depend on Obsidian, Notion, or any external knowledge management application.
+KHEMNORA is self-contained: it owns its storage format, terminology and knowledge lifecycle rather than delegating them to an external application.
 
 The system must provide a persistent, evolving knowledge base shared by humans and multiple AI agents, minimizing LLM token consumption without sacrificing knowledge accuracy, detail, or traceability.
 

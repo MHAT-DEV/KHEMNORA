@@ -942,18 +942,21 @@ selected where applicable.
 
 ---
 
-# 8. Visual References & Design Direction
+# 8. Visual Language & Design Direction
 
-## 8.1 References (qualities to borrow, not copy)
+## 8.1 Design direction
 
-| Reference | Borrow | Avoid |
+KHEMNORA's own visual language, derived from what the product does:
+
+| Quality | How it appears | What to avoid |
 | --- | --- | --- |
-| Linear | Dense lists, keyboard-first flow, restrained accent, crisp type | Its marketing gradients |
-| Raycast | Command palette grouping and speed | Heavy rounded cards |
-| Bloomberg terminal | Information density, tabular numerals, functional color | Visual noise and tiny type |
-| Obsidian (graph/notes) | Graph exploration and backlinks | Card-heavy layout, plugin clutter |
-| Ableton / audio tools | Instrument-panel precision, meters, monospace data | Skeuomorphic knobs |
-| Academic annotation tools | Provenance, quotes, revision history | Bureaucratic forms |
+| Dense but calm lists | Compact rows, clear hierarchy, restrained accent color | Decorative gradients, card-heavy layouts |
+| Keyboard-first flow | Command palette with grouped actions, visible shortcuts | Mouse-only paths for frequent actions |
+| Instrument-panel precision | Tabular numerals, meters, monospace data, exact counts | Skeuomorphic controls and ornamental gauges |
+| Provenance forward | Sources, confidence, revisions and audit visible in the inspector | Hiding trust state behind a tooltip |
+| Graph paired with a ledger | Spatial exploration beside an exact relationship table | Graph canvas without exact data |
+| Evidence annotation | Quotes, locators, revision history inline | Bureaucratic forms |
+| Multilingual typography | Thai, CJK and Latin line-height and font fallbacks tuned separately | One font stack forced on every script |
 
 ## 8.2 Concrete layout concepts
 

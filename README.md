@@ -3,10 +3,10 @@
 **Local-first AI Memory & Knowledge OS, written in Rust.**
 
 KHEMNORA is a standalone memory and knowledge system shared by humans and AI
-agents. It owns the complete knowledge lifecycle - storage, memory, retrieval,
-relationships, knowledge graphs, consolidation, context assembly and agent
-integration - without depending on Obsidian, Notion or any external knowledge
-application.
+agents. It is self-contained: it owns the complete knowledge lifecycle -
+storage, memory, retrieval, relationships, knowledge graphs, consolidation,
+context assembly and agent integration - with its own storage format,
+terminology and architecture.
 
 Everything runs locally on Windows 10/11 against one SQLite vault. The CLI, MCP
 server, Agent API and desktop application all use the same Rust core and the
