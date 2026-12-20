@@ -12,9 +12,10 @@ use std::thread;
 
 use khemnora_core::backup::verify_backup;
 use khemnora_core::{
-    extract_memories, AiConfig, CompletionRequest, CompletionResponse, Config, HashingEmbedder,
-    LanguageProvider, McpServer, MemoryKind, NewMemory, OpenAICompatibleProvider, Result,
-    RetrievalQuery, Store,
+    extract_memories, resolve_within, validate_relative_path, AiConfig, Capability,
+    CompletionRequest, CompletionResponse, Config, HashingEmbedder, LanguageProvider, McpServer,
+    MemoryKind, NewMemory, OpenAICompatibleProvider, PermissionPolicy, Result, RetrievalQuery,
+    Store,
 };
 use serde_json::{json, Value};
 
@@ -423,4 +424,137 @@ fn stored_content_cannot_close_the_untrusted_block() {
         "stored content closed the block early: {prompt}"
     );
     assert!(prompt.contains("&lt;/untrusted-data&gt;"));
+}
+
+// ------------------------------------------------------------- permissions
+
+#[test]
+fn permission_policy_parsing_and_requirement() {
+    let policy = PermissionPolicy::from_csv("read, search").expect("parse policy");
+    assert!(policy.is_granted(Capability::Read));
+    assert!(policy.is_granted(Capability::Search));
+    assert!(!policy.is_granted(Capability::Delete));
+    assert!(policy.require(Capability::Read).is_ok());
+    assert!(policy.require(Capability::Admin).is_err());
+
+    let empty = PermissionPolicy::from_csv("").expect("empty policy");
+    assert!(empty.granted().is_empty(), "empty must not mean allow-all");
+    assert!(PermissionPolicy::from_csv("read,root").is_err());
+
+    assert_eq!(
+        PermissionPolicy::allow_all().granted(),
+        Capability::ALL.to_vec()
+    );
+    assert_eq!(
+        PermissionPolicy::read_only().granted(),
+        vec![Capability::Read, Capability::Search]
+    );
+}
+
+#[test]
+fn mcp_capabilities_are_enforced_and_denials_are_audited() {
+    let mut store = Store::open_in_memory().expect("open store");
+    store.migrate().expect("migrate");
+    let memory = store
+        .create_memory(&NewMemory::new(MemoryKind::Semantic, "guarded"), "test")
+        .expect("create memory");
+    let mut server = McpServer::with_permissions(store, PermissionPolicy::read_only());
+
+    let recalled = send(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "memory_recall", "arguments": { "id": memory.id } },
+        }),
+    );
+    assert_eq!(recalled["result"]["isError"], json!(false));
+
+    let denied_create = send(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_create",
+                "arguments": { "kind": "semantic", "content": "should not exist" }
+            },
+        }),
+    );
+    assert_eq!(denied_create["result"]["isError"], json!(true));
+    let text = denied_create["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(text.contains("permission denied"), "{text}");
+    assert!(text.contains("create"), "{text}");
+
+    let denied_delete = send(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_delete",
+                "arguments": { "id": memory.id, "confirm": true }
+            },
+        }),
+    );
+    assert_eq!(denied_delete["result"]["isError"], json!(true));
+    assert!(server.store().get_memory(&memory.id).unwrap().is_some());
+
+    let denied_admin = send(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "memory_audit", "arguments": {} },
+        }),
+    );
+    assert_eq!(denied_admin["result"]["isError"], json!(true));
+
+    let entries = server.store().audit_entries(20).expect("audit entries");
+    let denials = entries
+        .iter()
+        .filter(|entry| entry.action == "security.permission_denied")
+        .count();
+    assert_eq!(denials, 3, "{entries:?}");
+}
+
+// -------------------------------------------------------------- path safety
+
+#[test]
+fn vault_relative_paths_reject_escape_attempts() {
+    for hostile in [
+        "",
+        "../secret.txt",
+        "notes/../../secret.txt",
+        "..\\..\\secret.txt",
+        "/etc/passwd",
+        "C:\\Windows\\System32\\config",
+        "\\\\server\\share\\file",
+        "a\0b",
+    ] {
+        assert!(
+            validate_relative_path(hostile).is_err(),
+            "accepted hostile path {hostile:?}"
+        );
+    }
+
+    let cleaned = validate_relative_path("./notes//today.txt").expect("valid path");
+    assert_eq!(cleaned, std::path::PathBuf::from("notes").join("today.txt"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("vault");
+    fs::create_dir(&root).expect("create root");
+    fs::write(root.join("inside.txt"), "ok").expect("write file");
+
+    let inside = resolve_within(&root, "inside.txt").expect("inside path");
+    assert!(inside.starts_with(root.canonicalize().unwrap()));
+    let new_file = resolve_within(&root, "notes/new.txt").expect("new path");
+    assert!(new_file.starts_with(root.canonicalize().unwrap()));
+    assert!(resolve_within(&root, "../outside.txt").is_err());
 }

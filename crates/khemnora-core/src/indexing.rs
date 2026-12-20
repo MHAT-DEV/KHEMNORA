@@ -57,6 +57,25 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
         "DELETE FROM memory_fts WHERE memory_id NOT IN (SELECT id FROM memories)",
         [],
     )?;
+    // Rows without a ledger entry are stale derived data.
+    conn.execute(
+        "DELETE FROM memory_fts WHERE memory_id NOT IN (SELECT memory_id FROM search_index)",
+        [],
+    )?;
+
+    // FTS5 `memory_id` is UNINDEXED, so deleting one memory at a time scans the
+    // whole FTS table and makes a full reindex quadratic. Collect changed rows
+    // here and replace them with one set-based delete and insert at the end.
+    conn.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS reindex_fts_pending (
+            memory_id   TEXT PRIMARY KEY,
+            content     TEXT NOT NULL,
+            abstraction TEXT NOT NULL,
+            tags        TEXT NOT NULL
+        )",
+        [],
+    )?;
+    conn.execute("DELETE FROM reindex_fts_pending", [])?;
 
     let mut report = IndexReport::default();
     let model = embedder.model_id();
@@ -77,20 +96,16 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
             )
             .optional()?;
         if indexed_hash.as_deref() != Some(content_hash.as_str()) {
-            conn.execute(
-                "DELETE FROM memory_fts WHERE memory_id = ?1",
-                [memory.id.as_str()],
-            )?;
-            // FTS is derived data: Thai runs are bigram-expanded so the
-            // unsegmented script can match substrings. The memory itself keeps
-            // the original text untouched.
+            // FTS is derived data: unsegmented runs are bigram-expanded so
+            // Thai, Chinese, Japanese and Korean match substrings. The memory
+            // itself keeps the original text untouched.
             let content = crate::text::segment_for_fts(&memory.content);
             let abstraction =
                 crate::text::segment_for_fts(memory.abstraction.as_deref().unwrap_or(""));
             let tags = crate::text::segment_for_fts(&memory.tags.join(" "));
             conn.execute(
-                "INSERT INTO memory_fts (memory_id, content, abstraction, tags) \
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO reindex_fts_pending \
+                     (memory_id, content, abstraction, tags) VALUES (?1, ?2, ?3, ?4)",
                 params![memory.id, content, abstraction, tags],
             )?;
             conn.execute(
@@ -135,6 +150,17 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
             report.embeddings_updated += 1;
         }
     }
+
+    conn.execute(
+        "DELETE FROM memory_fts WHERE memory_id IN (SELECT memory_id FROM reindex_fts_pending)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT INTO memory_fts (memory_id, content, abstraction, tags) \
+         SELECT memory_id, content, abstraction, tags FROM reindex_fts_pending",
+        [],
+    )?;
+    conn.execute("DELETE FROM reindex_fts_pending", [])?;
 
     Ok(report)
 }

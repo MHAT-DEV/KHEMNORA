@@ -691,7 +691,16 @@ fn read_tags(conn: &Connection, memory_id: &str) -> Result<Vec<String>> {
 }
 
 pub(crate) fn write_tags(conn: &Connection, memory_id: &str, tags: &[String]) -> Result<()> {
+    // Remember this memory's previous tag ids so cleanup stays local to the
+    // rows this write can orphan. Scanning every tag on every write is O(vault)
+    // and dominated large imports.
+    let previous: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT tag_id FROM memory_tags WHERE memory_id = ?1")?;
+        let rows = stmt.query_map([memory_id], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<i64>>>()?
+    };
     conn.execute("DELETE FROM memory_tags WHERE memory_id = ?1", [memory_id])?;
+    let mut current: Vec<i64> = Vec::new();
     for tag in normalize_tags(tags) {
         conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [&tag])?;
         let tag_id: i64 = conn.query_row("SELECT id FROM tags WHERE name = ?1", [&tag], |row| {
@@ -701,12 +710,18 @@ pub(crate) fn write_tags(conn: &Connection, memory_id: &str, tags: &[String]) ->
             "INSERT OR IGNORE INTO memory_tags (memory_id, tag_id) VALUES (?1, ?2)",
             params![memory_id, tag_id],
         )?;
+        current.push(tag_id);
     }
-    // Drop tags that no memory references any more.
-    conn.execute(
-        "DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM memory_tags)",
-        [],
-    )?;
+    // Drop tags that this write removed and that no memory references now.
+    for tag_id in previous {
+        if !current.contains(&tag_id) {
+            conn.execute(
+                "DELETE FROM tags WHERE id = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM memory_tags WHERE tag_id = ?1)",
+                [tag_id],
+            )?;
+        }
+    }
     Ok(())
 }
 

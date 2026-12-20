@@ -23,7 +23,8 @@ same database.
   and graph consistency validation.
 - **Hybrid retrieval**: SQLite FTS5/BM25, dense vector similarity, cue anchors,
   metadata filters, temporal filtering and graph expansion, fused with
-  reciprocal rank fusion.
+  reciprocal rank fusion. Chinese, Japanese, Korean and Thai unsegmented runs
+  are bigram-indexed for dictionary-free substring matching.
 - **Context assembly**: task-aware, budgeted context with progressive retrieval,
   deduplication, sentence-aware compression and source traceability. Context is
   assembled per task; the whole knowledge base is never injected.
@@ -31,8 +32,14 @@ same database.
   adapter seam for exact model tokenizers. Estimates are labelled as estimates.
 - **Handoff packages**: compact continuation briefs with goal, constraints,
   decisions, open questions, next steps and evidence.
-- **Agent integration**: an MCP server over stdio, a reusable Agent Skill, and an
-  `AgentApi` that enforces deduplication, provenance and verified writes.
+- **Memory intelligence**: temporal validity with superseded facts kept as
+  history, evidence-calibrated confidence, explainable utility/freshness
+  scoring, advisory decay that never deletes, near-duplicate and contradiction
+  detection, and provenance-complete synthesis.
+- **Agent integration**: an MCP server over stdio with per-tool capability
+  permissions (`read`, `search`, `create`, `update`, `delete`, `admin`), a
+  reusable Agent Skill, and an `AgentApi` that enforces deduplication,
+  provenance and verified writes.
 - **Optional AI services**: OpenAI-compatible providers can propose memory
   extraction, summaries, relationships, contradiction analyses and consolidation
   plans. Deterministic operations never require an LLM.
@@ -92,6 +99,7 @@ rebuilt with `khem index --rebuild`.
 crates/
   khemnora-core/   Memory model, SQLite storage, search, graph, context, MCP, AI
     migrations/    Versioned SQL schema
+    src/           intelligence (temporal/scoring/decay), security (capabilities)
   khemnora-cli/    `khem` command line interface
 apps/
   desktop/         Tauri 2 + React + TypeScript desktop application
@@ -203,7 +211,8 @@ Runs an MCP server (JSON-RPC 2.0 over stdio) exposing 18 tools: search, recall,
 context assembly, source reading, relationship/graph/temporal queries, memory
 create/update/correct/merge/archive/delete, project context, task handoff, index
 maintenance, audit and vault stats. Destructive deletion requires
-`confirm: true`.
+`confirm: true`. `KHEMNORA_MCP_CAPABILITIES` (for example `read,search`) restricts
+the server to a capability subset; without it every capability is allowed.
 
 ### Agent Skill
 
@@ -246,14 +255,19 @@ npm run build
 
 Verified results for the current tree:
 
-- **253 Rust tests** and **30 frontend tests** pass; Clippy and rustfmt are
+- **274 Rust tests** and **30 frontend tests** pass; Clippy and rustfmt are
   clean; the TypeScript/Vite production build succeeds.
 - Retrieval quality harness: recall 1.00 across 7 ground-truth queries at k=5;
-  context assembly used 32% of the corpus tokens at a 400-token budget.
+  context assembly used 32% of the corpus tokens at a 400-token budget. Ranked
+  metrics (Recall@k, MRR, NDCG@k) are covered by reproducible tests.
 - 1,000-memory performance harness: search median 21 ms, p95 68 ms; first
   reindex 728 ms; verified backup 57 ms.
-- Migration v1→v3 and v2→v3 upgrades, backup/restore, and WAL-concurrent backup
-  are covered by tests.
+- 100,000-memory stress harness (debug build, this machine): exit 0, 168 s wall,
+  insert 108.3 s, first reindex 39.6 s, search p50 1.15 s, p95/p99 1.32 s,
+  backup 7.9 s, peak working set 18.7 MB.
+- Reindex batching cut a 20,000-memory first reindex from 98.2 s to 7.2 s.
+- Migration v1→v4 and v2→v4 upgrades, v3→v4 index migration, backup/restore,
+  and WAL-concurrent backup are covered by tests.
 - Supervisor rollback is covered by process-level tests: commit, crash rollback,
   hung-process termination, wrong-version rejection, tampered-snapshot refusal,
   concurrency lock, cancel-before-install, blocked retry and vault preservation.
@@ -279,7 +293,8 @@ See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 
 - Heuristic token counting (no bundled exact model tokenizer).
 - Lexical hashing embeddings, not neural embeddings; no ANN index yet.
-- No encryption at rest, no OS keyring, no MCP authentication beyond the OS user.
+- No encryption at rest, no OS keyring, no MCP authentication beyond the OS user;
+  MCP capability permissions are opt-in and default to allow-all.
 - The update channel and release workflow are implemented but the signed
   install path has not been exercised end to end; the first updater release
   must be installed manually. Translations are AI-generated first passes, not
@@ -297,7 +312,10 @@ signing and release process) and [`docs/RECOVERY.md`](docs/RECOVERY.md)
 The seven-phase development plan in [`planned.md`](planned.md) is complete:
 core storage, memory lifecycle and graph, hybrid retrieval, context assembly,
 agent integration, desktop Knowledge OS, and evaluation/hardening/release.
-Future work is tracked by the known limitations above.
+Phase 8 advanced memory intelligence, ranked retrieval evaluation, MCP
+capability permissions and query-index scalability; see
+[`docs/PHASE8.md`](docs/PHASE8.md). Future work is tracked by the known
+limitations above.
 
 ## Contributing
 

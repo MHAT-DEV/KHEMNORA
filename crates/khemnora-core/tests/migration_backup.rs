@@ -17,6 +17,7 @@ use tempfile::TempDir;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_entities_graph.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0003_search_index.sql");
 
 /// Build a legacy vault by applying historical SQL directly and recording the
 /// versions a real database of that era would have in `schema_migrations`.
@@ -105,9 +106,9 @@ fn migration_v1_to_v3_preserves_memories() {
 
     let mut store = Store::open(&path).expect("open legacy vault");
     let outcome = store.migrate().expect("migrate v1 to v3");
-    assert_eq!(outcome.applied, vec![2, 3]);
-    assert_eq!(outcome.current_version, 3);
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(outcome.applied, vec![2, 3, 4]);
+    assert_eq!(outcome.current_version, 4);
+    assert_eq!(store.schema_version().unwrap(), 4);
 
     // Authoritative data survived untouched.
     let memory = store
@@ -185,9 +186,9 @@ fn migration_v2_to_v3_preserves_graph() {
     );
 
     let mut store = Store::open(&path).expect("open legacy vault");
-    let outcome = store.migrate().expect("migrate v2 to v3");
-    assert_eq!(outcome.applied, vec![3]);
-    assert_eq!(outcome.current_version, 3);
+    let outcome = store.migrate().expect("migrate v2 to latest");
+    assert_eq!(outcome.applied, vec![3, 4]);
+    assert_eq!(outcome.current_version, 4);
 
     let bangkok = store
         .get_entity("legacy-entity-1")
@@ -231,35 +232,102 @@ fn migration_v2_to_v3_preserves_graph() {
 }
 
 #[test]
+fn migration_v3_to_v4_adds_indexes_without_touching_data() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = legacy_vault(
+        &dir,
+        &[MIGRATION_0001, MIGRATION_0002, MIGRATION_0003],
+        &[
+            (1, "initial_schema"),
+            (2, "entities_graph"),
+            (3, "search_index"),
+        ],
+        |conn| {
+            conn.execute_batch(
+                "INSERT INTO memories (id, kind, content, created_at, updated_at, revision) \
+                 VALUES ('v3-memory', 'semantic', 'Survives the index migration', \
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 1); \
+                 INSERT INTO memory_revisions \
+                     (memory_id, revision, change_kind, note, snapshot_json, changed_at) \
+                 VALUES ('v3-memory', 1, 'create', NULL, \
+                     '{\"id\":\"v3-memory\",\"kind\":\"semantic\",\
+                     \"content\":\"Survives the index migration\",\"abstraction\":null,\
+                     \"cue_anchors\":[],\"confidence\":0.5,\"verification\":\"unverified\",\
+                     \"importance\":0.5,\"valid_from\":null,\"valid_to\":null,\
+                     \"created_at\":\"2025-01-01T00:00:00.000Z\",\
+                     \"updated_at\":\"2025-01-01T00:00:00.000Z\",\"archived_at\":null,\
+                     \"revision\":1,\"tags\":[],\"metadata\":{}}', \
+                     '2025-01-01T00:00:00.000Z');",
+            )
+            .expect("seed v3 data");
+        },
+    );
+
+    let mut store = Store::open(&path).expect("open v3 vault");
+    let outcome = store.migrate().expect("migrate v3 to v4");
+    assert_eq!(outcome.applied, vec![4]);
+    assert_eq!(outcome.current_version, 4);
+
+    // Authoritative records and history are untouched.
+    let memory = store
+        .get_memory("v3-memory")
+        .expect("read memory")
+        .expect("memory exists");
+    assert_eq!(memory.content, "Survives the index migration");
+    assert_eq!(store.memory_revisions("v3-memory").unwrap().len(), 1);
+    assert_eq!(memory.revision, 1);
+
+    // The new indexes exist.
+    let conn = Connection::open(&path).expect("inspect schema");
+    let index_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_memories_active_updated')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query index");
+    assert!(index_exists);
+
+    // Rollback is a plain DROP INDEX: no data is involved.
+    conn.execute_batch("DROP INDEX idx_memories_active_updated;")
+        .expect("drop index");
+    drop(conn);
+    let reopened = Store::open(&path).expect("reopen after rollback");
+    assert!(reopened.get_memory("v3-memory").unwrap().is_some());
+    assert_eq!(reopened.schema_version().unwrap(), 4);
+}
+
+#[test]
 fn migration_is_idempotent() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("vault.db");
     let mut store = Store::open(&path).expect("open store");
 
     let first = store.migrate().expect("first migrate");
-    assert_eq!(first.applied, vec![1, 2, 3]);
-    assert_eq!(first.current_version, 3);
+    assert_eq!(first.applied, vec![1, 2, 3, 4]);
+    assert_eq!(first.current_version, 4);
 
     let second = store.migrate().expect("second migrate");
     assert!(second.applied.is_empty());
-    assert_eq!(second.current_version, 3);
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(second.current_version, 4);
+    assert_eq!(store.schema_version().unwrap(), 4);
 }
 
 #[test]
-fn migration_fresh_database_reaches_v3_in_one_pass() {
+fn migration_fresh_database_reaches_latest_in_one_pass() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("nested").join("vault.db");
     let mut store = Store::open(&path).expect("open fresh store");
     assert_eq!(store.schema_version().unwrap(), 0);
 
     let outcome = store.migrate().expect("migrate fresh database");
-    assert_eq!(outcome.applied, vec![1, 2, 3]);
+    assert_eq!(outcome.applied, vec![1, 2, 3, 4]);
     assert_eq!(
         outcome.current_version,
         khemnora_core::migrations::latest_version()
     );
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
 }
 
 // ------------------------------------------------------------ backup/restore

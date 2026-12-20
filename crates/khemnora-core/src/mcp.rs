@@ -17,6 +17,7 @@ use crate::error::{KhemnoraError, Result};
 use crate::handoff::HandoffRequest;
 use crate::models::{Entity, MemoryKind, MemoryPatch, NewMemory, Relationship, VerificationStatus};
 use crate::retrieval::{RetrievalHit, RetrievalQuery};
+use crate::security::{Capability, PermissionPolicy};
 use crate::tokens::HeuristicTokenizer;
 
 /// Actor recorded for every write made through MCP.
@@ -41,11 +42,21 @@ const INVALID_PARAMS: i64 = -32602;
 /// One MCP server instance bound to a vault.
 pub struct McpServer {
     store: Store,
+    permissions: PermissionPolicy,
 }
 
 impl McpServer {
+    /// Server with the backward-compatible allow-all policy.
     pub fn new(store: Store) -> Self {
-        Self { store }
+        Self {
+            store,
+            permissions: PermissionPolicy::allow_all(),
+        }
+    }
+
+    /// Server restricted to `permissions`.
+    pub fn with_permissions(store: Store, permissions: PermissionPolicy) -> Self {
+        Self { store, permissions }
     }
 
     pub fn store(&self) -> &Store {
@@ -54,6 +65,10 @@ impl McpServer {
 
     pub fn store_mut(&mut self) -> &mut Store {
         &mut self.store
+    }
+
+    pub fn permissions(&self) -> &PermissionPolicy {
+        &self.permissions
     }
 
     /// Handle one JSON-RPC message.
@@ -143,6 +158,22 @@ impl McpServer {
     }
 
     fn call_tool(&mut self, name: &str, args: &Value) -> ToolResult {
+        if let Some(capability) = required_capability(name) {
+            if !self.permissions.is_granted(capability) {
+                // Record the refusal; the caller gets data, not an instruction.
+                let _ = crate::db::audit(
+                    &self.store.conn,
+                    ACTOR,
+                    "security.permission_denied",
+                    "tool",
+                    None,
+                    json!({ "tool": name, "capability": capability.as_str() }),
+                );
+                return Err(format!(
+                    "permission denied: `{name}` requires the `{capability}` capability"
+                ));
+            }
+        }
         match name {
             tool_name::MEMORY_SEARCH => self.tool_memory_search(args),
             tool_name::MEMORY_RECALL => self.tool_memory_recall(args),
@@ -523,9 +554,25 @@ pub fn serve_stdio(store: Store) -> Result<()> {
     serve(store, stdin.lock(), stdout.lock())
 }
 
+/// Serve MCP on stdio until EOF with an explicit capability policy.
+pub fn serve_stdio_with_permissions(store: Store, permissions: PermissionPolicy) -> Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    serve_with_permissions(store, permissions, stdin.lock(), stdout.lock())
+}
+
 /// Newline-delimited JSON-RPC loop over arbitrary buffered streams.
-fn serve<R: BufRead, W: Write>(store: Store, input: R, mut output: W) -> Result<()> {
-    let mut server = McpServer::new(store);
+fn serve<R: BufRead, W: Write>(store: Store, input: R, output: W) -> Result<()> {
+    serve_with_permissions(store, PermissionPolicy::allow_all(), input, output)
+}
+
+fn serve_with_permissions<R: BufRead, W: Write>(
+    store: Store,
+    permissions: PermissionPolicy,
+    input: R,
+    mut output: W,
+) -> Result<()> {
+    let mut server = McpServer::with_permissions(store, permissions);
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -622,6 +669,31 @@ mod tool_name {
     pub const INDEX_MAINTAIN: &str = "index_maintain";
     pub const MEMORY_AUDIT: &str = "memory_audit";
     pub const VAULT_STATS: &str = "vault_stats";
+}
+
+/// Capability required by a tool, or `None` for an unknown tool (which is
+/// rejected later as an unknown name).
+fn required_capability(name: &str) -> Option<Capability> {
+    match name {
+        tool_name::MEMORY_SEARCH => Some(Capability::Search),
+        tool_name::MEMORY_RECALL
+        | tool_name::CONTEXT_ASSEMBLE
+        | tool_name::SOURCE_READ
+        | tool_name::RELATIONSHIP_QUERY
+        | tool_name::GRAPH_QUERY
+        | tool_name::TEMPORAL_QUERY
+        | tool_name::PROJECT_CONTEXT
+        | tool_name::TASK_HANDOFF
+        | tool_name::VAULT_STATS => Some(Capability::Read),
+        tool_name::MEMORY_CREATE => Some(Capability::Create),
+        tool_name::MEMORY_UPDATE
+        | tool_name::MEMORY_CORRECT
+        | tool_name::MEMORY_MERGE
+        | tool_name::MEMORY_ARCHIVE => Some(Capability::Update),
+        tool_name::MEMORY_DELETE => Some(Capability::Delete),
+        tool_name::INDEX_MAINTAIN | tool_name::MEMORY_AUDIT => Some(Capability::Admin),
+        _ => None,
+    }
 }
 
 // -------------------------------------------------------------- tool catalogue

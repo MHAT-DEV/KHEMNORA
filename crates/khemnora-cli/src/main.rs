@@ -1206,7 +1206,11 @@ fn main() -> Result<()> {
             }
         }
         Command::Mcp => {
-            khemnora_core::serve_stdio(store)?;
+            let permissions = match std::env::var("KHEMNORA_MCP_CAPABILITIES") {
+                Ok(value) => khemnora_core::security::PermissionPolicy::from_csv(&value)?,
+                Err(_) => khemnora_core::security::PermissionPolicy::allow_all(),
+            };
+            khemnora_core::mcp::serve_stdio_with_permissions(store, permissions)?;
         }
         Command::Ai(cmd) => run_ai(&mut store, cmd, &config, cli.json)?,
         Command::Doc(cmd) => run_doc(&mut store, cmd, &actor, cli.json)?,

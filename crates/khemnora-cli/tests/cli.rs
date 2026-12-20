@@ -131,7 +131,7 @@ fn recovery_status_verify_and_restore() {
     assert!(status.status.success(), "{}", stderr(&status));
     let text = stdout(&status);
     assert!(text.contains("\"integrity_ok\": true"), "{text}");
-    assert!(text.contains("\"schema_version\": 3"), "{text}");
+    assert!(text.contains("\"schema_version\": 4"), "{text}");
 
     let verify = run(
         &vault,

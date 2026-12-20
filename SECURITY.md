@@ -1,6 +1,6 @@
 # KHEMNORA Security Review
 
-Phase 7 security review of the Rust core, CLI and desktop backend at the
+Phase 8 security review of the Rust core, CLI and desktop backend at the
 current baseline. Findings are honest: a control is listed only when the code
 actually implements it.
 
@@ -53,8 +53,10 @@ actually implements it.
 | K-09 | Low | Fixed | `add_document` and `create_relationship` used to insert the row and the audit entry without one shared transaction. Both now run inside a transaction, so a crash cannot separate the data from its audit entry. |
 | K-10 | Info | Accepted | The API key lives in an environment variable and process memory in plaintext; there is no OS keyring integration. This is the documented storage policy: environment only, never the vault. |
 | K-11 | Low | Accepted | Backups are plain SQLite files and vault file permissions are OS defaults. Backups protect against loss and corruption, not against an attacker with local file access. Encryption at rest is not implemented. |
-| K-12 | Low | Accepted | The MCP server has no authentication; stdio transport inherits the launching user's privileges. Authorization is the OS user boundary. |
+| K-12 | Low | Accepted | The MCP server has no authentication; stdio transport inherits the launching user's privileges. Authorization is the OS user boundary, now narrowed by an optional capability policy. |
 | K-13 | Info | Accepted | The audit log is append-only by convention, not tamper-evident (no hash chain). A local user with database access can edit it. |
+| K-14 | Medium | Mitigated | MCP tools had no per-capability authorization beyond the OS user: any client could create, update or delete. `PermissionPolicy` now gates each tool by `read`, `search`, `create`, `update`, `delete` or `admin`, and denials are audited. The default remains allow-all for compatibility, so protection requires configuring `KHEMNORA_MCP_CAPABILITIES`. |
+| K-15 | Medium | Accepted | The vault is plaintext SQLite at rest. Backups share that exposure. OS disk encryption is the only mitigation; SQLCipher remains a design, not an implementation. |
 
 ## Controls implemented
 
@@ -100,6 +102,24 @@ actually implements it.
 - Merge archives the source instead of deleting it; archive/restore keep
   revision history.
 - Permanent deletes write an audit entry.
+- Supersession marks the old memory `outdated`, sets `valid_to`, links
+  `supersedes` and snapshots a revision; it never deletes or rewrites evidence.
+- Decay is advisory. `apply_decay` archives only explicitly listed ids and
+  refuses an empty list.
+
+**MCP authorization**
+- Every tool maps to one capability: retrieval to `search`; reads, context,
+  graph, temporal and stats to `read`; memory creation to `create`; update,
+  correct, merge and archive to `update`; permanent deletion to `delete`; index
+  maintenance and audit access to `admin`.
+- `PermissionPolicy` denies an ungranted capability before the tool runs, and
+  the denial is written to the audit log as `security.permission_denied`.
+- `KHEMNORA_MCP_CAPABILITIES` configures the policy. An empty value grants
+  nothing; an unknown name is a startup error. The default without the variable
+  is allow-all, preserving previous behavior.
+- Vault-relative imports can use `validate_relative_path` and `resolve_within`,
+  which reject absolute paths, drive/UNC prefixes, parent traversal and symlink
+  escapes.
 
 **Data integrity**
 - SQLite with foreign keys `ON`, WAL journal, `synchronous=NORMAL`, 5 s busy
@@ -111,6 +131,8 @@ actually implements it.
   `PRAGMA quick_check` and `PRAGMA foreign_key_check` pass. A vault from a newer
   build, or one with a gap in its migration history, is refused rather than
   opened.
+  Migration v4 is index-only: it adds query indexes, rewrites no row, and can
+  be rolled back with `DROP INDEX` without touching authoritative data.
 - Backups are written to a hidden temporary file, integrity-checked (including
   foreign keys), fsynced, then published atomically without overwriting an
   existing file. An interrupted backup leaves no partial destination.
@@ -136,7 +158,8 @@ actually implements it.
 
 ## Known limitations
 
-- No encryption at rest, no keyring, no MCP authentication (see K-10 to K-12).
+- No encryption at rest and no keyring (K-15). MCP has no authentication and
+  its capability policy is opt-in (K-12, K-14).
 - Prompt-injection defense reduces risk; it cannot prove a model will never be
   swayed by hostile data.
 - The heuristic tokenizer is an estimate, not an exact token count.
@@ -148,5 +171,7 @@ actually implements it.
 ## Verification
 
 - `cargo test -p khemnora-core --test security`
+- `cargo test -p khemnora-core --test intelligence`
+- `cargo test -p khemnora-core --test scalability`
 - `cargo test -p khemnora-core`
-- `cargo check --workspace`
+- `cargo clippy --workspace --all-targets -- -D warnings`

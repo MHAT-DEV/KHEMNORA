@@ -24,6 +24,9 @@ pub enum KhemnoraError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    #[error("permission denied: {0}")]
+    Permission(String),
+
     #[error("provider error: {0}")]
     Provider(String),
 }

@@ -27,6 +27,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "search_index",
         sql: include_str!("../migrations/0003_search_index.sql"),
     },
+    Migration {
+        version: 4,
+        name: "phase8_indexes",
+        sql: include_str!("../migrations/0004_phase8_indexes.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.

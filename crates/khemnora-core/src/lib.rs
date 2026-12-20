@@ -12,12 +12,14 @@ pub mod evaluation;
 pub mod graph;
 pub mod handoff;
 pub mod indexing;
+pub mod intelligence;
 pub mod lifecycle;
 pub mod mcp;
 pub mod migrations;
 pub mod models;
 pub mod provider;
 pub mod retrieval;
+pub mod security;
 pub mod tokens;
 
 mod text;
@@ -33,10 +35,18 @@ pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSecti
 pub use db::Store;
 pub use embedding::{Embedder, HashingEmbedder};
 pub use error::{KhemnoraError, Result};
-pub use evaluation::{ContextStrategy, EvaluationCase, EvaluationReport, StrategyMetrics};
+pub use evaluation::{
+    ranking_metrics, CaseRanking, ContextStrategy, EvaluationCase, EvaluationReport,
+    RankingMetrics, RetrievalEvaluationReport, StrategyMetrics,
+};
 pub use graph::{normalize_entity_type, normalize_name, normalize_relation_type};
 pub use handoff::{HandoffEvidence, HandoffPackage, HandoffRequest};
 pub use indexing::IndexReport;
+pub use intelligence::{
+    calibrate_confidence, score_memory, supersede_memory, temporal_state, DecayAction, DecayPolicy,
+    DecayRecommendation, EvidenceQuality, MemoryExplanation, MemoryScore, MemorySynthesis,
+    NearDuplicatePair, ScoringPolicy, SynthesisClaim, TemporalState,
+};
 pub use lifecycle::normalize_link_type;
 pub use mcp::{serve_stdio, McpServer};
 pub use models::{
@@ -50,6 +60,7 @@ pub use provider::{
     OpenAICompatibleProvider, API_KEY_ENV,
 };
 pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult};
+pub use security::{resolve_within, validate_relative_path, Capability, PermissionPolicy};
 pub use tokens::{estimate, HeuristicTokenizer, TokenEstimate, Tokenizer};
 
 /// RFC 3339 timestamp in UTC, millisecond precision.

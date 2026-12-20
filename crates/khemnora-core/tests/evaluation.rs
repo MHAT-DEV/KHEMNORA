@@ -227,3 +227,158 @@ fn report_is_deterministic() {
         .expect("second");
     assert_eq!(first, second);
 }
+
+// ------------------------------------------------------- ranked retrieval
+
+#[test]
+fn ranking_metrics_match_hand_computed_values() {
+    let ranked: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    let relevant: Vec<String> = ["b", "d"].iter().map(|id| id.to_string()).collect();
+
+    let metrics = khemnora_core::ranking_metrics(&ranked, &relevant, 4);
+    assert_eq!(metrics.k, 4);
+    assert!((metrics.recall - 1.0).abs() < 1e-12);
+    assert!((metrics.precision - 0.5).abs() < 1e-12);
+    assert!((metrics.mrr - 0.5).abs() < 1e-12);
+    let expected_ndcg = (1.0 / 3f64.log2() + 1.0 / 5f64.log2()) / (1.0 + 1.0 / 3f64.log2());
+    assert!((metrics.ndcg - expected_ndcg).abs() < 1e-12);
+
+    let top_one = khemnora_core::ranking_metrics(&ranked, &relevant, 1);
+    assert_eq!(top_one.recall, 0.0);
+    assert_eq!(top_one.mrr, 0.0);
+    assert_eq!(top_one.ndcg, 0.0);
+
+    let zero = khemnora_core::ranking_metrics(&ranked, &relevant, 0);
+    assert_eq!(
+        (zero.recall, zero.precision, zero.mrr, zero.ndcg),
+        (0.0, 0.0, 0.0, 0.0)
+    );
+}
+
+#[test]
+fn ranking_metrics_deduplicate_and_handle_empty_ground_truth() {
+    let ranked: Vec<String> = ["a", "a", "b"].iter().map(|id| id.to_string()).collect();
+    let relevant = vec!["b".to_string()];
+    let metrics = khemnora_core::ranking_metrics(&ranked, &relevant, 3);
+    assert!((metrics.mrr - 0.5).abs() < 1e-12, "{metrics:?}");
+
+    let empty = khemnora_core::ranking_metrics(&ranked, &[], 3);
+    assert_eq!(empty.recall, 0.0);
+    assert_eq!(empty.ndcg, 0.0);
+}
+
+#[test]
+fn multilingual_retrieval_evaluation_has_ground_truth_for_every_case() {
+    let mut store = setup();
+    let embedder = HashingEmbedder::default();
+    let english = create(
+        &mut store,
+        MemoryKind::Semantic,
+        "SQLite WAL allows concurrent readers and writers",
+    );
+    let thai = create(
+        &mut store,
+        MemoryKind::Semantic,
+        "กรุงเทพเป็นเมืองหลวงของประเทศไทย",
+    );
+    let chinese = create(&mut store, MemoryKind::Semantic, "北京是中国的首都");
+    let mixed = create(
+        &mut store,
+        MemoryKind::Semantic,
+        "KHEMNORA ใช้ SQLite เก็บความจำ",
+    );
+    create(
+        &mut store,
+        MemoryKind::Semantic,
+        "unrelated gardening notes",
+    );
+    store.reindex(&embedder).expect("reindex");
+
+    let cases = vec![
+        EvaluationCase::new(
+            "english",
+            RetrievalQuery::for_text("concurrent readers SQLite"),
+            vec![english.id.clone()],
+        ),
+        EvaluationCase::new(
+            "thai",
+            RetrievalQuery::for_text("เมืองหลวงประเทศไทย"),
+            vec![thai.id.clone()],
+        ),
+        EvaluationCase::new(
+            "chinese",
+            RetrievalQuery::for_text("中国的首都"),
+            vec![chinese.id.clone()],
+        ),
+        EvaluationCase::new(
+            "mixed",
+            RetrievalQuery::for_text("SQLite เก็บความจำ"),
+            vec![mixed.id.clone()],
+        ),
+    ];
+    let report = store
+        .evaluate_retrieval(&cases, &embedder, 5)
+        .expect("evaluate");
+    for case in &report.cases {
+        assert_eq!(
+            case.metrics.recall, 1.0,
+            "ground truth not retrieved for {}: {:?}",
+            case.case, case.metrics
+        );
+    }
+    assert_eq!(report.mean_recall, 1.0);
+    assert!(report.mean_mrr > 0.0);
+    assert!(report.mean_ndcg > 0.0);
+}
+
+#[test]
+fn retrieval_evaluation_report_is_reproducible_and_bounded() {
+    let mut store = setup();
+    let embedder = HashingEmbedder::default();
+    let first = create(
+        &mut store,
+        MemoryKind::Semantic,
+        "Rust ownership keeps memory safe",
+    );
+    let second = create(
+        &mut store,
+        MemoryKind::Semantic,
+        "SQLite WAL allows concurrent readers",
+    );
+    create(
+        &mut store,
+        MemoryKind::Semantic,
+        "Bangkok street food guide",
+    );
+    store.reindex(&embedder).expect("reindex");
+
+    let cases = vec![
+        EvaluationCase::new(
+            "rust",
+            RetrievalQuery::for_text("Rust ownership memory"),
+            vec![first.id.clone()],
+        ),
+        EvaluationCase::new(
+            "sqlite",
+            RetrievalQuery::for_text("SQLite concurrent readers"),
+            vec![second.id.clone()],
+        ),
+    ];
+    let report = store
+        .evaluate_retrieval(&cases, &embedder, 5)
+        .expect("evaluate retrieval");
+    assert_eq!(report.k, 5);
+    assert_eq!(report.cases.len(), 2);
+    assert_eq!(report.cases[0].case, "rust");
+    for value in [report.mean_recall, report.mean_mrr, report.mean_ndcg] {
+        assert!((0.0..=1.0).contains(&value), "{value}");
+    }
+    assert!(report.mean_recall > 0.0);
+    let repeat = store
+        .evaluate_retrieval(&cases, &embedder, 5)
+        .expect("repeat");
+    assert_eq!(report, repeat);
+}

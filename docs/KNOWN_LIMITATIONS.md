@@ -1,6 +1,6 @@
-# KHEMNORA 0.1.0 - Known Limitations
+# KHEMNORA 0.2.0 - Known Limitations
 
-Honest limits of the 0.1.0 Windows release (schema version 3), observed or
+Honest limits of the 0.2.0 Windows release (schema version 4), observed or
 documented in this repository as of 2026-12-20.
 
 ## Retrieval and embeddings
@@ -22,6 +22,17 @@ documented in this repository as of 2026-12-20.
   and there is no fuzzy or embedding-based name resolution.
 - Contradiction detection is advisory and heuristic (explicit `contradicts`
   links plus negation/token overlap). Candidates require human review.
+
+## Memory intelligence
+
+- Decay is advisory and threshold-based, not learned. Scores depend on the
+  explicit `now`, half-life and reference text supplied by the caller.
+- Near-duplicate detection compares bounded feature sets over at most 500
+  active memories; it is O(n²) within that bound and never merges records.
+- Synthesis is a structured, verbatim digest with provenance, not generated
+  prose. It reports conflicts but does not resolve them.
+- Supersession sets `valid_to` to the transition instant and marks the old
+  record `outdated`; the content, sources and revisions remain.
 
 ## Tokens and context
 
@@ -74,6 +85,9 @@ documented in this repository as of 2026-12-20.
 - The MCP server implements protocol revision **2024-11-05** over stdio. Newer
   client revisions may negotiate differently.
 - MCP is stdio only; there is no HTTP/SSE transport.
+- Capability permissions are enforced per tool, but the default is **allow-all**
+  for backward compatibility and there is no authentication: stdio inherits the
+  launching OS user. Set `KHEMNORA_MCP_CAPABILITIES` to restrict a server.
 - The bundled Agent Skill is documentation for agents; it is not enforced by
   the runtime. Agent API checks (reuse, correction reasons, merge verification)
   apply to code paths that call `AgentApi`.
@@ -107,7 +121,8 @@ documented in this repository as of 2026-12-20.
 
 - The vault is a plain SQLite database; it is **not encrypted at rest**. Protect
   it with OS file permissions, BitLocker or similar. Stored content should be
-  treated as untrusted by agents.
+  treated as untrusted by agents. The SQLCipher design in
+  [`ENCRYPTION.md`](ENCRYPTION.md) is **not implemented**.
 - The API key is read from an environment variable; there is no Windows
   Credential Manager/keyring integration.
 - Backups are **manual** (`khem backup --to ...`): no scheduling, rotation or
@@ -130,5 +145,6 @@ documented in this repository as of 2026-12-20.
   validation beyond the core fields.
 - Deletion is permanent for memories and documents once confirmed; only
   archival is reversible.
-- Large-vault behavior is covered only by the repository's performance tests,
-  not by a production-scale corpus.
+- Large-vault behavior is covered by the repository's performance tests at
+  1,000, 10,000 and 100,000 memories. 1,000,000 memories is a documented
+  stress-test target, not a verified run on this hardware.

@@ -6,6 +6,33 @@ tag that does not.
 
 ## [Unreleased]
 
+### Added
+
+- Memory intelligence (`intelligence` module): temporal state (future, active,
+  expired, archived), evidence-calibrated confidence, explainable utility and
+  freshness scoring, advisory non-destructive decay with explicit archival,
+  near-duplicate detection, provenance-complete synthesis and audited
+  supersession that preserves the superseded record.
+- Ranked retrieval evaluation: Recall@k, Precision@k, MRR and NDCG@k, plus
+  `Store::evaluate_retrieval` over reproducible ground-truth cases.
+- MCP capability permissions (`read`, `search`, `create`, `update`, `delete`,
+  `admin`) enforced per tool, with denied calls recorded in the audit log.
+  `KHEMNORA_MCP_CAPABILITIES` configures the policy; the default stays allow-all.
+- Vault-relative path validation and containment helpers for imports.
+- Schema migration v4: index-only performance indexes for active listing,
+  filters, temporal lookups, tag joins, link-type scans and relationship
+  provenance. Rollback is a plain `DROP INDEX`.
+
+### Changed
+
+- Chinese, Japanese and Korean text is bigram-indexed for FTS like Thai, so
+  unsegmented scripts match substrings without a dictionary.
+- Reindexing batches FTS row replacement instead of deleting one memory at a
+  time from the unindexed FTS column: a 20,000-memory first reindex dropped from
+  98.2 s to 7.2 s.
+- Tag orphan cleanup is local to the written memory instead of scanning all tag
+  rows on every write.
+
 ## [0.2.0-1] - 2026-12-20
 
 First Beta of the 0.2 desktop release. It includes the signed GitHub update

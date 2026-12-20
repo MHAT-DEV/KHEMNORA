@@ -1,5 +1,8 @@
 //! Measurement of context strategies: full history versus selective and
 //! hybrid retrieval, by tokens spent and relevant evidence recovered.
+//!
+//! Also provides standard ranked-retrieval metrics (Recall@k, Precision@k, MRR,
+//! NDCG@k) over reproducible ground-truth cases.
 
 use std::collections::HashSet;
 
@@ -237,5 +240,138 @@ fn measure_memories(
         relevant_total,
         precision,
         recall,
+    }
+}
+
+// ------------------------------------------------------- ranked retrieval
+
+/// Standard metrics for one ranked list against ground truth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RankingMetrics {
+    pub k: usize,
+    /// Relevant items found in the top k divided by all relevant items.
+    pub recall: f64,
+    /// Relevant items found in the top k divided by k.
+    pub precision: f64,
+    /// Reciprocal rank of the first relevant item (0 when none).
+    pub mrr: f64,
+    /// Normalized discounted cumulative gain over binary relevance.
+    pub ndcg: f64,
+}
+
+/// Compute Recall@k, Precision@k, MRR and NDCG@k.
+///
+/// Duplicate ranked ids count once (first position wins). An empty ground truth
+/// yields zero recall and NDCG, and `k = 0` yields all-zero metrics.
+pub fn ranking_metrics(ranked_ids: &[String], relevant_ids: &[String], k: usize) -> RankingMetrics {
+    let relevant: HashSet<&str> = relevant_ids.iter().map(String::as_str).collect();
+    let mut seen = HashSet::new();
+    let ranked: Vec<&str> = ranked_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| seen.insert(*id))
+        .take(k)
+        .collect();
+
+    if k == 0 || ranked.is_empty() {
+        return RankingMetrics {
+            k,
+            recall: 0.0,
+            precision: 0.0,
+            mrr: 0.0,
+            ndcg: 0.0,
+        };
+    }
+
+    let hits = ranked.iter().filter(|id| relevant.contains(*id)).count();
+    let recall = if relevant.is_empty() {
+        0.0
+    } else {
+        hits as f64 / relevant.len() as f64
+    };
+    let precision = hits as f64 / k as f64;
+    let mrr = ranked
+        .iter()
+        .position(|id| relevant.contains(id))
+        .map(|index| 1.0 / (index + 1) as f64)
+        .unwrap_or(0.0);
+
+    let dcg: f64 = ranked
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| relevant.contains(*id))
+        .map(|(index, _)| 1.0 / ((index + 2) as f64).log2())
+        .sum();
+    let ideal_hits = relevant.len().min(k);
+    let idcg: f64 = (0..ideal_hits)
+        .map(|index| 1.0 / ((index + 2) as f64).log2())
+        .sum();
+    let ndcg = if idcg > 0.0 { dcg / idcg } else { 0.0 };
+
+    RankingMetrics {
+        k,
+        recall,
+        precision,
+        mrr,
+        ndcg,
+    }
+}
+
+/// Ranked metrics for one named case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaseRanking {
+    pub case: String,
+    pub metrics: RankingMetrics,
+}
+
+/// Aggregate retrieval quality over a reproducible case set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalEvaluationReport {
+    pub k: usize,
+    pub cases: Vec<CaseRanking>,
+    pub mean_recall: f64,
+    pub mean_mrr: f64,
+    pub mean_ndcg: f64,
+}
+
+impl Store {
+    /// Run hybrid retrieval for every case and report ranked metrics.
+    ///
+    /// The case set is caller-supplied so an evaluation is reproducible from
+    /// stored ground truth instead of hidden heuristics.
+    pub fn evaluate_retrieval(
+        &self,
+        cases: &[EvaluationCase],
+        embedder: &dyn Embedder,
+        k: usize,
+    ) -> Result<RetrievalEvaluationReport> {
+        let mut rankings = Vec::with_capacity(cases.len());
+        for case in cases {
+            let result = self.hybrid_search(
+                &RetrievalQuery {
+                    limit: k.max(1),
+                    candidate_pool: k.max(200),
+                    ..case.query.clone()
+                },
+                embedder,
+            )?;
+            let ranked_ids: Vec<String> =
+                result.hits.into_iter().map(|hit| hit.memory.id).collect();
+            rankings.push(CaseRanking {
+                case: case.name.clone(),
+                metrics: ranking_metrics(&ranked_ids, &case.relevant_memory_ids, k),
+            });
+        }
+        let count = rankings.len().max(1) as f64;
+        let mean_recall = rankings.iter().map(|r| r.metrics.recall).sum::<f64>() / count;
+        let mean_mrr = rankings.iter().map(|r| r.metrics.mrr).sum::<f64>() / count;
+        let mean_ndcg = rankings.iter().map(|r| r.metrics.ndcg).sum::<f64>() / count;
+        Ok(RetrievalEvaluationReport {
+            k,
+            cases: rankings,
+            mean_recall,
+            mean_mrr,
+            mean_ndcg,
+        })
     }
 }
