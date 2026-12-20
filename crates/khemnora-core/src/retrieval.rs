@@ -21,6 +21,20 @@ const MAX_FTS_TOKENS: usize = 16;
 const MAX_GRAPH_ENTITIES: usize = 1000;
 /// How many fused hits may seed graph expansion.
 const MAX_SEED_HITS: usize = 10;
+/// Shared metadata-filter predicate over `memories m` with positional
+/// parameters ?1 (include archived), ?2 kind, ?3 verification, ?4 tag,
+/// ?5 entity, ?6 valid-at. One definition keeps every channel's scope equal.
+const FILTER_SQL: &str = " (?1 = 1 OR m.archived_at IS NULL) \
+     AND (?2 IS NULL OR m.kind = ?2) \
+     AND (?3 IS NULL OR m.verification = ?3) \
+     AND (?4 IS NULL OR EXISTS ( \
+         SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id \
+         WHERE mt.memory_id = m.id AND t.name = ?4)) \
+     AND (?5 IS NULL OR EXISTS ( \
+         SELECT 1 FROM memory_entities me \
+         WHERE me.memory_id = m.id AND me.entity_id = ?5)) \
+     AND (?6 IS NULL OR (COALESCE(m.valid_from, '') <= ?6 \
+         AND (m.valid_to IS NULL OR m.valid_to >= ?6))) ";
 
 /// One retrieval request. All filters are optional and combine with AND.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,7 +163,29 @@ impl Store {
         let pool = query.limit.max(query.candidate_pool).clamp(1, MAX_POOL);
 
         // 1. Base candidate set: metadata filters only, never full contents.
-        let candidates = self.retrieval_candidates(query, pool)?;
+        //    The recency-ordered base is bounded, so exact lexical and cue
+        //    matches are added from their own indexed queries below. Otherwise
+        //    an older memory that matches the text perfectly could never be
+        //    retrieved once the vault outgrows the pool.
+        let mut candidates = self.retrieval_candidates(query, pool)?;
+        let fts_entries = match query.text.as_deref() {
+            Some(text) => self.fts_scope_channel(text, query, pool)?,
+            None => Vec::new(),
+        };
+        let cue_entries = match query.cue.as_deref() {
+            Some(cue) => self.cue_scope_channel(cue, query, pool)?,
+            None => Vec::new(),
+        };
+        let mut seen: HashSet<String> = candidates.iter().cloned().collect();
+        for id in fts_entries
+            .iter()
+            .chain(cue_entries.iter())
+            .map(|(id, _)| id)
+        {
+            if seen.insert(id.clone()) {
+                candidates.push(id.clone());
+            }
+        }
         let candidate_count = candidates.len();
         if candidates.is_empty() || query.limit == 0 {
             return Ok(RetrievalResult {
@@ -163,15 +199,20 @@ impl Store {
 
         // 2-4. Lexical, dense and cue channels.
         let mut channels: Vec<(&'static str, Vec<(String, f64)>)> = Vec::new();
-        if let Some(text) = query.text.as_deref() {
-            channels.push(("fts", self.fts_channel(text, &candidate_set, pool)?));
+        if query.text.is_some() {
+            channels.push(("fts", fts_entries));
             channels.push((
                 "vector",
-                self.vector_channel(text, embedder, &candidate_set, pool)?,
+                self.vector_channel(
+                    query.text.as_deref().unwrap_or_default(),
+                    embedder,
+                    &candidate_set,
+                    pool,
+                )?,
             ));
         }
-        if let Some(cue) = query.cue.as_deref() {
-            channels.push(("cue", self.cue_channel(cue, &candidate_set, pool)?));
+        if query.cue.is_some() {
+            channels.push(("cue", cue_entries));
         }
         let filter_only = query.text.is_none() && query.cue.is_none() && query.entity_id.is_none();
         if filter_only {
@@ -297,22 +338,11 @@ impl Store {
     fn retrieval_candidates(&self, query: &RetrievalQuery, pool: usize) -> Result<Vec<String>> {
         let kind = query.kind.map(|kind| kind.as_str());
         let verification = query.verification.map(|status| status.as_str());
-        let mut stmt = self.conn.prepare(
-            "SELECT m.id FROM memories m \
-             WHERE (?1 = 1 OR m.archived_at IS NULL) \
-               AND (?2 IS NULL OR m.kind = ?2) \
-               AND (?3 IS NULL OR m.verification = ?3) \
-               AND (?4 IS NULL OR EXISTS ( \
-                     SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id \
-                     WHERE mt.memory_id = m.id AND t.name = ?4)) \
-               AND (?5 IS NULL OR EXISTS ( \
-                     SELECT 1 FROM memory_entities me \
-                     WHERE me.memory_id = m.id AND me.entity_id = ?5)) \
-               AND (?6 IS NULL OR (COALESCE(m.valid_from, '') <= ?6 \
-                     AND (m.valid_to IS NULL OR m.valid_to >= ?6))) \
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.id FROM memories m WHERE {FILTER_SQL} \
              ORDER BY m.importance DESC, m.updated_at DESC, m.id \
-             LIMIT ?7",
-        )?;
+             LIMIT ?7"
+        ))?;
         let rows = stmt.query_map(
             params![
                 if query.include_archived { 1i64 } else { 0i64 },
@@ -332,28 +362,44 @@ impl Store {
         Ok(ids)
     }
 
-    /// FTS5/BM25 channel. Returns `(memory_id, rank)` best-first.
-    fn fts_channel(
+    /// FTS5/BM25 channel over the whole filtered scope, independent of the
+    /// recency-bounded base candidate set. Returns `(memory_id, rank)` best-first.
+    fn fts_scope_channel(
         &self,
         text: &str,
-        candidates: &HashSet<&str>,
+        query: &RetrievalQuery,
         pool: usize,
     ) -> Result<Vec<(String, f64)>> {
         let Some(expression) = fts_match_expression(text) else {
             return Ok(Vec::new());
         };
-        let mut stmt = self.conn.prepare(
-            "SELECT memory_id, rank FROM memory_fts \
-             WHERE memory_fts MATCH ?1 ORDER BY rank, memory_id LIMIT ?2",
+        let kind = query.kind.map(|kind| kind.as_str());
+        let verification = query.verification.map(|status| status.as_str());
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT memory_fts.memory_id, memory_fts.rank FROM memory_fts \
+             JOIN memories m ON m.id = memory_fts.memory_id \
+             WHERE memory_fts MATCH ?7 AND {FILTER_SQL} \
+             ORDER BY memory_fts.rank, memory_fts.memory_id LIMIT ?8"
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                if query.include_archived { 1i64 } else { 0i64 },
+                kind,
+                verification,
+                query.tag.as_deref(),
+                query.entity_id.as_deref(),
+                query.valid_at.as_deref(),
+                expression,
+                pool as i64,
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
         )?;
-        let rows = stmt.query_map(params![expression, pool as i64], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-        })?;
+        // A stale duplicate FTS row must not contribute twice to fusion.
         let mut seen = HashSet::new();
         let mut entries = Vec::new();
         for row in rows {
             let (memory_id, rank) = row?;
-            if candidates.contains(memory_id.as_str()) && seen.insert(memory_id.clone()) {
+            if seen.insert(memory_id.clone()) {
                 entries.push((memory_id, rank));
             }
         }
@@ -403,29 +449,40 @@ impl Store {
         Ok(entries)
     }
 
-    /// Cue-anchor channel. Returns matching candidate ids, most important first.
-    fn cue_channel(
+    /// Cue-anchor channel over the whole filtered scope, most important first.
+    fn cue_scope_channel(
         &self,
         cue: &str,
-        candidates: &HashSet<&str>,
+        query: &RetrievalQuery,
         pool: usize,
     ) -> Result<Vec<(String, f64)>> {
-        let mut stmt = self.conn.prepare(
+        let kind = query.kind.map(|kind| kind.as_str());
+        let verification = query.verification.map(|status| status.as_str());
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT m.id FROM memories m \
              WHERE EXISTS (SELECT 1 FROM json_each(m.cue_anchors_json) \
-                           WHERE lower(value) = lower(?1)) \
+                           WHERE lower(value) = lower(?7)) AND {FILTER_SQL} \
              ORDER BY m.importance DESC, m.updated_at DESC, m.id \
-             LIMIT ?2",
+             LIMIT ?8"
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                if query.include_archived { 1i64 } else { 0i64 },
+                kind,
+                verification,
+                query.tag.as_deref(),
+                query.entity_id.as_deref(),
+                query.valid_at.as_deref(),
+                cue,
+                pool as i64,
+            ],
+            |row| row.get::<_, String>(0),
         )?;
-        let rows = stmt.query_map(params![cue, pool as i64], |row| row.get::<_, String>(0))?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let memory_id = row?;
-            if candidates.contains(memory_id.as_str()) {
-                entries.push((memory_id, 0.0));
-            }
-        }
-        Ok(entries)
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|id| (id, 0.0))
+            .collect())
     }
 
     /// Graph channel. Walks `depth` hops from the seeds and scores linked

@@ -106,9 +106,9 @@ fn migration_v1_to_v3_preserves_memories() {
 
     let mut store = Store::open(&path).expect("open legacy vault");
     let outcome = store.migrate().expect("migrate v1 to v3");
-    assert_eq!(outcome.applied, vec![2, 3, 4]);
-    assert_eq!(outcome.current_version, 4);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(outcome.applied, vec![2, 3, 4, 5]);
+    assert_eq!(outcome.current_version, 5);
+    assert_eq!(store.schema_version().unwrap(), 5);
 
     // Authoritative data survived untouched.
     let memory = store
@@ -187,8 +187,8 @@ fn migration_v2_to_v3_preserves_graph() {
 
     let mut store = Store::open(&path).expect("open legacy vault");
     let outcome = store.migrate().expect("migrate v2 to latest");
-    assert_eq!(outcome.applied, vec![3, 4]);
-    assert_eq!(outcome.current_version, 4);
+    assert_eq!(outcome.applied, vec![3, 4, 5]);
+    assert_eq!(outcome.current_version, 5);
 
     let bangkok = store
         .get_entity("legacy-entity-1")
@@ -265,8 +265,8 @@ fn migration_v3_to_v4_adds_indexes_without_touching_data() {
 
     let mut store = Store::open(&path).expect("open v3 vault");
     let outcome = store.migrate().expect("migrate v3 to v4");
-    assert_eq!(outcome.applied, vec![4]);
-    assert_eq!(outcome.current_version, 4);
+    assert_eq!(outcome.applied, vec![4, 5]);
+    assert_eq!(outcome.current_version, 5);
 
     // Authoritative records and history are untouched.
     let memory = store
@@ -295,7 +295,7 @@ fn migration_v3_to_v4_adds_indexes_without_touching_data() {
     drop(conn);
     let reopened = Store::open(&path).expect("reopen after rollback");
     assert!(reopened.get_memory("v3-memory").unwrap().is_some());
-    assert_eq!(reopened.schema_version().unwrap(), 4);
+    assert_eq!(reopened.schema_version().unwrap(), 5);
 }
 
 #[test]
@@ -305,13 +305,13 @@ fn migration_is_idempotent() {
     let mut store = Store::open(&path).expect("open store");
 
     let first = store.migrate().expect("first migrate");
-    assert_eq!(first.applied, vec![1, 2, 3, 4]);
-    assert_eq!(first.current_version, 4);
+    assert_eq!(first.applied, vec![1, 2, 3, 4, 5]);
+    assert_eq!(first.current_version, 5);
 
     let second = store.migrate().expect("second migrate");
     assert!(second.applied.is_empty());
-    assert_eq!(second.current_version, 4);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(second.current_version, 5);
+    assert_eq!(store.schema_version().unwrap(), 5);
 }
 
 #[test]
@@ -322,12 +322,12 @@ fn migration_fresh_database_reaches_latest_in_one_pass() {
     assert_eq!(store.schema_version().unwrap(), 0);
 
     let outcome = store.migrate().expect("migrate fresh database");
-    assert_eq!(outcome.applied, vec![1, 2, 3, 4]);
+    assert_eq!(outcome.applied, vec![1, 2, 3, 4, 5]);
     assert_eq!(
         outcome.current_version,
         khemnora_core::migrations::latest_version()
     );
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
 }
 
 // ------------------------------------------------------------ backup/restore

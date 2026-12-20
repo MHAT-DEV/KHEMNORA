@@ -6,7 +6,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+# The native library is supplied by khemnora-sqlite (SQLite3 Multiple Ciphers),
+# not by libsqlite3-sys's plain bundled build.
+rusqlite = { version = "0.32", default-features = false, features = ["backup"] }
+khemnora-sqlite = { path = "../khemnora-sqlite" }
+aes-gcm = "0.10"
+getrandom = "0.2"
+hmac = "0.12"
+subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -17,5 +25,12 @@ sha2 = "0.10"
 hex = "0.4"
 ureq = { version = "2", features = ["json"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
 [dev-dependencies]
 tempfile = "3"
+sysinfo = "0.33"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

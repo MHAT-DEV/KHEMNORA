@@ -1,7 +1,12 @@
 //! KHEMNORA core: authoritative knowledge storage, memory records and knowledge operations.
 
+// The native SQLite library (with encryption) is supplied by this crate.
+use khemnora_sqlite as _;
+
 pub mod agent;
 pub mod ai;
+pub mod audit;
+pub mod auth;
 pub mod backup;
 pub mod config;
 pub mod context;
@@ -21,6 +26,7 @@ pub mod provider;
 pub mod retrieval;
 pub mod security;
 pub mod tokens;
+pub mod vault;
 
 mod text;
 
@@ -29,6 +35,12 @@ pub use ai::{
     analyze_contradictions, consolidate_memories, extract_memories, suggest_relationships,
     summarize_memory, ConsolidationPlan, ContradictionAnalysis, ExtractedMemory, ExtractionResult,
     RelationshipSuggestion,
+};
+pub use audit::{AuditCheckpoint, AuditVerification, CheckpointState};
+pub use auth::{
+    authenticate, create_client, list_clients, revalidate, revoke_client, rotate_token,
+    set_capabilities, AuthLimiter, ClientRecord, IssuedClient, McpPrincipal, MCP_TASK_ENV,
+    MCP_TOKEN_ENV, MCP_TOKEN_FILE_ENV,
 };
 pub use config::{AiConfig, Config};
 pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSection};
@@ -48,7 +60,7 @@ pub use intelligence::{
     NearDuplicatePair, ScoringPolicy, SynthesisClaim, TemporalState,
 };
 pub use lifecycle::normalize_link_type;
-pub use mcp::{serve_stdio, McpServer};
+pub use mcp::{serve_stdio, serve_stdio_authenticated, McpServer};
 pub use models::{
     AuditEntry, ContradictionCandidate, Document, DuplicateGroup, Entity, GraphIssue,
     GraphNeighborhood, Memory, MemoryFilter, MemoryKind, MemoryLink, MemoryPatch, MemoryRevision,
@@ -62,6 +74,10 @@ pub use provider::{
 pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult};
 pub use security::{resolve_within, validate_relative_path, Capability, PermissionPolicy};
 pub use tokens::{estimate, HeuristicTokenizer, TokenEstimate, Tokenizer};
+pub use vault::{
+    database_is_encrypted, format_recovery_key, open_session, CreatedVault, UnlockSource, Vault,
+    VaultKeyEnvelope, VaultSecret,
+};
 
 /// RFC 3339 timestamp in UTC, millisecond precision.
 pub fn now_rfc3339() -> String {

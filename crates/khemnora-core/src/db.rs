@@ -2,10 +2,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::backup;
 use crate::error::{KhemnoraError, Result};
@@ -26,38 +27,130 @@ const MEMORY_COLUMNS: &str = "id, kind, content, abstraction, cue_anchors_json, 
 /// transactions and record audit entries plus memory revisions.
 pub struct Store {
     pub(crate) conn: Connection,
+    /// Database key while the vault is unlocked. It is never serialized or
+    /// printed and zeroizes when the store is dropped.
+    key: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl Store {
-    /// Open (or create) a vault database at `path`.
+    /// Open (or create) an unencrypted vault database at `path`.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
         }
+        if file_is_encrypted(path)? {
+            return Err(KhemnoraError::Permission(format!(
+                "vault {} is encrypted; unlock it with its key",
+                path.display()
+            )));
+        }
         let conn = Connection::open(path)?;
-        Self::from_connection(conn)
+        Self::from_connection(conn, None)
+    }
+
+    /// Open (or create) an encrypted vault database with a 32-byte key.
+    ///
+    /// The key is applied before any other statement. A wrong key fails on the
+    /// first schema read instead of touching the file.
+    pub fn open_with_key(path: &Path, key: &[u8; 32]) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        if path.is_file() && !file_is_encrypted(path)? {
+            return Err(KhemnoraError::Invalid(format!(
+                "vault {} is not encrypted; refusing to open it with a key",
+                path.display()
+            )));
+        }
+        let conn = Connection::open(path)?;
+        Self::from_connection(conn, Some(key))
     }
 
     /// In-memory store for tests and ephemeral work.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::from_connection(conn)
+        Self::from_connection(conn, None)
     }
 
-    fn from_connection(conn: Connection) -> Result<Self> {
+    /// In-memory encrypted store (pages are encrypted in the pager).
+    pub fn open_in_memory_with_key(key: &[u8; 32]) -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::from_connection(conn, Some(key))
+    }
+
+    fn from_connection(conn: Connection, key: Option<&[u8; 32]>) -> Result<Self> {
+        if let Some(key) = key {
+            configure_encryption(&conn, key)?;
+        }
         // journal_mode returns a row; read and discard it.
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(Duration::from_secs(5))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            key: key.map(|key| Zeroizing::new(*key)),
+        })
     }
 
-    /// Apply pending schema migrations.
+    /// True when this store was opened with an encryption key.
+    pub fn is_encrypted(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// The database key, if the store is unlocked. Internal only: it must not
+    /// become part of the public API or be persisted.
+    pub(crate) fn key(&self) -> Option<&[u8; 32]> {
+        self.key.as_deref()
+    }
+
+    /// Verify a backup with the same protection this store uses.
+    pub fn verify_backup(&self, path: &Path) -> Result<()> {
+        match self.key() {
+            Some(key) => backup::verify_backup_with_key(path, key),
+            None => backup::verify_backup(path),
+        }
+    }
+
+    /// Re-encrypt the database under a new key (SQLCipher `rekey`).
+    pub fn rekey(&mut self, new_key: &[u8; 32]) -> Result<()> {
+        if self.key.is_none() {
+            return Err(KhemnoraError::Permission(
+                "cannot rekey an unencrypted vault".to_string(),
+            ));
+        }
+        let hex = hex::encode(new_key);
+        self.conn
+            .execute_batch(&format!("PRAGMA rekey = \"x'{hex}'\";"))?;
+        self.key = Some(Zeroizing::new(*new_key));
+        Ok(())
+    }
+
+    /// Start a write transaction with an immediate lock so concurrent writers
+    /// queue instead of racing on read-modify-write state (audit chain).
+    pub(crate) fn transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    /// Apply pending schema migrations and finish any audit-chain backfill.
     pub fn migrate(&mut self) -> Result<MigrationOutcome> {
-        migrations::apply(&mut self.conn)
+        let outcome = migrations::apply(&mut self.conn)?;
+        // Backfill only when needed, in one immediate transaction so
+        // concurrent processes cannot interleave and produce two chains.
+        if crate::audit::needs_initialization(&self.conn)? {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            crate::audit::initialize_chain(&tx)?;
+            tx.commit()?;
+        }
+        Ok(outcome)
     }
 
     /// Current schema version stored in the database.
@@ -88,7 +181,7 @@ impl Store {
         let cue_anchors = serde_json::to_string(&new.cue_anchors)?;
         let metadata = serde_json::to_string(&new.metadata)?;
 
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
         tx.execute(
             "INSERT INTO memories (id, kind, content, abstraction, cue_anchors_json, confidence, \
              verification, importance, valid_from, valid_to, created_at, updated_at, revision, \
@@ -206,7 +299,7 @@ impl Store {
                 .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")));
         }
 
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
         let mut memory =
             read_memory(&tx, id)?.ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
         let now = now_rfc3339();
@@ -330,7 +423,7 @@ impl Store {
 
     /// Permanently delete a memory (and its revisions). Returns false if absent.
     pub fn delete_memory(&mut self, id: &str, actor: &str) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
         let exists = read_memory(&tx, id)?.is_some();
         if !exists {
             tx.commit()?;
@@ -424,7 +517,7 @@ impl Store {
             }
         }
         let created_at = now_rfc3339();
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
         tx.execute(
             "INSERT INTO memory_sources (memory_id, document_id, locator, quote, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -468,7 +561,7 @@ impl Store {
         let now = now_rfc3339();
         let content_hash = sha256_hex(&new.content);
         let metadata = serde_json::to_string(&new.metadata)?;
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
         tx.execute(
             "INSERT INTO documents (id, title, media_type, origin, content, content_hash, \
              created_at, updated_at, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
@@ -530,7 +623,7 @@ impl Store {
 
     /// Delete a document. Linked memory sources keep their record with a null document id.
     pub fn delete_document(&mut self, id: &str, actor: &str) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self.transaction()?;
         let deleted = tx.execute("DELETE FROM documents WHERE id = ?1", [id])? > 0;
         if deleted {
             audit(
@@ -592,13 +685,120 @@ impl Store {
         Ok(entries)
     }
 
+    /// `PRAGMA quick_check` result; `ok` means the database is readable.
+    pub fn quick_check(&self) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))?)
+    }
+
+    /// Append an application-level audit event to the hash chain.
+    pub fn append_audit(
+        &self,
+        actor: &str,
+        action: &str,
+        entity_type: &str,
+        entity_id: Option<&str>,
+        detail: Value,
+    ) -> Result<()> {
+        audit(&self.conn, actor, action, entity_type, entity_id, detail)
+    }
+
+    /// Append an audit event with explicit client/session/task attribution.
+    pub fn append_audit_attributed(
+        &self,
+        actor: &str,
+        action: &str,
+        entity_type: &str,
+        entity_id: Option<&str>,
+        detail: Value,
+        attribution: &crate::audit::AuditAttribution,
+    ) -> Result<()> {
+        audit_attributed(
+            &self.conn,
+            actor,
+            action,
+            entity_type,
+            entity_id,
+            detail,
+            attribution,
+        )
+    }
+
+    /// Current audit chain length.
+    pub fn audit_head(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT head_seq FROM audit_chain WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Verify the audit hash chain and, when a key is supplied, the external
+    /// checkpoint at `checkpoint_path`.
+    pub fn verify_audit(
+        &self,
+        checkpoint_path: Option<&Path>,
+        audit_key: Option<&[u8; 32]>,
+    ) -> Result<crate::audit::AuditVerification> {
+        crate::audit::verify(&self.conn, checkpoint_path, audit_key)
+    }
+
+    /// Sign and persist a checkpoint of the current audit head.
+    pub fn write_audit_checkpoint(
+        &self,
+        audit_key: &[u8; 32],
+        checkpoint_path: &Path,
+    ) -> Result<crate::audit::AuditCheckpoint> {
+        crate::audit::write_checkpoint(&self.conn, audit_key, checkpoint_path)
+    }
+
+    /// Export the full audit chain as newline-delimited JSON.
+    pub fn export_audit(&self, writer: &mut impl std::io::Write) -> Result<u64> {
+        crate::audit::export_jsonl(&self.conn, writer)
+    }
+
     /// Consistent database snapshot. Refuses to overwrite an existing file.
+    ///
+    /// An encrypted vault produces an encrypted backup with the same key.
     pub fn backup(&self, destination: &Path) -> Result<u64> {
-        backup::backup_database(&self.conn, destination)
+        backup::backup_database_keyed(&self.conn, destination, self.key.as_deref())
     }
 }
 
 // ------------------------------------------------------------------- helpers
+
+/// True when an existing file does not start with the plain SQLite header.
+fn file_is_encrypted(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let mut header = [0u8; 16];
+    let mut file = fs::File::open(path)?;
+    let read = file.read(&mut header)?;
+    Ok(read == 16 && &header != b"SQLite format 3\0")
+}
+
+/// Apply the SQLCipher-compatible cipher settings and key before any read.
+///
+/// The key arrives as a 32-byte raw key, so SQLCipher skips its passphrase KDF.
+/// It is formatted as a blob literal, never concatenated as an unvalidated
+/// string: only lowercase hex reaches the SQL text.
+pub(crate) fn configure_encryption(conn: &Connection, key: &[u8; 32]) -> Result<()> {
+    conn.execute_batch("PRAGMA cipher = 'sqlcipher'; PRAGMA legacy = 4;")?;
+    let hex = hex::encode(key);
+    conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
+    // Force a page read so a wrong key fails here, not halfway through a write.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    // Never spill decrypted pages to a temporary file, and clear freed pages.
+    let _ = conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cipher_memory_security = ON;");
+    Ok(())
+}
 
 fn memory_from_row(row: &Row<'_>) -> rusqlite::Result<Memory> {
     let cue_anchors_json: String = row.get(4)?;
@@ -755,19 +955,36 @@ pub(crate) fn audit(
     entity_id: Option<&str>,
     detail: Value,
 ) -> Result<()> {
-    conn.execute(
-        "INSERT INTO audit_log (at, actor, action, entity_type, entity_id, detail_json) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            now_rfc3339(),
-            actor,
-            action,
-            entity_type,
-            entity_id,
-            serde_json::to_string(&detail)?
-        ],
-    )?;
-    Ok(())
+    crate::audit::append(
+        conn,
+        actor,
+        action,
+        entity_type,
+        entity_id,
+        detail,
+        &crate::audit::AuditAttribution::default(),
+    )
+}
+
+/// Audit one MCP operation with client, session and task attribution.
+pub(crate) fn audit_attributed(
+    conn: &Connection,
+    actor: &str,
+    action: &str,
+    entity_type: &str,
+    entity_id: Option<&str>,
+    detail: Value,
+    attribution: &crate::audit::AuditAttribution,
+) -> Result<()> {
+    crate::audit::append(
+        conn,
+        actor,
+        action,
+        entity_type,
+        entity_id,
+        detail,
+        attribution,
+    )
 }
 
 fn sha256_hex(content: &str) -> String {

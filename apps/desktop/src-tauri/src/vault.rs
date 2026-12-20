@@ -259,7 +259,9 @@ impl VaultState {
     pub fn open(vault_path: Option<PathBuf>) -> Result<Self, KhemnoraError> {
         let config = Config::load(vault_path)?;
         fs::create_dir_all(&config.vault_dir)?;
-        let mut store = Store::open(&config.database_path())?;
+        // Unlocks an encrypted vault through the OS credential store or
+        // KHEMNORA_MASTER_KEY; plaintext vaults keep opening unchanged.
+        let (mut store, _vault) = khemnora_core::vault::open_session(&config)?;
         store.migrate()?;
         Ok(Self { config, store })
     }

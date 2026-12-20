@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/khemnora-core", "crates/khemnora-cli", "crates/khemnora-supervisor", "apps/desktop/src-tauri"]
+members = ["crates/khemnora-core", "crates/khemnora-cli", "crates/khemnora-sqlite", "crates/khemnora-supervisor", "apps/desktop/src-tauri"]
 resolver = "2"
 
 [workspace.package]

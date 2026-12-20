@@ -10,8 +10,10 @@ use std::io::{BufRead, Write};
 
 use serde_json::{json, Value};
 
+use crate::audit::AuditAttribution;
+use crate::auth::{revalidate, McpPrincipal};
 use crate::context::{ContextProfile, ContextRequest};
-use crate::db::Store;
+use crate::db::{audit_attributed, Store};
 use crate::embedding::HashingEmbedder;
 use crate::error::{KhemnoraError, Result};
 use crate::handoff::HandoffRequest;
@@ -42,21 +44,51 @@ const INVALID_PARAMS: i64 = -32602;
 /// One MCP server instance bound to a vault.
 pub struct McpServer {
     store: Store,
+    /// Server-side capability ceiling.
     permissions: PermissionPolicy,
+    /// Authenticated client, when authentication is enforced.
+    principal: Option<McpPrincipal>,
+    /// True when every operation must carry an authenticated principal.
+    require_auth: bool,
 }
 
 impl McpServer {
-    /// Server with the backward-compatible allow-all policy.
+    /// Embedded/legacy server with the historical allow-all policy.
+    ///
+    /// The CLI never constructs this without an explicit opt-in; authenticated
+    /// deployments use [`McpServer::authenticated`].
     pub fn new(store: Store) -> Self {
         Self {
             store,
             permissions: PermissionPolicy::allow_all(),
+            principal: None,
+            require_auth: false,
         }
     }
 
-    /// Server restricted to `permissions`.
+    /// Embedded/legacy server restricted to `permissions`.
     pub fn with_permissions(store: Store, permissions: PermissionPolicy) -> Self {
-        Self { store, permissions }
+        Self {
+            store,
+            permissions,
+            principal: None,
+            require_auth: false,
+        }
+    }
+
+    /// Authenticated server. Capabilities come from the principal and are
+    /// bounded by `permissions` (pass `allow_all` for no extra ceiling).
+    pub fn authenticated(
+        store: Store,
+        principal: McpPrincipal,
+        permissions: PermissionPolicy,
+    ) -> Self {
+        Self {
+            store,
+            permissions,
+            principal: Some(principal),
+            require_auth: true,
+        }
     }
 
     pub fn store(&self) -> &Store {
@@ -69,6 +101,89 @@ impl McpServer {
 
     pub fn permissions(&self) -> &PermissionPolicy {
         &self.permissions
+    }
+
+    pub fn principal(&self) -> Option<&McpPrincipal> {
+        self.principal.as_ref()
+    }
+
+    fn actor(&self) -> String {
+        self.principal
+            .as_ref()
+            .map(McpPrincipal::actor)
+            .unwrap_or_else(|| ACTOR.to_string())
+    }
+
+    fn attribution(&self) -> AuditAttribution {
+        self.principal
+            .as_ref()
+            .map(McpPrincipal::attribution)
+            .unwrap_or_default()
+    }
+
+    fn record_audit(
+        &self,
+        action: &str,
+        entity_type: &str,
+        detail: serde_json::Value,
+    ) -> Result<()> {
+        audit_attributed(
+            &self.store.conn,
+            &self.actor(),
+            action,
+            entity_type,
+            None,
+            detail,
+            &self.attribution(),
+        )
+    }
+
+    /// Refresh the derived index only when the caller may maintain it.
+    ///
+    /// A client with just `read` or `search` never writes through a read tool.
+    fn refresh_index(&mut self, embedder: &HashingEmbedder) -> std::result::Result<(), String> {
+        if self.require_auth {
+            let admin = self
+                .principal
+                .as_ref()
+                .map(|principal| principal.capabilities.is_granted(Capability::Admin))
+                .unwrap_or(false)
+                && self.permissions.is_granted(Capability::Admin);
+            if !admin {
+                return Ok(());
+            }
+        }
+        self.store.reindex(embedder).map_err(tool_error)?;
+        Ok(())
+    }
+
+    /// Claiming `verified` or `user_provided` provenance needs `admin` in an
+    /// authenticated session; an agent must not promote its own output.
+    fn require_admin_for_trust_claim(
+        &self,
+        verification: Option<VerificationStatus>,
+    ) -> ArgumentResult<()> {
+        if !self.require_auth {
+            return Ok(());
+        }
+        if matches!(
+            verification,
+            Some(VerificationStatus::Verified) | Some(VerificationStatus::UserProvided)
+        ) {
+            let admin = self
+                .principal
+                .as_ref()
+                .map(|principal| principal.capabilities.is_granted(Capability::Admin))
+                .unwrap_or(false)
+                && self.permissions.is_granted(Capability::Admin);
+            if !admin {
+                return Err(format!(
+                    "setting verification `{}` requires the `admin` capability",
+                    verification.map(|value| value.as_str()).unwrap_or_default()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Handle one JSON-RPC message.
@@ -158,23 +273,83 @@ impl McpServer {
     }
 
     fn call_tool(&mut self, name: &str, args: &Value) -> ToolResult {
-        if let Some(capability) = required_capability(name) {
-            if !self.permissions.is_granted(capability) {
-                // Record the refusal; the caller gets data, not an instruction.
-                let _ = crate::db::audit(
-                    &self.store.conn,
-                    ACTOR,
-                    "security.permission_denied",
+        // Re-read the client record on every operation: revocation, expiry and
+        // capability changes apply to already open sessions.
+        if self.require_auth {
+            let Some(principal) = self.principal.clone() else {
+                if let Err(error) = self.record_audit(
+                    "security.authentication_failed",
                     "tool",
-                    None,
-                    json!({ "tool": name, "capability": capability.as_str() }),
-                );
-                return Err(format!(
-                    "permission denied: `{name}` requires the `{capability}` capability"
-                ));
+                    json!({ "tool": name, "reason": "no principal" }),
+                ) {
+                    eprintln!("audit write failed: {error}");
+                }
+                return Err("authentication required".to_string());
+            };
+            match revalidate(&self.store, &principal) {
+                Ok(fresh) => self.principal = Some(fresh),
+                Err(error) => {
+                    if let Err(audit_error) = self.record_audit(
+                        "security.authentication_failed",
+                        "tool",
+                        json!({ "tool": name }),
+                    ) {
+                        eprintln!("audit write failed: {audit_error}");
+                    }
+                    return Err(error.to_string());
+                }
             }
         }
-        match name {
+
+        // A tool without a capability mapping never runs: a future tool added
+        // to dispatch but not to the mapping cannot bypass authorization.
+        let Some(capability) = required_capability(name) else {
+            return Err(format!(
+                "unknown tool or missing capability mapping: `{name}`"
+            ));
+        };
+        let allowed = match &self.principal {
+            Some(principal) if self.require_auth => {
+                principal.capabilities.is_granted(capability)
+                    && self.permissions.is_granted(capability)
+            }
+            _ => self.permissions.is_granted(capability),
+        };
+        if !allowed {
+            if let Err(error) = self.record_audit(
+                "security.permission_denied",
+                "tool",
+                json!({
+                    "tool": name,
+                    "capability": capability.as_str(),
+                    "decision": "deny",
+                }),
+            ) {
+                eprintln!("audit write failed: {error}");
+            }
+            return Err(format!(
+                "permission denied: `{name}` requires the `{capability}` capability"
+            ));
+        }
+
+        // Mutating operations are refused when their authorization record
+        // cannot be committed. Read operations stay available if auditing
+        // fails, but the failure is still reported on stderr.
+        let mutating = matches!(
+            capability,
+            Capability::Create | Capability::Update | Capability::Delete | Capability::Admin
+        );
+        if mutating {
+            if let Err(error) = self.record_audit(
+                "mcp.tool_authorized",
+                "tool",
+                json!({ "tool": name, "capability": capability.as_str() }),
+            ) {
+                return Err(format!("audit unavailable; `{name}` refused: {error}"));
+            }
+        }
+
+        let result = match name {
             tool_name::MEMORY_SEARCH => self.tool_memory_search(args),
             tool_name::MEMORY_RECALL => self.tool_memory_recall(args),
             tool_name::CONTEXT_ASSEMBLE => self.tool_context_assemble(args),
@@ -194,7 +369,19 @@ impl McpServer {
             tool_name::MEMORY_AUDIT => self.tool_memory_audit(args),
             tool_name::VAULT_STATS => self.tool_vault_stats(args),
             other => Err(format!("unknown tool `{other}`")),
+        };
+        if let Err(error) = self.record_audit(
+            "mcp.tool_call",
+            "tool",
+            json!({
+                "tool": name,
+                "capability": capability.as_str(),
+                "ok": result.is_ok(),
+            }),
+        ) {
+            eprintln!("audit write failed after `{name}`: {error}");
         }
+        result
     }
 
     // ------------------------------------------------------------------ tools
@@ -206,7 +393,7 @@ impl McpServer {
         let limit = page_limit(args)?;
         let offset = optional_usize(args, "offset")?.unwrap_or(0);
         let embedder = HashingEmbedder::default();
-        self.store.reindex(&embedder).map_err(tool_error)?;
+        self.refresh_index(&embedder)?;
         let fetch = offset.saturating_add(limit).saturating_add(1);
         let query = RetrievalQuery {
             text,
@@ -267,7 +454,7 @@ impl McpServer {
             request.include_sources = sources;
         }
         let embedder = HashingEmbedder::default();
-        self.store.reindex(&embedder).map_err(tool_error)?;
+        self.refresh_index(&embedder)?;
         let assembled = self
             .store
             .assemble_context(&request, &HeuristicTokenizer, &embedder)
@@ -347,9 +534,11 @@ impl McpServer {
         if let Some(verification) = optional_verification(args, "verification")? {
             new.verification = verification;
         }
+        self.require_admin_for_trust_claim(Some(new.verification))?;
         new.valid_from = optional_str(args, "valid_from")?;
         new.valid_to = optional_str(args, "valid_to")?;
-        let memory = self.store.create_memory(&new, ACTOR).map_err(tool_error)?;
+        let actor = self.actor();
+        let memory = self.store.create_memory(&new, &actor).map_err(tool_error)?;
         serde_json::to_value(memory).map_err(|error| error.to_string())
     }
 
@@ -359,9 +548,11 @@ impl McpServer {
         if patch.is_empty() {
             return Err("nothing to update: pass at least one field".to_string());
         }
+        self.require_admin_for_trust_claim(patch.verification)?;
+        let actor = self.actor();
         let memory = self
             .store
-            .update_memory(&id, &patch, ACTOR)
+            .update_memory(&id, &patch, &actor)
             .map_err(tool_error)?;
         serde_json::to_value(memory).map_err(|error| error.to_string())
     }
@@ -373,10 +564,12 @@ impl McpServer {
         if patch.is_empty() {
             return Err("nothing to correct: pass at least one field".to_string());
         }
+        self.require_admin_for_trust_claim(patch.verification)?;
         patch.change_note = Some(reason);
+        let actor = self.actor();
         let memory = self
             .store
-            .update_memory(&id, &patch, ACTOR)
+            .update_memory(&id, &patch, &actor)
             .map_err(tool_error)?;
         serde_json::to_value(memory).map_err(|error| error.to_string())
     }
@@ -385,9 +578,10 @@ impl McpServer {
         let source = required_str(args, "source")?;
         let target = required_str(args, "target")?;
         let note = optional_str(args, "note")?;
+        let actor = self.actor();
         let memory = self
             .store
-            .merge_memories(&source, &target, note.as_deref(), ACTOR)
+            .merge_memories(&source, &target, note.as_deref(), &actor)
             .map_err(tool_error)?;
         let merged_into = memory.id.clone();
         Ok(json!({ "merged_into": merged_into, "target": memory }))
@@ -395,7 +589,8 @@ impl McpServer {
 
     fn tool_memory_archive(&mut self, args: &Value) -> ToolResult {
         let id = required_str(args, "id")?;
-        let memory = self.store.archive_memory(&id, ACTOR).map_err(tool_error)?;
+        let actor = self.actor();
+        let memory = self.store.archive_memory(&id, &actor).map_err(tool_error)?;
         serde_json::to_value(memory).map_err(|error| error.to_string())
     }
 
@@ -408,7 +603,8 @@ impl McpServer {
                     .to_string(),
             );
         }
-        let deleted = self.store.delete_memory(&id, ACTOR).map_err(tool_error)?;
+        let actor = self.actor();
+        let deleted = self.store.delete_memory(&id, &actor).map_err(tool_error)?;
         if !deleted {
             return Err(format!("memory {id} not found"));
         }
@@ -441,7 +637,7 @@ impl McpServer {
         let kind = optional_kind(args, "kind")?;
         let limit = page_limit(args)?;
         let embedder = HashingEmbedder::default();
-        self.store.reindex(&embedder).map_err(tool_error)?;
+        self.refresh_index(&embedder)?;
         let query = RetrievalQuery {
             valid_at: Some(valid_at.clone()),
             kind,
@@ -480,7 +676,7 @@ impl McpServer {
             request.max_memories = max_memories;
         }
         let embedder = HashingEmbedder::default();
-        self.store.reindex(&embedder).map_err(tool_error)?;
+        self.refresh_index(&embedder)?;
         let assembled = self
             .store
             .assemble_context(&request, &HeuristicTokenizer, &embedder)
@@ -501,7 +697,7 @@ impl McpServer {
             request.max_items = max_items;
         }
         let embedder = HashingEmbedder::default();
-        self.store.reindex(&embedder).map_err(tool_error)?;
+        self.refresh_index(&embedder)?;
         let package = self
             .store
             .build_handoff(&request, &HeuristicTokenizer, &embedder)
@@ -566,13 +762,39 @@ fn serve<R: BufRead, W: Write>(store: Store, input: R, output: W) -> Result<()> 
     serve_with_permissions(store, PermissionPolicy::allow_all(), input, output)
 }
 
+/// Serve an authenticated MCP session on stdio.
+pub fn serve_stdio_authenticated(
+    store: Store,
+    principal: McpPrincipal,
+    permissions: PermissionPolicy,
+) -> Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    serve_server(
+        McpServer::authenticated(store, principal, permissions),
+        stdin.lock(),
+        stdout.lock(),
+    )
+}
+
 fn serve_with_permissions<R: BufRead, W: Write>(
     store: Store,
     permissions: PermissionPolicy,
     input: R,
+    output: W,
+) -> Result<()> {
+    serve_server(
+        McpServer::with_permissions(store, permissions),
+        input,
+        output,
+    )
+}
+
+fn serve_server<R: BufRead, W: Write>(
+    mut server: McpServer,
+    input: R,
     mut output: W,
 ) -> Result<()> {
-    let mut server = McpServer::with_permissions(store, permissions);
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -675,15 +897,15 @@ mod tool_name {
 /// rejected later as an unknown name).
 fn required_capability(name: &str) -> Option<Capability> {
     match name {
-        tool_name::MEMORY_SEARCH => Some(Capability::Search),
-        tool_name::MEMORY_RECALL
+        tool_name::MEMORY_SEARCH
         | tool_name::CONTEXT_ASSEMBLE
+        | tool_name::TEMPORAL_QUERY
+        | tool_name::PROJECT_CONTEXT
+        | tool_name::TASK_HANDOFF => Some(Capability::Search),
+        tool_name::MEMORY_RECALL
         | tool_name::SOURCE_READ
         | tool_name::RELATIONSHIP_QUERY
         | tool_name::GRAPH_QUERY
-        | tool_name::TEMPORAL_QUERY
-        | tool_name::PROJECT_CONTEXT
-        | tool_name::TASK_HANDOFF
         | tool_name::VAULT_STATS => Some(Capability::Read),
         tool_name::MEMORY_CREATE => Some(Capability::Create),
         tool_name::MEMORY_UPDATE

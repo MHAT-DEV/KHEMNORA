@@ -1,150 +1,140 @@
 # KHEMNORA 0.2.0 - Known Limitations
 
-Honest limits of the 0.2.0 Windows release (schema version 4), observed or
+Honest limits of the 0.2.0 Windows release (schema version 5), observed or
 documented in this repository as of 2026-12-20.
+
+## Encryption and keys
+
+- New vaults are encrypted, but **existing plaintext vaults stay plaintext**
+  until `khem vault encrypt --yes` is run. Migration is explicit, not automatic.
+- Encryption is SQLCipher-compatible SQLite through SQLite3 Multiple Ciphers.
+  The C cryptography is upstream code that KHEMNORA has **not independently
+  audited**.
+- On Windows the master key lives in Credential Manager. On other platforms the
+  fallback is a 0600 key file; Linux Secret Service integration is not
+  implemented.
+- **Losing both the master credential and the recovery key loses the vault.**
+  There is no backdoor. The recovery key is shown once and never stored.
+- The pre-encryption plaintext backup and any preserved copies remain until the
+  user deletes them. **Secure deletion is not claimed**: filesystem journals,
+  WAL remnants and SSD wear leveling may keep old plaintext.
+- While a vault is unlocked, keys and decrypted pages are in process memory.
+  Pagefile, hibernation, crash dumps and a compromised OS session are outside
+  the application's protection.
+- Key rotation rewraps the root secret. A full data rekey (`Store::rekey`) is
+  implemented and tested, but the CLI rotates wrapping keys only.
+- Audit checkpoints protect against truncation only up to the last checkpoint.
+  An attacker with the vault key can rewrite the chain and re-sign the
+  checkpoint. Copy the checkpoint to separate storage for stronger protection.
 
 ## Retrieval and embeddings
 
 - Embeddings are **lexical feature hashing** (`HashingEmbedder`: hashed words and
   character trigrams), not neural semantic embeddings. Paraphrases with no
   shared vocabulary may not be retrieved through the vector channel. The
-  `Embedder` trait is the provider seam, but no Ollama or OpenAI-compatible
-  embedding provider is wired into the CLI or desktop yet.
-- There is **no ANN index**. Dense vector search scans the candidate embeddings
-  in memory; latency grows with vault size.
-- FTS5 uses the `unicode61` tokenizer, which is word-based. Thai runs are
-  bigram-expanded in the derived FTS index and in queries, so unsegmented Thai
-  substrings can match without a dictionary; this is not linguistic word
-  segmentation and can produce false positives. The character-trigram vector
-  channel remains the fallback for single characters and mixed scripts.
+  `Embedder` trait is the provider seam, but no neural embedding provider is
+  wired in.
+- There is **no ANN index**. Dense vector search scans stored vectors; latency
+  grows with vault size. The Phase 9 harness measures the actual cost rather
+  than extrapolating.
+- FTS5 uses the `unicode61` tokenizer. Thai, Chinese, Japanese and Korean runs
+  are bigram-expanded in the index and in queries, so substrings can match
+  without a dictionary; this is not linguistic segmentation and can produce
+  false positives.
 - Graph-enhanced search expands through entities of top hits. Entity
-  resolution is exact/alias based: ambiguous matches are an error, not a guess,
-  and there is no fuzzy or embedding-based name resolution.
-- Contradiction detection is advisory and heuristic (explicit `contradicts`
-  links plus negation/token overlap). Candidates require human review.
+  resolution is exact/alias based: ambiguous matches are an error, not a guess.
+- Contradiction detection is advisory and heuristic; candidates require human
+  review.
+- The base candidate pool is bounded for cost, but exact lexical and cue
+  matches are searched across the whole filtered scope before fusion. Graph
+  expansion is still bounded by that pool.
 
 ## Memory intelligence
 
-- Decay is advisory and threshold-based, not learned. Scores depend on the
-  explicit `now`, half-life and reference text supplied by the caller.
+- Decay is advisory and threshold-based, not learned.
 - Near-duplicate detection compares bounded feature sets over at most 500
   active memories; it is O(n²) within that bound and never merges records.
-- Synthesis is a structured, verbatim digest with provenance, not generated
-  prose. It reports conflicts but does not resolve them.
-- Supersession sets `valid_to` to the transition instant and marks the old
-  record `outdated`; the content, sources and revisions remain.
+- Synthesis is a structured verbatim digest with provenance, not generated
+  prose.
+- Supersession keeps the old record as history; nothing is rewritten.
 
 ## Tokens and context
 
 - Token counts come from a **heuristic tokenizer**, not an exact model
-  tokenizer. Estimates are always labelled `exact_tokens = false`; budgets are
-  approximate for a specific provider.
+  tokenizer. Estimates are labelled `exact_tokens = false`.
 - Context compression is sentence-aware truncation, not model summarization
   (unless the optional AI provider is configured).
 
 ## AI provider
 
-- AI features are **optional** and require an OpenAI-compatible endpoint
-  configured in `config.toml` plus `KHEMNORA_API_KEY` in the environment.
-- The provider integration has **not been tested against a live commercial
-  service** in this environment. Tests cover the request/response contract with
-  local fakes.
-- Without a provider, every deterministic command still works; AI commands
-  fail with a configuration error.
+- AI features are **optional** and need an OpenAI-compatible endpoint plus
+  `KHEMNORA_API_KEY`.
+- The provider has **not been tested against a live commercial service**;
+  tests use local fakes.
+- Without a provider, every deterministic command still works.
 
 ## Desktop GUI
 
 - **Translations are AI-generated first passes**, complete for all eight
-  languages but not reviewed by native speakers. Wording may be unnatural in
-  specialized screens. Technical identifiers, paths and user content stay
-  untranslated by design.
-- CJK and Thai rendering depends on the fonts installed in Windows. The CSS
-  lists common Windows and Noto fallbacks, but missing glyphs are possible on
-  minimal systems.
-- A Windows display-language change while the app is running may require a
-  restart to be picked up; theme changes are detected live.
-- Native OS dialogs (installers, file pickers) use the Windows language, not
-  the in-app selector.
-
-- The GUI was verified by the production build and 16 component tests, **not by
-  interactive use** in this environment. Visual polish, keyboard navigation and
-  screen-reader behavior have not been manually audited.
-- **No multi-vault switching in the UI.** The backend has an `open_vault`
-  command and the Settings view shows the active vault, but there is no vault
-  picker.
-- Settings cannot edit configuration: vault path and AI provider are configured
-  outside the UI (`--vault`/`KHEMNORA_VAULT`, `config.toml`). The view shows the
-  active vault, schema version, AI configuration state and index maintenance
-  buttons only.
-- The desktop app is a thin command layer over one vault connection. Concurrent
-  CLI/MCP access to the same vault is safe through SQLite WAL, but there is no
-  live refresh between processes: the GUI shows what it last queried.
+  languages but not reviewed by native speakers.
+- CJK and Thai rendering depends on installed fonts; missing glyphs are
+  possible on minimal systems.
+- A Windows display-language change may require a restart; theme changes are
+  detected live.
+- The GUI is verified by the production build and **30 component tests**, not
+  by interactive use in this environment. Visual polish, keyboard navigation
+  and screen-reader behavior have not been manually audited.
+- There is **no multi-vault switching in the UI**.
+- Settings cannot edit configuration; vault path and AI provider are configured
+  outside the UI.
+- The desktop app is a thin layer over one vault connection; there is no live
+  refresh between processes.
+- The desktop app needs an unlocked vault. It uses the OS credential store
+  automatically; otherwise `KHEMNORA_MASTER_KEY` or `KHEMNORA_RECOVERY_KEY`
+  must be set before launch. There is no in-app recovery-key prompt yet.
 
 ## MCP and integrations
 
-- The MCP server implements protocol revision **2024-11-05** over stdio. Newer
-  client revisions may negotiate differently.
-- MCP is stdio only; there is no HTTP/SSE transport.
-- Capability permissions are enforced per tool, but the default is **allow-all**
-  for backward compatibility and there is no authentication: stdio inherits the
-  launching OS user. Set `KHEMNORA_MCP_CAPABILITIES` to restrict a server.
-- The bundled Agent Skill is documentation for agents; it is not enforced by
-  the runtime. Agent API checks (reuse, correction reasons, merge verification)
-  apply to code paths that call `AgentApi`.
+- The MCP server implements protocol revision **2024-11-05** over stdio.
+- MCP is **stdio only**; there is no HTTP/SSE or other remote transport. If one
+  is added it must enforce authentication and transport security.
+- `khem mcp` requires a client token. Capabilities are deny-by-default per
+  client. `KHEMNORA_MCP_LEGACY_ALLOW_ALL=1` deliberately restores the old
+  unauthenticated behavior and should be used only for controlled local work.
+- Tokens are bearer credentials: a stolen token can be replayed until it is
+  revoked or expires (K-16).
+- The bundled Agent Skill is documentation, not runtime enforcement.
 
 ## Packaging and platform
 
-- **No code signing.** Windows SmartScreen may warn on first run; choose
-  "More info" then "Run anyway".
-- **Update channel is new in this build.** The previously released 0.1.0 has no
-  updater, so moving from it to a newer release is a manual install. Updates
-  work from the first release that contains this updater onward.
-- **No auto-update verification yet.** No GitHub Actions signing secret is
-  configured, the release workflow has not run, and no newer release exists to
-  update from. Updater download and signature checks are tested locally
-  (`updater_download.rs`, `updater_signature.rs`). Supervisor rollback is
-  implemented and tested at process level, but not against a published
-  release. See [`UPDATES.md`](UPDATES.md) and [`RECOVERY.md`](RECOVERY.md).
-- Application recovery is CLI-first (`khem recovery app ...`). The supervisor
-  can restore binaries automatically after a failed startup, but there is no
-  separate branded recovery window. Per-machine MSI installations may require
-  installer privileges to replace files during rollback.
-- Only **Windows x64** is built and verified. ARM64 Windows, Linux and macOS are
-  not validated.
-- Installers use the default WebView2 bootstrapper: installing on a machine
-  without the WebView2 runtime needs network access. The portable executable
-  requires WebView2 to be present.
-- MSI/NSIS bundling requires network access the first time (WiX/NSIS download);
-  `-NoBundle` avoids it.
+- **No code signing.** Windows SmartScreen may warn on first run.
+- **Update channel is new.** The previously released 0.1.0 has no updater, so
+  moving to a newer release is a manual install. No GitHub signing secret is
+  configured and no newer release exists to update from. See `UPDATES.md` and
+  `RECOVERY.md`.
+- Application recovery is CLI-first; there is no separate recovery window.
+- Only **Windows x64** is built and release-verified. ARM64 Windows, Linux and
+  macOS are not validated.
+- Installers use the default WebView2 bootstrapper, which may need network
+  access on a machine without WebView2.
 
-## Storage, backup and security
+## Storage and backup
 
-- The vault is a plain SQLite database; it is **not encrypted at rest**. Protect
-  it with OS file permissions, BitLocker or similar. Stored content should be
-  treated as untrusted by agents. The SQLCipher design in
-  [`ENCRYPTION.md`](ENCRYPTION.md) is **not implemented**.
-- The API key is read from an environment variable; there is no Windows
-  Credential Manager/keyring integration.
 - Backups are **manual** (`khem backup --to ...`): no scheduling, rotation or
-  retention policy yet. `khem restore --from <backup> --yes` validates the
-  snapshot, keeps the replaced vault as `khemnora.db.pre-restore-<timestamp>`,
-  and rolls back if the restored vault cannot be migrated. Close the desktop
-  app and every CLI/MCP process before restoring; restore refuses while another
-  connection holds the vault.
-- Backup publication is atomic and verified, and a stale temporary file from an
-  interrupted backup does not block the next one. No OS-level crash or
-  power-loss injection has been performed.
-- Prompt-injection defenses are design-level (tool output is data, destructive
-  operations require confirmation), not a sandbox. Running an agent with write
-  access to a vault is a trust decision.
+  retention policy. KHEMNORA never deletes a backup.
+- `khem restore --from <backup> --yes` validates the snapshot, keeps the
+  replaced vault as `khemnora.db.pre-restore-<timestamp>`, and rolls back on
+  migration failure. Close every KHEMNORA process first.
+- Backup publication is atomic and verified; no OS-level crash or power-loss
+  injection has been performed.
+- Prompt-injection defenses are design-level, not a sandbox. Running an agent
+  with write access is a trust decision.
 
 ## Data model
 
-- Documents are text-centric: there is no OCR, audio or image ingestion.
-- Entity/relationship metadata is flexible JSON, but there is no schema
-  validation beyond the core fields.
-- Deletion is permanent for memories and documents once confirmed; only
-  archival is reversible.
-- Large-vault behavior is covered by the repository's performance tests at
-  1,000, 10,000 and 100,000 memories. 1,000,000 memories is a documented
-  stress-test target, not a verified run on this hardware.
+- Documents are text-centric: no OCR, audio or image ingestion.
+- Entity/relationship metadata is flexible JSON with limited schema validation.
+- Deletion is permanent once confirmed; only archival is reversible.
+- Large-vault behavior is measured by the Phase 9 harness at 1K/10K/100K. The
+  **1M run is a target with its actual outcome recorded** in `PHASE9.md`, not an
+  assumed success.

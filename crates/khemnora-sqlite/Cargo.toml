@@ -1,0 +1,14 @@
+[package]
+name = "khemnora-sqlite"
+description = "SQLCipher-compatible encrypted SQLite (SQLite3 Multiple Ciphers) compiled for KHEMNORA"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+cc = "1"
+sqlite3mc-src = "208"
+
+[dev-dependencies]
+rusqlite = { version = "0.32", default-features = false }
+tempfile = "3"

@@ -1,11 +1,44 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
 
+use crate::db::configure_encryption;
 use crate::error::{KhemnoraError, Result};
 use crate::migrations;
+
+/// Open a database read-only and verify it, applying `key` first when given.
+fn open_read_only(path: &Path, key: Option<&[u8; 32]>) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if let Some(key) = key {
+        configure_encryption(&conn, key)?;
+    }
+    Ok(conn)
+}
+
+fn verify_path(path: &Path, key: Option<&[u8; 32]>) -> Result<()> {
+    // Never let SQLCipher silently ignore a key on a plaintext file, or treat
+    // an encrypted file as plaintext.
+    let encrypted = looks_encrypted(path)?;
+    match key {
+        Some(_) if !encrypted => {
+            return Err(KhemnoraError::Invalid(format!(
+                "{} is not an encrypted database; refusing to verify it with a key",
+                path.display()
+            )))
+        }
+        None if encrypted => {
+            return Err(KhemnoraError::Permission(format!(
+                "{} is encrypted; supply the vault key to verify it",
+                path.display()
+            )))
+        }
+        _ => {}
+    }
+    let conn = open_read_only(path, key)?;
+    verify_connection(&conn, path)
+}
 
 /// Result of replacing a vault database with a verified backup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +59,6 @@ impl TempPath {
 
     fn path(&self) -> &Path {
         &self.0
-    }
-
-    fn into_inner(mut self) -> PathBuf {
-        std::mem::take(&mut self.0)
     }
 }
 
@@ -75,6 +104,22 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Best-effort owner-only permissions for vault and backup files. Windows
+/// relies on the profile ACL; Unix modes are set explicitly.
+fn restrict_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = fs::metadata(path) {
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(0o600);
+            let _ = fs::set_permissions(path, permissions);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 /// Publish `temp` at `destination` without ever replacing an existing file.
 fn publish_no_clobber(temp: &Path, destination: &Path) -> Result<()> {
     match fs::hard_link(temp, destination) {
@@ -111,6 +156,24 @@ fn publish_no_clobber(temp: &Path, destination: &Path) -> Result<()> {
 /// partial file at `destination`, and a stale temporary file never blocks the
 /// next attempt.
 pub fn backup_database(conn: &Connection, destination: &Path) -> Result<u64> {
+    backup_database_keyed(conn, destination, None)
+}
+
+/// Encrypted snapshot: the destination connection carries the vault key, so
+/// every copied page is written encrypted.
+pub fn backup_database_with_key(
+    conn: &Connection,
+    destination: &Path,
+    key: &[u8; 32],
+) -> Result<u64> {
+    backup_database_keyed(conn, destination, Some(key))
+}
+
+pub(crate) fn backup_database_keyed(
+    conn: &Connection,
+    destination: &Path,
+    key: Option<&[u8; 32]>,
+) -> Result<u64> {
     if destination.exists() {
         return Err(KhemnoraError::Conflict(format!(
             "backup destination already exists: {}",
@@ -124,10 +187,26 @@ pub fn backup_database(conn: &Connection, destination: &Path) -> Result<u64> {
     }
 
     let temp = TempPath::new(unique_temp(destination, "backup-tmp"));
-    let temp_string = temp.path().to_string_lossy().to_string();
-    conn.execute("VACUUM INTO ?1", [temp_string])?;
+    match key {
+        None => {
+            let temp_string = temp.path().to_string_lossy().to_string();
+            conn.execute("VACUUM INTO ?1", [temp_string])?;
+            restrict_file(temp.path());
+            verify_path(temp.path(), None)?;
+        }
+        Some(key) => {
+            let mut destination_conn = Connection::open(temp.path())?;
+            configure_encryption(&destination_conn, key)?;
+            {
+                let backup = rusqlite::backup::Backup::new(conn, &mut destination_conn)?;
+                backup.run_to_completion(64, Duration::from_millis(50), None)?;
+            }
+            verify_connection(&destination_conn, temp.path())?;
+            destination_conn.close().map_err(|(_, error)| error)?;
+            restrict_file(temp.path());
+        }
+    }
 
-    verify_backup(temp.path())?;
     fs::OpenOptions::new()
         .write(true)
         .open(temp.path())?
@@ -141,8 +220,21 @@ pub fn backup_database(conn: &Connection, destination: &Path) -> Result<u64> {
 ///
 /// The file is opened read-only: verification must never create or modify it.
 pub fn verify_backup(path: &Path) -> Result<()> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    verify_connection(&conn, path)
+    verify_path(path, None)
+}
+
+/// Validate an encrypted backup with its vault key.
+pub fn verify_backup_with_key(path: &Path, key: &[u8; 32]) -> Result<()> {
+    verify_path(path, Some(key))
+}
+
+/// True when a file does not start with the plain SQLite header.
+fn looks_encrypted(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    let mut file = fs::File::open(path)?;
+    let read = file.read(&mut header)?;
+    Ok(read == 16 && &header != b"SQLite format 3\0")
 }
 
 fn verify_connection(conn: &Connection, path: &Path) -> Result<()> {
@@ -191,15 +283,20 @@ pub struct DatabaseInfo {
 ///
 /// The file is never modified.
 pub fn inspect_database(path: &Path) -> Result<DatabaseInfo> {
-    verify_backup(path)?;
+    inspect_database_with_key(path, None)
+}
+
+/// Verify a vault or backup with an optional key and report version and size.
+pub fn inspect_database_with_key(path: &Path, key: Option<&[u8; 32]>) -> Result<DatabaseInfo> {
+    verify_path(path, key)?;
     Ok(DatabaseInfo {
-        schema_version: schema_version_of(path)?,
+        schema_version: schema_version_of(path, key)?,
         size_bytes: fs::metadata(path)?.len(),
     })
 }
 
-fn schema_version_of(path: &Path) -> Result<i64> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+fn schema_version_of(path: &Path, key: Option<&[u8; 32]>) -> Result<i64> {
+    let conn = open_read_only(path, key)?;
     let version: i64 = conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
         [],
@@ -239,6 +336,23 @@ fn preservation_path(database: &Path) -> PathBuf {
 /// The caller is responsible for explicit user confirmation. This function
 /// never deletes the only copy of a vault.
 pub fn restore_database(database: &Path, source: &Path) -> Result<RestoreOutcome> {
+    restore_database_keyed(database, source, None)
+}
+
+/// Restore an encrypted backup with its vault key.
+pub fn restore_database_with_key(
+    database: &Path,
+    source: &Path,
+    key: &[u8; 32],
+) -> Result<RestoreOutcome> {
+    restore_database_keyed(database, source, Some(key))
+}
+
+fn restore_database_keyed(
+    database: &Path,
+    source: &Path,
+    key: Option<&[u8; 32]>,
+) -> Result<RestoreOutcome> {
     if !source.is_file() {
         return Err(KhemnoraError::NotFound(format!(
             "backup file {}",
@@ -260,8 +374,8 @@ pub fn restore_database(database: &Path, source: &Path) -> Result<RestoreOutcome
         }
     }
 
-    verify_backup(source)?;
-    let source_version = schema_version_of(source)?;
+    verify_path(source, key)?;
+    let source_version = schema_version_of(source, key)?;
     let latest = migrations::latest_version();
     if source_version > latest {
         return Err(KhemnoraError::Invalid(format!(
@@ -284,6 +398,13 @@ pub fn restore_database(database: &Path, source: &Path) -> Result<RestoreOutcome
         // while another connection holds the vault. A corrupt database that
         // cannot be checkpointed is still preserved intact and replaced.
         if let Ok(conn) = Connection::open(database) {
+            // A keyed checkpoint needs the key; an unreadable/corrupt vault is
+            // still preserved below.
+            if looks_encrypted(database).unwrap_or(false) {
+                if let Some(key) = key {
+                    let _ = configure_encryption(&conn, key);
+                }
+            }
             match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -356,28 +477,30 @@ pub fn restore_database(database: &Path, source: &Path) -> Result<RestoreOutcome
     }
 
     let temp = TempPath::new(unique_temp(database, "restore-tmp"));
-    fs::copy(source, temp.path())?;
-    verify_backup(temp.path())?;
-    fs::OpenOptions::new()
-        .write(true)
-        .open(temp.path())?
-        .sync_all()?;
+    let restored = (|| -> Result<i64> {
+        fs::copy(source, temp.path())?;
+        if key.is_some() {
+            restrict_file(temp.path());
+        }
+        verify_path(temp.path(), key)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(temp.path())?
+            .sync_all()?;
 
-    // Publish the verified copy over the (already preserved) vault.
-    let temp_path = temp.into_inner();
-    if let Err(err) = fs::rename(&temp_path, database) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err.into());
-    }
+        // Publish the verified copy over the (already preserved) vault.
+        fs::rename(temp.path(), database)?;
 
-    let migrated = (|| -> Result<i64> {
         let mut conn = Connection::open(database)?;
+        if let Some(key) = key {
+            configure_encryption(&conn, key)?;
+        }
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let outcome = migrations::apply(&mut conn)?;
         Ok(outcome.current_version)
     })();
 
-    match migrated {
+    match restored {
         Ok(schema_version) => Ok(RestoreOutcome {
             preserved,
             schema_version,

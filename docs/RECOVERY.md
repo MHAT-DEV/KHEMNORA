@@ -32,19 +32,49 @@ schema, refuses while another connection holds the vault, and rolls the previous
 vault back if the restored database cannot be migrated. Adding `--json` gives
 machine-readable output for every command.
 
+## Encrypted vaults
+
+When the vault has a key envelope, recovery commands unlock it first (OS
+credential store, `KHEMNORA_MASTER_KEY` or `KHEMNORA_RECOVERY_KEY`) and verify
+backups with the vault key. `recovery status` reports encryption and envelope
+state; if the vault cannot be unlocked it reports that instead of treating the
+database as corrupt.
+
+If an encryption migration was interrupted:
+
+```powershell
+khem vault status
+khem vault recover
+```
+
+`vault recover` restores the preserved original when the database is missing,
+promotes a pending envelope when the encrypted database was already published,
+or retires a pending envelope when the vault is still plaintext. It never
+deletes a database. If it reports that manual attention is needed, inspect the
+listed files before changing anything.
+
+An encrypted backup restored into a vault must use that vault's key. A backup
+from a different vault is rejected during verification, before anything is
+replaced. The restored audit history may be older than the signed checkpoint;
+`khem audit --verify` reports that as a truncation instead of silently
+accepting it.
+
 ## Data safety rules
 
 - Restoring a backup is **explicit**, never automatic. KHEMNORA never silently
   replaces newer valid user data with an older snapshot.
 - `recovery verify` opens the file read-only. An incomplete or corrupt backup is
   rejected, not treated as valid.
-- Restore writes the new database to a temporary file, verifies it, then swaps.
-  The previous vault (database plus WAL sidecars) is moved aside intact and
-  restored on failure.
+- Restore writes the new database to a temporary file, verifies it (with the
+  vault key when encrypted), then swaps. The previous vault (database plus WAL
+  sidecars) is moved aside intact and restored on failure.
 - Interrupted restores leave either the old vault or the preserved copy in
   place; they never leave the only valid copy half-overwritten.
 - Application rollback must not be used as an excuse to restore stale vault
   data. Database restore is a separate, user-confirmed decision.
+- Pre-encryption and pre-decryption copies are intentionally preserved and may
+  be plaintext or encrypted respectively. Deleting them is a separate user
+  action; secure deletion is not claimed.
 
 ## Application update recovery
 

@@ -2,6 +2,10 @@
 //!
 //! The FTS table, the content-hash ledger and the embedding table are derived
 //! data. They can always be rebuilt from `memories`.
+//!
+//! `index_dirty` is maintained by triggers in migration v5, so a pass reads
+//! only memories that changed since the last pass. A no-op reindex is a single
+//! indexed query instead of a whole-vault scan.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -15,11 +19,47 @@ use crate::now_rfc3339;
 
 /// Bump when the indexed text layout changes so stale hashes invalidate.
 const INDEX_FORMAT_VERSION: &str = "khemnora-index-v2";
+const META_MODEL: &str = "active_model";
+const META_FORMAT: &str = "index_format";
+
+/// Invalidate the derived index when the embedding model or index format
+/// changed. Reads at most two metadata rows, so the no-op path stays O(1).
+fn sync_index_settings(conn: &Connection, embedder: &dyn Embedder) -> Result<()> {
+    let stored = |key: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT value FROM index_meta WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    };
+    if stored(META_MODEL)?.as_deref() == Some(embedder.model_id())
+        && stored(META_FORMAT)?.as_deref() == Some(INDEX_FORMAT_VERSION)
+    {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO index_dirty (memory_id) SELECT id FROM memories",
+        [],
+    )?;
+    for (key, value) in [
+        (META_MODEL, embedder.model_id()),
+        (META_FORMAT, INDEX_FORMAT_VERSION),
+    ] {
+        conn.execute(
+            "INSERT INTO index_meta (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+    }
+    Ok(())
+}
 
 /// Summary of one indexing pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IndexReport {
-    /// Memories visited.
+    /// Memories examined in this pass (the dirty set, not the whole vault).
     pub memories_scanned: usize,
     /// FTS rows inserted or replaced because the content hash changed.
     pub fts_updated: usize,
@@ -31,7 +71,14 @@ impl Store {
     /// Incrementally synchronize FTS5 and local embeddings with authoritative
     /// memories. Only memories whose content hash changed are re-indexed.
     pub fn reindex(&mut self, embedder: &dyn Embedder) -> Result<IndexReport> {
+        // The common case after any search is "nothing changed". Return before
+        // opening a transaction at all, so a search on a large vault pays only
+        // three indexed reads, not a write-lock round trip.
+        if index_is_current(&self.conn, embedder)? {
+            return Ok(IndexReport::default());
+        }
         let tx = self.conn.transaction()?;
+        sync_index_settings(&tx, embedder)?;
         let report = index_all(&tx, embedder)?;
         tx.commit()?;
         Ok(report)
@@ -43,29 +90,47 @@ impl Store {
         tx.execute("DELETE FROM memory_fts", [])?;
         tx.execute("DELETE FROM search_index", [])?;
         tx.execute("DELETE FROM memory_embeddings", [])?;
+        tx.execute("DELETE FROM index_dirty", [])?;
+        tx.execute(
+            "INSERT INTO index_dirty (memory_id) SELECT id FROM memories",
+            [],
+        )?;
+        sync_index_settings(&tx, embedder)?;
         let report = index_all(&tx, embedder)?;
         tx.commit()?;
         Ok(report)
     }
 }
 
+/// True when the dirty set is empty and the stored embedding model and index
+/// format match, so a pass would do no work.
+fn index_is_current(conn: &Connection, embedder: &dyn Embedder) -> Result<bool> {
+    let stored = |key: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT value FROM index_meta WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    };
+    if stored(META_MODEL)?.as_deref() != Some(embedder.model_id())
+        || stored(META_FORMAT)?.as_deref() != Some(INDEX_FORMAT_VERSION)
+    {
+        return Ok(false);
+    }
+    let dirty: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM index_dirty)", [], |row| {
+        row.get(0)
+    })?;
+    Ok(!dirty)
+}
+
 /// One indexing pass over every memory (archived included) inside `conn`'s
 /// transaction. Returns how much derived data changed.
 fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> {
-    // FTS tables have no foreign keys, so rows for deleted memories linger.
-    conn.execute(
-        "DELETE FROM memory_fts WHERE memory_id NOT IN (SELECT id FROM memories)",
-        [],
-    )?;
-    // Rows without a ledger entry are stale derived data.
-    conn.execute(
-        "DELETE FROM memory_fts WHERE memory_id NOT IN (SELECT memory_id FROM search_index)",
-        [],
-    )?;
-
     // FTS5 `memory_id` is UNINDEXED, so deleting one memory at a time scans the
-    // whole FTS table and makes a full reindex quadratic. Collect changed rows
-    // here and replace them with one set-based delete and insert at the end.
+    // whole FTS table. Collect changed and removed rows and replace them with
+    // one set-based delete and insert at the end.
     conn.execute(
         "CREATE TEMP TABLE IF NOT EXISTS reindex_fts_pending (
             memory_id   TEXT PRIMARY KEY,
@@ -76,16 +141,33 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
         [],
     )?;
     conn.execute("DELETE FROM reindex_fts_pending", [])?;
+    conn.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS reindex_fts_removed (memory_id TEXT PRIMARY KEY)",
+        [],
+    )?;
+    conn.execute("DELETE FROM reindex_fts_removed", [])?;
+
+    let dirty: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT memory_id FROM index_dirty ORDER BY memory_id")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
 
     let mut report = IndexReport::default();
     let model = embedder.model_id();
     let now = now_rfc3339();
 
-    for id in memory_ids(conn)? {
+    for id in dirty {
+        report.memories_scanned += 1;
         let Some(memory) = read_memory(conn, &id)? else {
+            // Deleted memory: derived rows (except FTS) cascade; FTS is batched.
+            conn.execute(
+                "INSERT OR IGNORE INTO reindex_fts_removed (memory_id) VALUES (?1)",
+                [&id],
+            )?;
+            conn.execute("DELETE FROM index_dirty WHERE memory_id = ?1", [&id])?;
             continue;
         };
-        report.memories_scanned += 1;
         let content_hash = memory_content_hash(&memory);
 
         let indexed_hash: Option<String> = conn
@@ -149,8 +231,13 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
             )?;
             report.embeddings_updated += 1;
         }
+        conn.execute("DELETE FROM index_dirty WHERE memory_id = ?1", [&memory.id])?;
     }
 
+    conn.execute(
+        "DELETE FROM memory_fts WHERE memory_id IN (SELECT memory_id FROM reindex_fts_removed)",
+        [],
+    )?;
     conn.execute(
         "DELETE FROM memory_fts WHERE memory_id IN (SELECT memory_id FROM reindex_fts_pending)",
         [],
@@ -161,19 +248,9 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
         [],
     )?;
     conn.execute("DELETE FROM reindex_fts_pending", [])?;
+    conn.execute("DELETE FROM reindex_fts_removed", [])?;
 
     Ok(report)
-}
-
-/// All memory ids, deterministically ordered.
-fn memory_ids(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT id FROM memories ORDER BY id")?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    let mut ids = Vec::new();
-    for row in rows {
-        ids.push(row?);
-    }
-    Ok(ids)
 }
 
 /// Stable digest of everything this module indexes for one memory: kind,
@@ -325,7 +402,7 @@ mod tests {
         assert_eq!(
             second,
             IndexReport {
-                memories_scanned: 3,
+                memories_scanned: 0,
                 fts_updated: 0,
                 embeddings_updated: 0,
             }
@@ -352,7 +429,7 @@ mod tests {
         assert_eq!(
             report,
             IndexReport {
-                memories_scanned: 2,
+                memories_scanned: 1,
                 fts_updated: 1,
                 embeddings_updated: 1,
             }
@@ -449,7 +526,7 @@ mod tests {
         assert_eq!(
             store.reindex(&embedder).unwrap(),
             IndexReport {
-                memories_scanned: 2,
+                memories_scanned: 0,
                 fts_updated: 0,
                 embeddings_updated: 0,
             }
@@ -497,7 +574,7 @@ mod tests {
         assert_eq!(
             store.reindex(&small).unwrap(),
             IndexReport {
-                memories_scanned: 2,
+                memories_scanned: 0,
                 fts_updated: 0,
                 embeddings_updated: 0,
             }

@@ -22,8 +22,33 @@ tag that does not.
 - Schema migration v4: index-only performance indexes for active listing,
   filters, temporal lookups, tag joins, link-type scans and relationship
   provenance. Rollback is a plain `DROP INDEX`.
+- Encrypted vaults: SQLCipher-compatible storage through SQLite3 Multiple
+  Ciphers, a root secret wrapped by an OS-credential master key and a recovery
+  key, domain-separated database/audit keys, encrypted WAL and backups,
+  memory-only temporary storage, key rotation, recovery-key replacement and
+  explicit plaintext migration/decryption with preserved originals.
+- `khem vault status|encrypt|decrypt|recover|rotate|verify`.
+- MCP client identities: per-client random tokens stored as SHA-256 hashes,
+  capability grants, expiry, revocation, rotation, task attribution and
+  immediate revalidation for open sessions. `khem auth client
+  create|list|rotate|revoke|grant`.
+- Tamper-evident audit chain: canonical versioned records, SHA-256 chaining,
+  chain-head compare-and-set, HMAC-SHA256 checkpoints stored in the database and
+  in an external file, verification and JSON Lines export.
+- Schema migration v5: audit chain columns and tables, MCP clients, index dirty
+  set triggers, index metadata.
 
 ### Changed
+
+- `khem mcp` now requires a client token; authenticated capability checks are
+  deny-by-default. `KHEMNORA_MCP_LEGACY_ALLOW_ALL=1` is an explicit legacy
+  opt-in.
+- Incremental indexing is dirty-set driven: a no-op reindex is O(1) instead of
+  scanning the vault, and embedding-model changes invalidate the index through
+  stored metadata.
+- Hybrid retrieval searches FTS and cue matches across the whole filtered
+  scope, so exact matches are not lost when the vault exceeds the candidate
+  pool.
 
 - Chinese, Japanese and Korean text is bigram-indexed for FTS like Thai, so
   unsegmented scripts match substrings without a dictionary.

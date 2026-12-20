@@ -4,6 +4,14 @@ The desktop app is Tauri 2 + React + TypeScript. Preferences live in the webview
 `localStorage` (not the vault), so they survive restarts and never modify
 authoritative knowledge.
 
+## Vault access
+
+The desktop backend opens the same vault as the CLI, including encrypted vaults.
+It unlocks through the OS credential store automatically; when that entry is
+unavailable, set `KHEMNORA_MASTER_KEY` or `KHEMNORA_RECOVERY_KEY` before
+launching. The GUI has no recovery-key prompt yet, and it never receives a key
+over the webview boundary.
+
 ## Brand assets
 
 - Master emblem: `apps/desktop/src-tauri/icons/khemnora-icon.svg` (geometric

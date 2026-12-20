@@ -1,114 +1,149 @@
 # KHEMNORA
 
-**Local-first AI Memory & Knowledge OS, written in Rust.**
+**Local-first AI memory and knowledge OS, written in Rust.**
 
 KHEMNORA is a standalone memory and knowledge system shared by humans and AI
-agents. It is self-contained: it owns the complete knowledge lifecycle -
-storage, memory, retrieval, relationships, knowledge graphs, consolidation,
-context assembly and agent integration - with its own storage format,
-terminology and architecture.
+agents. It owns the whole knowledge lifecycle - storage, memory, retrieval,
+relationships, knowledge graphs, consolidation, context assembly and agent
+integration - and runs entirely on your machine against one SQLite vault. The
+CLI, MCP server, Agent API and desktop application share the same Rust core and
+the same database.
 
-Everything runs locally on Windows 10/11 against one SQLite vault. The CLI, MCP
-server, Agent API and desktop application all use the same Rust core and the
-same database.
+There is no mandatory external service, no telemetry and no listening socket.
+Optional AI providers are exactly that: optional.
 
-## Key capabilities
+## Design principles
 
-- **Persistent memory** with stable ids, tags, cue anchors, confidence,
-  verification status, importance, temporal validity and full revision history.
-- **Memory lifecycle**: capture, extraction, validation, linking, consolidation,
-  update, archival and explicit deletion - with original evidence preserved.
-- **Knowledge graph**: entities with aliases, typed relationships, memory-entity
-  links, breadth-first traversal, duplicate detection, contradiction candidates
-  and graph consistency validation.
-- **Hybrid retrieval**: SQLite FTS5/BM25, dense vector similarity, cue anchors,
-  metadata filters, temporal filtering and graph expansion, fused with
-  reciprocal rank fusion. Chinese, Japanese, Korean and Thai unsegmented runs
-  are bigram-indexed for dictionary-free substring matching.
-- **Context assembly**: task-aware, budgeted context with progressive retrieval,
-  deduplication, sentence-aware compression and source traceability. Context is
-  assembled per task; the whole knowledge base is never injected.
-- **Token accounting**: a documented heuristic tokenizer with a `Tokenizer`
-  adapter seam for exact model tokenizers. Estimates are labelled as estimates.
-- **Handoff packages**: compact continuation briefs with goal, constraints,
-  decisions, open questions, next steps and evidence.
-- **Memory intelligence**: temporal validity with superseded facts kept as
-  history, evidence-calibrated confidence, explainable utility/freshness
-  scoring, advisory decay that never deletes, near-duplicate and contradiction
-  detection, and provenance-complete synthesis.
-- **Agent integration**: an MCP server over stdio with per-tool capability
-  permissions (`read`, `search`, `create`, `update`, `delete`, `admin`), a
-  reusable Agent Skill, and an `AgentApi` that enforces deduplication,
-  provenance and verified writes.
-- **Optional AI services**: OpenAI-compatible providers can propose memory
-  extraction, summaries, relationships, contradiction analyses and consolidation
-  plans. Deterministic operations never require an LLM.
-- **Windows desktop app**: Tauri 2 + React + TypeScript with ten views - Dashboard,
-  Memory Explorer, Knowledge Browser, Search, Graph, Timeline, Context Builder,
-  Projects, Agent Activity and Settings.
-- **Desktop appearance and language**: Light, Dark and System themes (live Windows
-  appearance detection, no startup flash), and English, Thai, Japanese, Korean,
-  Simplified Chinese, Spanish, German, French or System language, switchable
-  immediately in Settings.
-- **GitHub update channel**: Stable and Beta channels backed by GitHub Releases,
-  with signed Tauri updater artifacts, download progress, explicit install
-  consent and no forced restart.
-- **Supervised updates and rollback**: before a Windows update installs, the
-  application snapshots its installation and starts an independent supervisor.
-  The supervisor verifies the new version's startup health, restores the
-  previous binaries on failure, resumes after a reboot and blocks a repeated
-  bad update. Recovery state is separate from the vault.
-- **Independent recovery**: `khem recovery` inspects vault integrity, verifies
-  backups, restores a selected verified backup while preserving the replaced
-  vault, exports diagnostics without needing the desktop app, and reports or
-  repairs application update transactions with `khem recovery app`.
-- **Local-first security**: no telemetry, no listening sockets, credentials from
-  the environment, audited writes, atomic verified backups, a restore that
-  preserves the replaced vault, and explicit confirmation for destructive
-  operations.
+- **Local-first.** Knowledge lives in one vault you own and can copy. The
+  product works offline; network AI is opt-in.
+- **One authority, rebuildable derivatives.** `documents` and `memories` are
+  authoritative. FTS rows, embeddings and the content-hash ledger can always be
+  rebuilt with `khem index --rebuild`.
+- **Provenance before deletion.** Corrections create revisions, merges archive
+  the source, supersession keeps the old fact as history, and permanent deletes
+  require explicit confirmation and are audited.
+- **Explicit boundaries.** Storage access, MCP capabilities, vault keys and
+  audit records each have their own enforced boundary, not just a UI rule.
+- **Evidence over claims.** Performance, encryption and security statements are
+  backed by tests and reproducible harnesses, including the ones that did not
+  reach their target.
+
+## Capabilities
+
+### Memory architecture and lifecycle
+
+Memories carry stable UUIDs, kind, tags, cue anchors, confidence, verification
+status, importance, temporal validity, metadata and full revision history.
+Capture, extraction, validation, linking, consolidation, update, archive and
+explicit deletion are separate operations. Original evidence is preserved.
+
+### Knowledge graph
+
+Entities with aliases and typed relationships, memory-entity links,
+breadth-first traversal, duplicate detection, contradiction candidates and
+consistency validation.
+
+### Hybrid retrieval
+
+SQLite FTS5/BM25, dense vector similarity, cue anchors, metadata and temporal
+filters, and graph expansion are fused with reciprocal rank fusion. Thai,
+Chinese, Japanese and Korean unsegmented runs are bigram-indexed for
+dictionary-free substring matching. Lexical and cue matches are searched across
+the whole filtered scope, so an exact match is never lost just because the vault
+grew past the recency-bounded candidate pool.
+
+### Context and handoff
+
+Task-aware, budgeted context assembly with progressive retrieval,
+deduplication, sentence-aware compression and source traceability. Handoff
+packages carry goal, constraints, decisions, open questions, next steps and
+evidence.
+
+### Memory intelligence
+
+Temporal validity, evidence-calibrated confidence, explainable utility and
+freshness scoring, advisory decay that never deletes, near-duplicate and
+contradiction detection, and provenance-complete synthesis.
+
+### Agent integration
+
+An MCP server over stdio (JSON-RPC 2.0) with 18 tools, per-client identities,
+per-tool capabilities (`read`, `search`, `create`, `update`, `delete`, `admin`),
+audited denials, and a reusable Agent Skill. The `AgentApi` enforces
+deduplication, provenance and verified writes.
+
+### Security
+
+- **Encrypted vault.** SQLCipher-compatible encrypted SQLite through SQLite3
+  Multiple Ciphers: AES-256-CBC with HMAC-SHA512 authentication under SQLCipher 4
+  settings. Pages, indexes, FTS content, revisions and metadata are encrypted.
+  WAL pages are encrypted; temporary storage is memory-only.
+- **Key lifecycle.** A random root secret is wrapped by a master key held in the
+  OS credential store and by a user-held recovery key. Database and audit keys
+  are derived with domain separation. Rotation, recovery-key replacement and
+  encrypted backup/restore are built in.
+- **MCP identity and authorization.** Each client has its own high-entropy
+  bearer token, stored only as a SHA-256 hash. Capabilities are checked at the
+  service boundary, revocation and permission changes apply to open sessions,
+  and denied operations are audited.
+- **Tamper-evident audit.** A SHA-256 hash chain over canonical records plus an
+  HMAC-protected checkpoint kept outside the database, so modification,
+  reordering and covered truncation are detectable.
+
+The threat model and its limits are documented in [`SECURITY.md`](SECURITY.md).
+
+### Desktop application
+
+Tauri 2 + React + TypeScript with ten views - Dashboard, Memory Explorer,
+Knowledge Browser, Search, Graph, Timeline, Context Builder, Projects, Agent
+Activity and Settings - plus Light/Dark/System themes and eight languages
+(English, Thai, Japanese, Korean, Simplified Chinese, Spanish, German, French)
+or System language.
+
+### Updates and recovery
+
+GitHub Releases-backed Stable and Beta channels with signed updater artifacts,
+explicit install consent, supervised Windows updates with rollback, and
+independent `khem recovery` tooling for the vault and the application.
 
 ## Architecture
 
 ```
 ┌────────────────────── interfaces ──────────────────────┐
-│  CLI (`khem`)   MCP server   Agent API   Desktop UI │
+│  CLI (`khem`)   MCP server   Agent API   Desktop UI     │
 └───────────────────────────┬────────────────────────────┘
                             │ one Rust core
                   ┌─────────▼──────────┐
                   │   khemnora-core   │
-                  │  Store, memory,   │
+                  │  store, memory,   │
                   │  graph, retrieval,│
-                  │  context, handoff │
+                  │  context, vault,  │
+                  │  auth, audit      │
                   └─────────┬──────────┘
                             │
               ┌─────────────▼─────────────┐
-              │      SQLite vault         │
-              │ authoritative knowledge   │
-              │ + rebuildable indexes     │
+              │  encrypted SQLite vault   │
+              │  authoritative knowledge  │
+              │  + rebuildable indexes    │
               └───────────────────────────┘
 ```
-
-Authoritative knowledge lives in `documents` and `memories`. Tags, source
-links, revision snapshots and the audit log sit alongside it. FTS rows,
-embeddings and the content-hash ledger are derived data and can always be
-rebuilt with `khem index --rebuild`.
 
 ### Repository layout
 
 ```
 crates/
-  khemnora-core/   Memory model, SQLite storage, search, graph, context, MCP, AI
-    migrations/    Versioned SQL schema
-    src/           intelligence (temporal/scoring/decay), security (capabilities)
-  khemnora-cli/    `khem` command line interface
+  khemnora-core/     Memory model, storage, retrieval, graph, context, MCP,
+                     vault encryption, MCP auth and audit chain
+    migrations/      Versioned SQL schema (v1..v5)
+  khemnora-cli/      `khem` command line interface
+  khemnora-sqlite/   SQLCipher-compatible encrypted SQLite native library
+  khemnora-supervisor/  Windows update supervisor and rollback
 apps/
-  desktop/         Tauri 2 + React + TypeScript desktop application
-    src/           React UI (10 views, Vitest tests)
-    src-tauri/     Tauri backend commands over khemnora-core
+  desktop/           Tauri 2 + React + TypeScript desktop application
 skills/
-  khemnora/        Reusable Agent Skill (SKILL.md)
-docs/              Release notes and known limitations
-scripts/           Windows release packaging
+  khemnora/          Reusable Agent Skill
+docs/                Phase reports, encryption, recovery, updates, limitations
+scripts/             Windows release packaging
 ```
 
 ## Technology stack
@@ -116,67 +151,63 @@ scripts/           Windows release packaging
 | Layer | Technology |
 | --- | --- |
 | Core engine | Rust (stable, edition 2021) |
-| Storage | SQLite via `rusqlite` (bundled), FTS5, WAL |
-| Vectors | Local deterministic feature-hashing embeddings, stored as f32 BLOBs |
+| Storage | SQLite via `rusqlite`, encrypted by SQLite3 Multiple Ciphers, FTS5, WAL |
+| Vectors | Local deterministic feature-hashing embeddings stored as f32 BLOBs |
 | Desktop shell | Tauri 2 |
 | Desktop UI | React 18, TypeScript, Vite |
 | Agent integration | MCP over stdio (JSON-RPC 2.0), CLI, Agent Skill |
-| AI providers | Optional OpenAI-compatible HTTP APIs (OpenAI, Ollama, LM Studio, vLLM) |
-| Platform | Windows 10/11, UTF-8, Thai and English |
+| AI providers | Optional OpenAI-compatible HTTP APIs |
+| Platform | Windows 10/11; the Rust core is portable, other platforms are not release-verified |
+
+## Supported platforms and prerequisites
+
+- **Windows 10/11 x64** is the supported release platform. WebView2 is required
+  for the desktop app (present on current Windows).
+- **Rust** stable with the MSVC toolchain, **Node.js 20+** and npm to build from
+  source.
+- No network connection is required at runtime. AI features need a reachable
+  OpenAI-compatible endpoint.
 
 ## Installation
 
 ### Prebuilt Windows release
 
-Download the latest artifacts from GitHub Releases (or build them locally into
-`dist/release/`):
+Download the latest artifacts from GitHub Releases, or build them locally into
+`dist/release/`:
 
-- `KHEMNORA_0.1.0_x64_en-US.msi` - Windows installer
-- `KHEMNORA_0.1.0_x64-setup.exe` - NSIS installer
+- `KHEMNORA_<version>_x64_en-US.msi` - Windows installer
+- `KHEMNORA_<version>_x64-setup.exe` - NSIS installer
 - `khem.exe` - portable CLI
 - `khemnora-desktop.exe` - portable desktop app
 
-The desktop application needs Microsoft WebView2 (included in current Windows
-10/11). The installers are **not code-signed**, so Windows SmartScreen may warn.
+Installers are not code-signed, so Windows SmartScreen may warn.
 
 ### Build from source
 
-Prerequisites: Rust stable with the MSVC toolchain, Node.js 20+, and WebView2 for
-running the desktop app.
-
 ```powershell
-# Rust workspace (core, CLI, desktop backend)
 cargo build --workspace
 
-# Desktop frontend
 cd apps/desktop
 npm install
-
-# Run the desktop app
 npm run tauri dev
 
-# Package a Windows release (installers + portable executables)
+# Package a Windows release
 cd ../..
 pwsh -File scripts/package-windows.ps1
 ```
 
-## Usage
+## Quick start
 
 The vault defaults to `%APPDATA%\KHEMNORA`; override it with `--vault <dir>` or
-the `KHEMNORA_VAULT` environment variable.
+`KHEMNORA_VAULT`.
 
 ```powershell
-# Create the vault, config and database
+# Create an encrypted vault. The recovery key is printed once.
 khem init
 
 # Store and retrieve memories
 khem mem add semantic "SQLite WAL lets readers run during a write" --tag sqlite --verification user_provided
 khem mem list --kind semantic
-khem mem search SQLite
-khem mem get <memory-id> --revisions --sources
-
-# Index and hybrid search
-khem index
 khem search "how does WAL work" --tag sqlite --limit 5
 
 # Context and handoff for an LLM task
@@ -187,142 +218,211 @@ khem handoff "continue the storage work" --budget 800
 khem entity add SQLite --type database
 khem rel add <from-entity-id> used_by <to-entity-id> --confidence 0.9
 khem graph show <entity-id> --depth 2
-khem graph validate
 
 # Operations
 khem stats
-khem audit --limit 20
+khem audit --verify
 khem backup --to D:\backups\khemnora.db
 khem recovery status
-khem recovery verify D:\backups\khemnora.db
-khem recovery app status
-khem restore --from D:\backups\khemnora.db --yes   # keeps the replaced vault
 ```
 
 Every command accepts `--json` for machine-readable output.
 
-### MCP integration
+**Keep the recovery key.** The master key lives in Windows Credential Manager
+(or `KHEMNORA_MASTER_KEY` for headless use). If the credential entry is lost,
+the recovery key is the only way back into the vault.
+
+## Vault encryption and key lifecycle
+
+New vaults created by `khem init` are encrypted. Older plaintext vaults keep
+working until migrated explicitly.
 
 ```powershell
+khem vault status
+khem vault encrypt --yes          # preserves original + verified backup
+khem vault recover               # after an interrupted migration
+khem vault rotate                # new master key in the OS credential store
+khem vault rotate --new-recovery # also prints a new recovery key once
+khem vault verify                # database + audit chain
+khem vault decrypt --yes         # remove encryption at rest (dangerous)
+```
+
+Key sources, in order: `KHEMNORA_RECOVERY_KEY` (hex or grouped hex),
+`KHEMNORA_MASTER_KEY` (hex), then the OS credential store. Keys are never
+written to `config.toml`, SQLite, logs or command arguments.
+
+Backups of an encrypted vault are encrypted with the same key. Restore verifies
+the key before replacing anything and preserves the replaced vault.
+
+## MCP authentication and authorization
+
+```powershell
+# Register a client. The token is printed once and stored only as a hash.
+khem auth client create --name assistant --capabilities read,search
+
+$env:KHEMNORA_MCP_TOKEN = "<token>"
 khem mcp
 ```
 
-Runs an MCP server (JSON-RPC 2.0 over stdio) exposing 18 tools: search, recall,
-context assembly, source reading, relationship/graph/temporal queries, memory
-create/update/correct/merge/archive/delete, project context, task handoff, index
-maintenance, audit and vault stats. Destructive deletion requires
-`confirm: true`. `KHEMNORA_MCP_CAPABILITIES` (for example `read,search`) restricts
-the server to a capability subset; without it every capability is allowed.
+- `khem mcp` **requires** a valid token. Without one it refuses to start.
+- `KHEMNORA_MCP_TOKEN_FILE` reads the token from a protected file instead of
+  the environment.
+- `KHEMNORA_MCP_CAPABILITIES` is an additional server-side ceiling.
+- `KHEMNORA_MCP_TASK` records a task identity with every operation.
+- `KHEMNORA_MCP_LEGACY_ALLOW_ALL=1` is a deliberate, unaudited legacy opt-in for
+  unauthenticated local sessions.
 
-### Agent Skill
+Manage clients with `khem auth client list`, `rotate`, `revoke --yes` and
+`grant --capabilities ...`. Revocation and capability changes are re-read on
+every operation, so they apply to already open sessions.
 
-[`skills/khemnora/SKILL.md`](skills/khemnora/SKILL.md) is a reusable Agent Skill
-that teaches an agent to retrieve narrowly, reuse memory, preserve provenance,
-verify writes and treat stored content as untrusted data.
+## Audit integrity
 
-### Optional AI provider
+```powershell
+khem audit                      # recent entries
+khem audit --verify             # hash chain + signed checkpoint
+khem audit --checkpoint         # sign the current head
+khem audit --export audit.jsonl # full chain as JSON Lines
+```
 
-AI features are off by default. Add an `[ai]` section to the vault
-`config.toml` and set the API key in the environment (never in the file):
+Each record chains the previous record's SHA-256 hash over a canonical,
+versioned encoding. The checkpoint is HMAC-protected with a key derived from
+the vault root secret and stored both in the database and in
+`audit.checkpoint` next to it. Checkpoints are written only by an explicit
+`khem audit --checkpoint`, which first verifies the chain and refuses to
+overwrite a checkpoint that disagrees with it. Automatic startup refresh was
+deliberately removed: re-signing a rewritten chain would erase the evidence.
+
+## Backup, restore and recovery
+
+```powershell
+khem backup --to D:\backups\khemnora.db
+khem recovery verify D:\backups\khemnora.db
+khem restore --from D:\backups\khemnora.db --yes   # keeps the replaced vault
+khem recovery status
+khem recovery diagnose --to diagnostics.json
+```
+
+Backups are consistent snapshots, verified with integrity and foreign-key
+checks, and never overwrite an existing file. Restore refuses while another
+connection holds the vault, preserves the replaced database, and rolls back if
+the restored copy cannot be migrated. See
+[`docs/RECOVERY.md`](docs/RECOVERY.md).
+
+## Configuration
+
+`config.toml` in the vault directory holds only non-secret settings:
 
 ```toml
+vault_dir = "C:\\Users\\you\\AppData\\Roaming\\KHEMNORA"
+default_actor = "cli"
+
 [ai]
 provider = "openai-compatible"
 base_url = "http://localhost:11434/v1"
 model = "llama3.2"
 ```
 
-```powershell
-$env:KHEMNORA_API_KEY = "..."   # only when the endpoint needs a key
-khem ai extract "notes to turn into memories"
-khem ai summarize <memory-id> --save
-khem ai suggest-relations
-khem ai contradictions
-khem ai consolidate <tag>
-```
+The AI API key comes from `KHEMNORA_API_KEY` at runtime, never from this file.
+Vault keys come from the OS credential store, `KHEMNORA_MASTER_KEY` or
+`KHEMNORA_RECOVERY_KEY`.
 
-## Testing and verification
+## Desktop application
+
+The desktop app uses the same core and vault. Run `npm run tauri dev` in
+`apps/desktop`, or install a packaged build. It needs an unlocked vault: the OS
+credential store is used automatically, otherwise set `KHEMNORA_MASTER_KEY` or
+`KHEMNORA_RECOVERY_KEY` before launching.
+
+## Updates and releases
+
+The update channel is documented in [`docs/UPDATES.md`](docs/UPDATES.md) and the
+release process in [`docs/RELEASE.md`](docs/RELEASE.md). Stable and Beta
+channels are backed by GitHub Releases. Windows updates are supervised: the
+application snapshots its installation, verifies startup health, and restores
+the previous binaries on failure or reboot. No Stable release is published
+automatically.
+
+## Development
 
 ```powershell
+cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 
 cd apps/desktop
+npm install
 npm test
 npm run build
 ```
 
-Verified results for the current tree:
+Architecture rules: interfaces share `khemnora-core`; derived data stays
+rebuildable; migrations are forward-only and versioned; never weaken
+confirmation, validation or audit requirements.
 
-- **274 Rust tests** and **30 frontend tests** pass; Clippy and rustfmt are
-  clean; the TypeScript/Vite production build succeeds.
-- Retrieval quality harness: recall 1.00 across 7 ground-truth queries at k=5;
-  context assembly used 32% of the corpus tokens at a 400-token budget. Ranked
-  metrics (Recall@k, MRR, NDCG@k) are covered by reproducible tests.
-- 1,000-memory performance harness: search median 21 ms, p95 68 ms; first
-  reindex 728 ms; verified backup 57 ms.
-- 100,000-memory stress harness (debug build, this machine): exit 0, 168 s wall,
-  insert 108.3 s, first reindex 39.6 s, search p50 1.15 s, p95/p99 1.32 s,
-  backup 7.9 s, peak working set 18.7 MB.
-- Reindex batching cut a 20,000-memory first reindex from 98.2 s to 7.2 s.
-- Migration v1→v4 and v2→v4 upgrades, v3→v4 index migration, backup/restore,
-  and WAL-concurrent backup are covered by tests.
-- Supervisor rollback is covered by process-level tests: commit, crash rollback,
-  hung-process termination, wrong-version rejection, tampered-snapshot refusal,
-  concurrency lock, cancel-before-install, blocked retry and vault preservation.
-- Windows release packaging (`scripts/package-windows.ps1 -SkipTests`) produced
-  the CLI, desktop executable, MSI and NSIS installer in `dist/release/`.
-- The desktop GUI is verified by its production build, component tests and Rust
-  backend tests; it has **not** been interactively verified in this environment.
-- The GitHub release workflow and a signed update installation have **not**
-  been executed end to end; see [`docs/UPDATES.md`](docs/UPDATES.md).
-- AI providers are tested against a local HTTP stub, not a live service.
+## Testing and benchmark methodology
 
-## Security
+The Phase 9 benchmark harness is ignored by default and parameterized:
 
-See [`SECURITY.md`](SECURITY.md) for the threat model, findings and accepted
-risks. Core controls: local-only operation, no telemetry, environment-based
-credentials, API-key redaction, prompt-injection framing of untrusted content,
-audited writes, verified non-overwriting backups, and explicit confirmation for
-destructive operations.
+```powershell
+# 100K memories, 5 repeats per query, plaintext vault
+pwsh -File scripts/benchmark.ps1 -Memories 100000 -Repeats 5
+
+# Encrypted vault at 10K
+pwsh -File scripts/benchmark.ps1 -Memories 10000 -Encrypted
+
+# The explicit 1M attempt
+pwsh -File scripts/benchmark.ps1 -Memories 1000000 -TempRoot G:\tmp\khem-bench
+```
+
+The script sets `KHEMNORA_BENCH_MEMORIES`, `KHEMNORA_BENCH_REPEATS`,
+`KHEMNORA_BENCH_ENCRYPTED` and `KHEMNORA_BENCH_MODEL_SWITCH`, then runs the
+ignored `scale_stress_harness` test in release mode.
+
+It generates clearly synthetic multilingual data (English, Thai, Chinese,
+mixed), short and long memories, repeated and ambiguous terms, temporal fields,
+tags and graph links. It reports insert throughput, first/no-op/incremental
+reindex, hybrid search p50/p95/p99 over repeated queries, rerank and graph
+latency, Recall@5/10, MRR, NDCG@10 against known needles, integrity-check and
+backup duration, database size and process memory.
+
+Measured results, hardware and every failed or incomplete target are recorded
+in [`docs/PHASE9.md`](docs/PHASE9.md). Numbers are never extrapolated: a size
+that did not run is reported as not run.
 
 ## Known limitations
 
 See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 
+- Dense retrieval still scans stored vectors; no ANN index is enabled yet.
+- Lexical hashing embeddings, not neural embeddings; the `Embedder` seam is the
+  adapter point.
 - Heuristic token counting (no bundled exact model tokenizer).
-- Lexical hashing embeddings, not neural embeddings; no ANN index yet.
-- No encryption at rest, no OS keyring, no MCP authentication beyond the OS user;
-  MCP capability permissions are opt-in and default to allow-all.
-- The update channel and release workflow are implemented but the signed
-  install path has not been exercised end to end; the first updater release
-  must be installed manually. Translations are AI-generated first passes, not
-  native-reviewed.
-- Installers are unsigned; no live AI-provider verification; GUI not
-  interactively verified here.
-
-Desktop specifics are documented in [`docs/DESKTOP.md`](docs/DESKTOP.md)
-(themes and languages), [`docs/UPDATES.md`](docs/UPDATES.md) (update channel,
-signing and release process) and [`docs/RECOVERY.md`](docs/RECOVERY.md)
-(independent vault and application recovery).
+- Interactive desktop behavior is verified by builds and tests, not by hand in
+  every environment.
+- Installers are unsigned; translations are AI-generated first passes.
+- Audit protection cannot stop an attacker who controls every key, checkpoint
+  and backup; see the documented threat model.
 
 ## Roadmap
 
-The seven-phase development plan in [`planned.md`](planned.md) is complete:
-core storage, memory lifecycle and graph, hybrid retrieval, context assembly,
-agent integration, desktop Knowledge OS, and evaluation/hardening/release.
-Phase 8 advanced memory intelligence, ranked retrieval evaluation, MCP
-capability permissions and query-index scalability; see
-[`docs/PHASE8.md`](docs/PHASE8.md). Future work is tracked by the known
-limitations above.
+The seven-phase plan in [`planned.md`](planned.md) is complete: core storage,
+memory lifecycle and graph, hybrid retrieval, context assembly, agent
+integration, desktop Knowledge OS, and evaluation/hardening/release. Phase 8
+added memory intelligence, ranked retrieval evaluation, MCP capability
+permissions and query-index scalability ([`docs/PHASE8.md`](docs/PHASE8.md)).
+Phase 9 adds encrypted vaults and key lifecycle, MCP client identity and
+authorization, tamper-evident audit, and the million-memory benchmark harness
+([`docs/PHASE9.md`](docs/PHASE9.md)). Next work is driven by the measured
+limitations: neural embeddings, ANN only if dense-scan evidence justifies it, an
+in-app recovery-key prompt, and OS keyring support outside Windows.
 
 ## Contributing
 
 Issues and pull requests are welcome. Before submitting:
 
-1. Run the full verification set above (Rust tests, Clippy, rustfmt, frontend
-   tests and build).
+1. Run the full verification set above.
 2. Keep the architecture rule: interfaces share `khemnora-core`; derived data
    stays rebuildable.
 3. Preserve provenance and never weaken confirmation, validation or audit

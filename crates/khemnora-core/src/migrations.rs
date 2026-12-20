@@ -32,6 +32,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "phase8_indexes",
         sql: include_str!("../migrations/0004_phase8_indexes.sql"),
     },
+    Migration {
+        version: 5,
+        name: "phase9_security_audit",
+        sql: include_str!("../migrations/0005_phase9_security_audit.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.

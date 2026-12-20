@@ -17,9 +17,9 @@ use crate::error::{KhemnoraError, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
-    /// Read records, sources, graph and context.
+    /// Read records, sources and graph.
     Read,
-    /// Run retrieval over stored knowledge.
+    /// Run retrieval over stored knowledge, including context assembly.
     Search,
     /// Create memories and documents.
     Create,
@@ -148,8 +148,10 @@ impl PermissionPolicy {
 }
 
 impl Default for PermissionPolicy {
+    /// Deny by default. A caller that wants the historical allow-all behavior
+    /// must ask for [`PermissionPolicy::allow_all`] explicitly.
     fn default() -> Self {
-        Self::allow_all()
+        Self::none()
     }
 }
 

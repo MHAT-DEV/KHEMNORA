@@ -48,7 +48,7 @@ fn reindex_is_incremental_across_calls() {
     assert_eq!(
         second,
         IndexReport {
-            memories_scanned: 3,
+            memories_scanned: 0,
             fts_updated: 0,
             embeddings_updated: 0,
         }

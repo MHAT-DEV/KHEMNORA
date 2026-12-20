@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -54,10 +55,19 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Show the audit log
+    /// Show, verify, checkpoint or export the audit log
     Audit {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Verify the hash chain and the signed checkpoint
+        #[arg(long)]
+        verify: bool,
+        /// Sign a checkpoint of the current audit head
+        #[arg(long)]
+        checkpoint: bool,
+        /// Export the full chain as JSON Lines
+        #[arg(long)]
+        export: Option<PathBuf>,
     },
     /// Refresh derived search indexes (FTS5 + local embeddings)
     Index {
@@ -166,6 +176,81 @@ enum Command {
     /// Inspect, diagnose and restore the vault without the normal app
     #[command(subcommand)]
     Recovery(RecoveryCommand),
+    /// Vault encryption, key lifecycle and migration
+    #[command(subcommand)]
+    Vault(VaultCommand),
+    /// MCP client identities, credentials and capabilities
+    #[command(subcommand)]
+    Auth(AuthCommand),
+}
+
+#[derive(Subcommand)]
+enum VaultCommand {
+    /// Show encryption state, envelope and checkpoint presence
+    Status,
+    /// Encrypt an existing plaintext vault (keeps the original and a backup)
+    Encrypt {
+        /// Confirm creating an encrypted vault and printing a recovery key
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Decrypt the vault back to a plaintext database (dangerous)
+    Decrypt {
+        /// Confirm removing encryption at rest
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Recover from an interrupted encryption migration
+    Recover,
+    /// Rotate the master key stored in the OS credential store
+    Rotate {
+        /// Also issue a new recovery key and print it once
+        #[arg(long)]
+        new_recovery: bool,
+    },
+    /// Verify the database and the audit chain
+    Verify,
+}
+
+#[derive(Subcommand)]
+enum AuthCommand {
+    /// Manage MCP clients
+    #[command(subcommand)]
+    Client(AuthClientCommand),
+}
+
+#[derive(Subcommand)]
+enum AuthClientCommand {
+    /// Register a client and print its token once
+    Create {
+        #[arg(long)]
+        name: String,
+        /// Comma-separated capabilities: read,search,create,update,delete,admin
+        #[arg(long, value_delimiter = ',')]
+        capabilities: Vec<String>,
+        /// RFC 3339 expiry instant
+        #[arg(long)]
+        expires_at: Option<String>,
+        /// Restrict the client to one task identity
+        #[arg(long)]
+        task_scope: Option<String>,
+    },
+    /// List clients (never prints tokens)
+    List,
+    /// Replace a client token; the old token stops working immediately
+    Rotate { client: String },
+    /// Revoke a client; open sessions lose access on their next operation
+    Revoke {
+        client: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Replace a client's capability grants
+    Grant {
+        client: String,
+        #[arg(long, value_delimiter = ',', required = true)]
+        capabilities: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -536,7 +621,11 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
 
     match action {
         RecoveryCommand::Status => {
-            let (info, database_error) = inspect_database(&database);
+            let key = unlock_if_encrypted(config)
+                .ok()
+                .flatten()
+                .map(|vault| vault.db_key());
+            let (info, database_error) = inspect_database_maybe(&database, key.as_deref());
             let preserved = preserved_vaults(vault_dir);
             let status = serde_json::json!({
                 "vault": vault_dir,
@@ -584,7 +673,9 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
             }
         }
         RecoveryCommand::Verify { path } => {
-            let info = khemnora_core::backup::inspect_database(path)?;
+            let vault = unlock_if_encrypted(config)?;
+            let key = vault.as_ref().map(|vault| vault.db_key());
+            let info = khemnora_core::backup::inspect_database_with_key(path, key.as_deref())?;
             if json {
                 print_json(&serde_json::json!({
                     "path": path,
@@ -608,7 +699,14 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
                     database.display()
                 );
             }
-            let outcome = khemnora_core::backup::restore_database(&database, path)?;
+            let vault = unlock_if_encrypted(config)?;
+            let key = vault.as_ref().map(|vault| vault.db_key());
+            let outcome = match key.as_deref() {
+                Some(key) => {
+                    khemnora_core::backup::restore_database_with_key(&database, path, key)?
+                }
+                None => khemnora_core::backup::restore_database(&database, path)?,
+            };
             if json {
                 print_json(&serde_json::json!({
                     "database": database,
@@ -627,7 +725,11 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
             }
         }
         RecoveryCommand::Diagnose { to } => {
-            let (info, database_error) = inspect_database(&database);
+            let key = unlock_if_encrypted(config)
+                .ok()
+                .flatten()
+                .map(|vault| vault.db_key());
+            let (info, database_error) = inspect_database_maybe(&database, key.as_deref());
             let wal = sidecar_size(&database, "-wal");
             let shm = sidecar_size(&database, "-shm");
             let report = serde_json::json!({
@@ -642,6 +744,8 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
                 "schema_version": info.as_ref().map(|item| item.schema_version),
                 "integrity_ok": database_error.is_none(),
                 "integrity_error": database_error,
+                "encrypted": khemnora_core::vault::database_is_encrypted(&database).unwrap_or(false),
+                "key_envelope": khemnora_core::vault::VaultKeyEnvelope::exists(vault_dir),
                 "preserved": preserved_vaults(vault_dir)
                     .iter()
                     .map(|(name, size)| serde_json::json!({ "name": name, "size": size }))
@@ -846,14 +950,17 @@ fn print_outcome(outcome: &khemnora_supervisor::Outcome, json: bool) -> Result<(
     Ok(())
 }
 
-fn inspect_database(path: &Path) -> (Option<khemnora_core::backup::DatabaseInfo>, Option<String>) {
+fn inspect_database_maybe(
+    path: &Path,
+    key: Option<&[u8; 32]>,
+) -> (Option<khemnora_core::backup::DatabaseInfo>, Option<String>) {
     if !path.exists() {
         return (
             None,
             Some(format!("database not found: {}", path.display())),
         );
     }
-    match khemnora_core::backup::inspect_database(path) {
+    match khemnora_core::backup::inspect_database_with_key(path, key) {
         Ok(info) => (Some(info), None),
         Err(error) => (None, Some(error.to_string())),
     }
@@ -891,27 +998,12 @@ fn main() -> Result<()> {
     let config = Config::load(cli.vault.clone())?;
 
     if matches!(cli.command, Command::Init) {
-        config.save()?;
-        let mut store = Store::open(&config.database_path())?;
-        let outcome = store.migrate()?;
-        if cli.json {
-            print_json(&serde_json::json!({
-                "vault": config.vault_dir,
-                "database": config.database_path(),
-                "applied_migrations": outcome.applied,
-                "schema_version": outcome.current_version,
-            }))?;
-        } else {
-            println!("vault:    {}", config.vault_dir.display());
-            println!("database: {}", config.database_path().display());
-            println!("schema:   v{}", outcome.current_version);
-            if outcome.applied.is_empty() {
-                println!("status:   already initialized");
-            } else {
-                println!("status:   initialized");
-            }
-        }
+        initialize_vault(&config, cli.json)?;
         return Ok(());
+    }
+
+    if let Command::Vault(action) = &cli.command {
+        return run_vault(&config, action, cli.json);
     }
 
     if let Command::Recovery(action) = &cli.command {
@@ -925,7 +1017,16 @@ fn main() -> Result<()> {
                 config.database_path().display()
             );
         }
-        let outcome = khemnora_core::backup::restore_database(&config.database_path(), from)?;
+        let vault = unlock_if_encrypted(&config)?;
+        let key = vault.as_ref().map(|vault| vault.db_key());
+        let outcome = match key.as_deref() {
+            Some(key) => khemnora_core::backup::restore_database_with_key(
+                &config.database_path(),
+                from,
+                key,
+            )?,
+            None => khemnora_core::backup::restore_database(&config.database_path(), from)?,
+        };
         if cli.json {
             print_json(&serde_json::json!({
                 "database": config.database_path(),
@@ -941,7 +1042,23 @@ fn main() -> Result<()> {
             if let Some(preserved) = outcome.preserved {
                 println!("previous vault: {}", preserved.display());
             }
+            if vault.is_some() {
+                println!(
+                    "note: the restored audit history may be older than the signed checkpoint; run `khem audit --verify`."
+                );
+            }
         }
+        // Record the recovery in the restored vault's own audit history. The
+        // external checkpoint is deliberately not refreshed: its head is the
+        // evidence that the restore went back in time.
+        let (restored_store, _) = open_vault_session(&config)?;
+        restored_store.append_audit(
+            "cli",
+            "vault.restored",
+            "vault",
+            None,
+            serde_json::json!({ "source": from }),
+        )?;
         return Ok(());
     }
 
@@ -952,7 +1069,7 @@ fn main() -> Result<()> {
         );
     }
 
-    let mut store = Store::open(&config.database_path())?;
+    let (mut store, vault) = open_vault_session(&config)?;
     // Apply pending migrations so upgrades keep working. Idempotent.
     store.migrate()?;
     let actor = config.default_actor.clone();
@@ -961,6 +1078,8 @@ fn main() -> Result<()> {
         Command::Init => unreachable!("handled above"),
         Command::Restore { .. } => unreachable!("handled above"),
         Command::Recovery(_) => unreachable!("handled above"),
+        Command::Vault(_) => unreachable!("handled above"),
+        Command::Auth(cmd) => run_auth(&mut store, cmd, &actor, cli.json)?,
         Command::Config => {
             let info = serde_json::json!({
                 "vault": &config.vault_dir,
@@ -1001,30 +1120,131 @@ fn main() -> Result<()> {
         }
         Command::Backup { to } => {
             let bytes = store.backup(&to)?;
-            khemnora_core::backup::verify_backup(&to)?;
+            store.verify_backup(&to)?;
             if cli.json {
-                print_json(&serde_json::json!({ "path": to, "bytes": bytes }))?;
+                print_json(&serde_json::json!({
+                    "path": to,
+                    "bytes": bytes,
+                    "encrypted": store.is_encrypted(),
+                }))?;
             } else {
-                println!("backup: {} ({} bytes, verified)", to.display(), bytes);
+                println!(
+                    "backup: {} ({} bytes, verified{})",
+                    to.display(),
+                    bytes,
+                    if store.is_encrypted() {
+                        ", encrypted"
+                    } else {
+                        ", plaintext"
+                    }
+                );
             }
         }
-        Command::Audit { limit } => {
-            let entries = store.audit_entries(limit)?;
-            if cli.json {
-                print_json(&entries)?;
-            } else {
-                for entry in entries {
-                    println!(
-                        "{}  {}  {}  {}{}",
-                        entry.at,
-                        entry.actor,
-                        entry.action,
-                        entry.entity_type,
-                        entry
-                            .entity_id
-                            .map(|id| format!(" {id}"))
-                            .unwrap_or_default()
+        Command::Audit {
+            limit,
+            verify,
+            checkpoint,
+            export,
+        } => {
+            let checkpoint_path = khemnora_core::audit::checkpoint_path(&config.vault_dir);
+            let audit_key = vault.as_ref().map(|vault| vault.audit_key());
+            let mut handled = false;
+
+            if let Some(path) = export {
+                let mut file = fs::File::create(&path)?;
+                let count = store.export_audit(&mut file)?;
+                handled = true;
+                if cli.json {
+                    print_json(&serde_json::json!({ "path": path, "records": count }))?;
+                } else {
+                    println!("exported {count} audit records to {}", path.display());
+                }
+            }
+
+            if checkpoint {
+                let key = audit_key.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "a protected audit checkpoint requires an encrypted vault; this vault has no key envelope"
+                    )
+                })?;
+                // Never replace a witness that disagrees with the chain: it is
+                // the evidence of a rewrite or truncation.
+                if checkpoint_path.is_file() {
+                    let report = store.verify_audit(Some(&checkpoint_path), Some(key))?;
+                    if !report.ok
+                        || !matches!(
+                            report.checkpoint,
+                            khemnora_core::CheckpointState::Verified { .. }
+                                | khemnora_core::CheckpointState::Behind { .. }
+                        )
+                    {
+                        bail!(
+                            "refusing to overwrite the audit checkpoint ({:?}): {}",
+                            report.checkpoint,
+                            report
+                                .problem
+                                .unwrap_or_else(|| "the chain does not match".to_string())
+                        );
+                    }
+                }
+                let saved = store.write_audit_checkpoint(key, &checkpoint_path)?;
+                handled = true;
+                if cli.json {
+                    print_json(&saved)?;
+                } else {
+                    println!("checkpoint: seq {} {}", saved.seq, saved.head_hash);
+                }
+            }
+
+            if verify {
+                let report = store.verify_audit(Some(&checkpoint_path), audit_key.as_deref())?;
+                handled = true;
+                if cli.json {
+                    print_json(&serde_json::json!({
+                        "ok": report.ok,
+                        "entries": report.entries,
+                        "head_hash": report.head_hash,
+                        "problem": report.problem,
+                        "checkpoint": format!("{:?}", report.checkpoint),
+                    }))?;
+                } else {
+                    println!("audit chain: {} entries", report.entries);
+                    println!("head:         {}", report.head_hash);
+                    println!("checkpoint:   {:?}", report.checkpoint);
+                    match &report.problem {
+                        Some(problem) => println!("problem:      {problem}"),
+                        None => println!("problem:      none"),
+                    }
+                }
+                if !report.ok {
+                    bail!(
+                        "audit verification failed: {}",
+                        report
+                            .problem
+                            .clone()
+                            .unwrap_or_else(|| format!("checkpoint {:?}", report.checkpoint))
                     );
+                }
+            }
+
+            if !handled {
+                let entries = store.audit_entries(limit)?;
+                if cli.json {
+                    print_json(&entries)?;
+                } else {
+                    for entry in entries {
+                        println!(
+                            "{}  {}  {}  {}{}",
+                            entry.at,
+                            entry.actor,
+                            entry.action,
+                            entry.entity_type,
+                            entry
+                                .entity_id
+                                .map(|id| format!(" {id}"))
+                                .unwrap_or_default()
+                        );
+                    }
                 }
             }
         }
@@ -1210,7 +1430,56 @@ fn main() -> Result<()> {
                 Ok(value) => khemnora_core::security::PermissionPolicy::from_csv(&value)?,
                 Err(_) => khemnora_core::security::PermissionPolicy::allow_all(),
             };
-            khemnora_core::mcp::serve_stdio_with_permissions(store, permissions)?;
+            match mcp_token()? {
+                Some(token) => {
+                    let principal = match khemnora_core::auth::authenticate(&store, &token) {
+                        Ok(principal) => principal,
+                        Err(error) => {
+                            let _ = store.append_audit(
+                                "mcp:unauthenticated",
+                                "security.authentication_failed",
+                                "mcp_session",
+                                None,
+                                serde_json::json!({}),
+                            );
+                            return Err(error.into());
+                        }
+                    };
+                    store.append_audit_attributed(
+                        &principal.actor(),
+                        "mcp.session_started",
+                        "mcp_session",
+                        Some(&principal.session_id),
+                        serde_json::json!({
+                            "task_id": principal.task_id,
+                            "capabilities": principal.capabilities.granted(),
+                        }),
+                        &principal.attribution(),
+                    )?;
+                    khemnora_core::mcp::serve_stdio_authenticated(store, principal, permissions)?;
+                }
+                None => {
+                    let legacy = std::env::var("KHEMNORA_MCP_LEGACY_ALLOW_ALL")
+                        .map(|value| value == "1")
+                        .unwrap_or(false);
+                    if !legacy {
+                        bail!(
+                            "MCP authentication is required.\n\
+                             Create a client with `khem auth client create --name <name> --capabilities read,search` \
+                             and pass its token in KHEMNORA_MCP_TOKEN (or KHEMNORA_MCP_TOKEN_FILE).\n\
+                             KHEMNORA_MCP_LEGACY_ALLOW_ALL=1 is a deliberate, unaudited legacy opt-in."
+                        );
+                    }
+                    store.append_audit(
+                        "mcp:legacy",
+                        "mcp.session_started",
+                        "mcp_session",
+                        None,
+                        serde_json::json!({ "legacy_allow_all": true }),
+                    )?;
+                    khemnora_core::mcp::serve_stdio_with_permissions(store, permissions)?;
+                }
+            }
         }
         Command::Ai(cmd) => run_ai(&mut store, cmd, &config, cli.json)?,
         Command::Doc(cmd) => run_doc(&mut store, cmd, &actor, cli.json)?,
@@ -1220,6 +1489,508 @@ fn main() -> Result<()> {
         Command::Graph(cmd) => run_graph(&store, cmd, cli.json)?,
     }
 
+    Ok(())
+}
+
+fn initialize_vault(config: &Config, json: bool) -> Result<()> {
+    let database = config.database_path();
+    if database.is_file() {
+        let (mut store, _vault) = open_vault_session(config)?;
+        let outcome = store.migrate()?;
+        let encrypted = store.is_encrypted();
+        if json {
+            print_json(&serde_json::json!({
+                "vault": config.vault_dir,
+                "database": database,
+                "applied_migrations": outcome.applied,
+                "schema_version": outcome.current_version,
+                "encrypted": encrypted,
+            }))?;
+        } else {
+            println!("vault:     {}", config.vault_dir.display());
+            println!("database:  {}", database.display());
+            println!("schema:    v{}", outcome.current_version);
+            println!(
+                "encryption: {}",
+                if encrypted { "encrypted" } else { "plaintext" }
+            );
+            println!("status:    already initialized");
+            if !encrypted {
+                println!("hint:      run `khem vault encrypt --yes` to encrypt this vault");
+            }
+        }
+        return Ok(());
+    }
+
+    if khemnora_core::vault::VaultKeyEnvelope::exists(&config.vault_dir)
+        || khemnora_core::vault::VaultKeyEnvelope::pending_path(&config.vault_dir).exists()
+    {
+        bail!(
+            "key material exists at {} but the database is missing; restore a backup or run `khem vault recover`",
+            config.vault_dir.display()
+        );
+    }
+    config.save()?;
+    let created = khemnora_core::vault::Vault::create(&config.vault_dir)?;
+    let mut store = created.vault.open_store(&database)?;
+    let outcome = store.migrate()?;
+    if json {
+        print_json(&serde_json::json!({
+            "vault": config.vault_dir,
+            "database": database,
+            "applied_migrations": outcome.applied,
+            "schema_version": outcome.current_version,
+            "encrypted": true,
+            "recovery_key": created.recovery_key,
+        }))?;
+    } else {
+        println!("vault:     {}", config.vault_dir.display());
+        println!("database:  {}", database.display());
+        println!("schema:    v{}", outcome.current_version);
+        println!("encryption: encrypted (SQLCipher-compatible, SQLite3 Multiple Ciphers)");
+        println!("status:    initialized");
+        println!();
+        println!("RECOVERY KEY (shown once, not stored):");
+        println!("  {}", created.recovery_key);
+        println!();
+        println!(
+            "Store it in a password manager. Losing both the OS credential and this key loses the vault."
+        );
+    }
+    Ok(())
+}
+
+/// Unlock a vault, falling back to an interactive recovery-key prompt when
+/// the OS credential store has no usable entry.
+fn unlock_vault(config: &Config) -> Result<khemnora_core::vault::Vault> {
+    use khemnora_core::vault::Vault;
+
+    let directory = &config.vault_dir;
+    match Vault::unlock(directory) {
+        Ok(vault) => Ok(vault),
+        Err(error) => {
+            if !std::io::stdin().is_terminal() {
+                return Err(error.into());
+            }
+            eprintln!("{error}");
+            let entered = rpassword::prompt_password("Recovery key (leave empty to abort): ")?;
+            if entered.trim().is_empty() {
+                return Err(error.into());
+            }
+            let key = khemnora_core::vault::VaultSecret::from_hex(&entered)?;
+            Ok(Vault::open_with_recovery(directory, &key)?)
+        }
+    }
+}
+
+/// Unlock the configured vault when it has a key envelope.
+fn unlock_if_encrypted(config: &Config) -> Result<Option<khemnora_core::vault::Vault>> {
+    if khemnora_core::vault::VaultKeyEnvelope::exists(&config.vault_dir) {
+        Ok(Some(unlock_vault(config)?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Open the store and, when encrypted, the unlocked vault.
+fn open_vault_session(config: &Config) -> Result<(Store, Option<khemnora_core::vault::Vault>)> {
+    let database = config.database_path();
+    let envelope = khemnora_core::vault::VaultKeyEnvelope::exists(&config.vault_dir);
+    let pending = khemnora_core::vault::VaultKeyEnvelope::pending_path(&config.vault_dir).exists();
+    if pending && !envelope {
+        bail!("an interrupted encryption migration was found; run `khem vault recover`");
+    }
+    if envelope {
+        if !database.is_file() {
+            bail!(
+                "key material exists but the database {} is missing; restore a backup or run `khem vault recover`",
+                database.display()
+            );
+        }
+        if !khemnora_core::vault::database_is_encrypted(&database)? {
+            bail!(
+                "a key envelope exists but the database is plaintext; run `khem vault recover` or inspect the vault before removing anything"
+            );
+        }
+        let vault = unlock_vault(config)?;
+        let store = vault.open_store(&database)?;
+        return Ok((store, Some(vault)));
+    }
+    if khemnora_core::vault::database_is_encrypted(&database)? {
+        bail!(
+            "vault database {} is encrypted but {} is missing",
+            database.display(),
+            khemnora_core::vault::VaultKeyEnvelope::path(&config.vault_dir).display()
+        );
+    }
+    Ok((Store::open(&database)?, None))
+}
+
+/// Read an MCP token from the environment or a token file. Never from argv.
+fn mcp_token() -> Result<Option<String>> {
+    if let Ok(value) = std::env::var(khemnora_core::MCP_TOKEN_ENV) {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Ok(Some(value.to_string()));
+        }
+    }
+    if let Ok(path) = std::env::var(khemnora_core::MCP_TOKEN_FILE_ENV) {
+        let path = PathBuf::from(&path);
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("cannot read MCP token file {}", path.display()))?;
+        let token = text.trim();
+        if token.is_empty() {
+            bail!("MCP token file {} is empty", path.display());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                bail!(
+                    "MCP token file {} is accessible by other users (mode {:o}); restrict it to 600",
+                    path.display(),
+                    mode & 0o777
+                );
+            }
+        }
+        return Ok(Some(token.to_string()));
+    }
+    Ok(None)
+}
+
+fn run_vault(config: &Config, action: &VaultCommand, json: bool) -> Result<()> {
+    use khemnora_core::vault::{self, Vault, VaultKeyEnvelope};
+
+    let directory = &config.vault_dir;
+    let database = config.database_path();
+    if matches!(
+        action,
+        VaultCommand::Rotate { .. } | VaultCommand::Verify | VaultCommand::Decrypt { .. }
+    ) && !database.is_file()
+    {
+        bail!(
+            "vault database {} is missing; restore a backup instead of creating an empty vault",
+            database.display()
+        );
+    }
+    match action {
+        VaultCommand::Status => {
+            let status = vault::status(directory)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "vault": directory,
+                    "database_exists": status.database_exists,
+                    "database_encrypted": status.database_encrypted,
+                    "key_envelope": status.envelope_exists,
+                    "pending_key_envelope": status.pending_envelope_exists,
+                    "audit_checkpoint": status.checkpoint_exists,
+                }))?;
+            } else {
+                println!("vault:            {}", directory.display());
+                println!("database:         {}", database.display());
+                println!(
+                    "database present: {}",
+                    if status.database_exists { "yes" } else { "no" }
+                );
+                println!(
+                    "encryption:       {}",
+                    if status.database_encrypted {
+                        "encrypted"
+                    } else {
+                        "plaintext"
+                    }
+                );
+                println!(
+                    "key envelope:     {}",
+                    if status.envelope_exists {
+                        "present"
+                    } else {
+                        "missing"
+                    }
+                );
+                if status.pending_envelope_exists {
+                    println!("pending envelope: present (interrupted migration?)");
+                    println!("action:           run `khem vault recover`");
+                }
+                println!(
+                    "audit checkpoint: {}",
+                    if status.checkpoint_exists {
+                        "present"
+                    } else {
+                        "missing"
+                    }
+                );
+            }
+        }
+        VaultCommand::Encrypt { yes } => {
+            if !*yes {
+                bail!(
+                    "encrypting the vault at {} changes how it is opened.\n\
+                     A recovery key will be printed once and a plaintext pre-encryption backup is kept.\n\
+                     Re-run with `--yes` to confirm.",
+                    directory.display()
+                );
+            }
+            if VaultKeyEnvelope::exists(directory) {
+                bail!("vault already has a key envelope; nothing to encrypt");
+            }
+            let outcome = vault::encrypt_existing_vault(directory, None)?;
+            let vault = Vault::unlock(directory)?;
+            let store = vault.open_store(&database)?;
+            store.append_audit(
+                "cli",
+                "vault.encrypted",
+                "vault",
+                None,
+                serde_json::json!({
+                    "preserved": outcome.preserved,
+                    "backup": outcome.backup,
+                }),
+            )?;
+            if json {
+                print_json(&serde_json::json!({
+                    "database": outcome.database,
+                    "preserved": outcome.preserved,
+                    "backup": outcome.backup,
+                    "schema_version": outcome.schema_version,
+                    "recovery_key": outcome.recovery_key,
+                }))?;
+            } else {
+                println!("encrypted: {}", outcome.database.display());
+                println!("original:  {} (kept)", outcome.preserved.display());
+                println!("backup:    {} (plaintext, kept)", outcome.backup.display());
+                println!();
+                println!("RECOVERY KEY (shown once, not stored):");
+                println!("  {}", outcome.recovery_key);
+                println!();
+                println!("Remove the plaintext backup only after verifying the encrypted vault.");
+            }
+        }
+        VaultCommand::Decrypt { yes } => {
+            if !*yes {
+                bail!(
+                    "decrypting the vault at {} removes encryption at rest and keeps an encrypted copy.\n\
+                     Anyone with file access can then read all knowledge.\n\
+                     Re-run with `--yes` to confirm.",
+                    directory.display()
+                );
+            }
+            let vault = Vault::unlock(directory)?;
+            let outcome = vault::decrypt_vault(&vault, directory)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "database": outcome.database,
+                    "preserved": outcome.preserved,
+                    "retired_envelope": outcome.retired_envelope,
+                    "schema_version": outcome.schema_version,
+                }))?;
+            } else {
+                println!("decrypted: {}", outcome.database.display());
+                println!("encrypted copy: {}", outcome.preserved.display());
+                println!("retired envelope: {}", outcome.retired_envelope.display());
+                println!("warning: the vault is now plaintext at rest.");
+            }
+        }
+        VaultCommand::Recover => {
+            let result = vault::recover_interrupted(directory)?;
+            if json {
+                print_json(&serde_json::json!({ "recovery": format!("{result:?}") }))?;
+            } else {
+                match result {
+                    vault::VaultRecovery::NothingToDo => println!("nothing to recover"),
+                    vault::VaultRecovery::RestoredOriginal { preserved } => println!(
+                        "restored the preserved original vault (was {})",
+                        preserved.display()
+                    ),
+                    vault::VaultRecovery::CompletedEncryption => {
+                        println!("completed an interrupted encryption migration")
+                    }
+                    vault::VaultRecovery::RetiredPendingEnvelope => {
+                        println!("retired a pending key envelope; the vault stays plaintext")
+                    }
+                    vault::VaultRecovery::NeedsAttention { detail } => {
+                        bail!("manual recovery needed: {detail}")
+                    }
+                }
+            }
+        }
+        VaultCommand::Rotate { new_recovery } => {
+            let mut vault = Vault::unlock(directory)?;
+            let store = vault.open_store(&database)?;
+            vault.rotate_master()?;
+            let recovery = if *new_recovery {
+                Some(vault.rotate_recovery()?)
+            } else {
+                None
+            };
+            store.append_audit(
+                "cli",
+                "security.master_key_rotated",
+                "vault",
+                None,
+                serde_json::json!({ "new_recovery_key": recovery.is_some() }),
+            )?;
+            if json {
+                print_json(&serde_json::json!({
+                    "rotated": true,
+                    "new_recovery_key": recovery,
+                }))?;
+            } else {
+                println!("master key rotated; the previous master key no longer unlocks the vault");
+                if let Some(recovery) = recovery {
+                    println!();
+                    println!("NEW RECOVERY KEY (shown once):");
+                    println!("  {recovery}");
+                    println!("The previous recovery key no longer works.");
+                }
+            }
+        }
+        VaultCommand::Verify => {
+            let vault = Vault::unlock(directory)?;
+            let store = vault.open_store(&database)?;
+            let quick = store.quick_check()?;
+            let report = store.verify_audit(
+                Some(&khemnora_core::audit::checkpoint_path(directory)),
+                Some(&vault.audit_key()),
+            )?;
+            if json {
+                print_json(&serde_json::json!({
+                    "database_ok": quick == "ok",
+                    "audit_ok": report.ok,
+                    "audit_entries": report.entries,
+                    "audit_problem": report.problem,
+                    "checkpoint": format!("{:?}", report.checkpoint),
+                }))?;
+            } else {
+                println!("database: {}", quick);
+                println!("audit:    {} entries", report.entries);
+                println!("checkpoint: {:?}", report.checkpoint);
+                if let Some(problem) = &report.problem {
+                    println!("problem:  {problem}");
+                }
+            }
+            if quick != "ok" || !report.ok {
+                bail!("vault verification failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_capabilities(values: &[String]) -> Result<Vec<khemnora_core::Capability>> {
+    values
+        .iter()
+        .map(|value| khemnora_core::Capability::parse(value).map_err(Into::into))
+        .collect()
+}
+
+fn run_auth(store: &mut Store, command: AuthCommand, actor: &str, json: bool) -> Result<()> {
+    use khemnora_core::auth;
+
+    match command {
+        AuthCommand::Client(action) => match action {
+            AuthClientCommand::Create {
+                name,
+                capabilities,
+                expires_at,
+                task_scope,
+            } => {
+                let issued = auth::create_client(
+                    store,
+                    &name,
+                    parse_capabilities(&capabilities)?,
+                    expires_at,
+                    task_scope,
+                    actor,
+                )?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "client": issued.record,
+                        "token": issued.token,
+                    }))?;
+                } else {
+                    println!("client: {}", issued.record.name);
+                    println!("id:     {}", issued.record.id);
+                    println!("caps:   {:?}", issued.record.capabilities);
+                    println!();
+                    println!("TOKEN (shown once, not stored):");
+                    println!("  {}", issued.token);
+                    println!();
+                    println!("Set it in KHEMNORA_MCP_TOKEN or a protected token file.");
+                }
+            }
+            AuthClientCommand::List => {
+                let clients = auth::list_clients(store)?;
+                if json {
+                    print_json(&clients)?;
+                } else if clients.is_empty() {
+                    println!("no MCP clients");
+                } else {
+                    for client in clients {
+                        println!(
+                            "{}  {:<20}  {:<7}  caps={:?}{}",
+                            client.id,
+                            client.name,
+                            if client.revoked_at.is_some() {
+                                "revoked"
+                            } else {
+                                "active"
+                            },
+                            client.capabilities,
+                            client
+                                .expires_at
+                                .map(|expires| format!("  expires={expires}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+            }
+            AuthClientCommand::Rotate { client } => {
+                let issued = auth::rotate_token(store, &client, actor)?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "client": issued.record,
+                        "token": issued.token,
+                    }))?;
+                } else {
+                    println!("rotated token for {}", issued.record.name);
+                    println!("TOKEN (shown once):");
+                    println!("  {}", issued.token);
+                    println!("The previous token no longer works.");
+                }
+            }
+            AuthClientCommand::Revoke { client, yes } => {
+                if !yes {
+                    bail!(
+                        "revoking `{client}` immediately denies every open session.\nRe-run with `--yes` to confirm."
+                    );
+                }
+                let record = auth::revoke_client(store, &client, actor)?;
+                if json {
+                    print_json(&record)?;
+                } else {
+                    println!("revoked: {} ({})", record.name, record.id);
+                }
+            }
+            AuthClientCommand::Grant {
+                client,
+                capabilities,
+            } => {
+                let record = auth::set_capabilities(
+                    store,
+                    &client,
+                    parse_capabilities(&capabilities)?,
+                    actor,
+                )?;
+                if json {
+                    print_json(&record)?;
+                } else {
+                    println!("{}: caps={:?}", record.name, record.capabilities);
+                }
+            }
+        },
+    }
     Ok(())
 }
 

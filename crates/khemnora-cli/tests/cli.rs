@@ -6,8 +6,18 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tempfile::TempDir;
+
+/// Tests that create encrypted vaults share the OS credential store; run them
+/// one at a time so parallel processes cannot race on it.
+fn vault_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn khem() -> Command {
     Command::new(env!("CARGO_BIN_EXE_khem"))
@@ -84,6 +94,7 @@ fn existing_subcommands_are_preserved() {
 
 #[test]
 fn init_add_and_list_round_trip() {
+    let _guard = vault_lock();
     let dir = TempDir::new().expect("tempdir");
     let vault = dir.path().join("vault");
 
@@ -113,14 +124,15 @@ fn init_add_and_list_round_trip() {
 
 #[test]
 fn recovery_status_verify_and_restore() {
+    let _guard = vault_lock();
     let dir = TempDir::new().expect("tempdir");
     let vault = dir.path().join("vault");
     let backup = dir.path().join("recovery-backup.db");
 
-    assert!(run(&vault, &["init"]).status.success());
-    assert!(run(&vault, &["mem", "add", "semantic", "kept in recovery"])
-        .status
-        .success());
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let added = run(&vault, &["mem", "add", "semantic", "kept in recovery"]);
+    assert!(added.status.success(), "{}", stderr(&added));
     let saved = run(&vault, &["backup", "--to", backup.to_str().unwrap()]);
     assert!(saved.status.success(), "{}", stderr(&saved));
     assert!(run(&vault, &["mem", "add", "semantic", "written later"])
@@ -131,7 +143,7 @@ fn recovery_status_verify_and_restore() {
     assert!(status.status.success(), "{}", stderr(&status));
     let text = stdout(&status);
     assert!(text.contains("\"integrity_ok\": true"), "{text}");
-    assert!(text.contains("\"schema_version\": 4"), "{text}");
+    assert!(text.contains("\"schema_version\": 5"), "{text}");
 
     let verify = run(
         &vault,
@@ -215,6 +227,7 @@ fn uninitialized_vault_hint_names_khem() {
 
 #[test]
 fn backup_and_restore_round_trip_requires_confirmation() {
+    let _guard = vault_lock();
     let dir = TempDir::new().expect("tempdir");
     let vault = dir.path().join("vault");
     let backup = dir.path().join("vault-backup.db");

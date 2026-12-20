@@ -73,9 +73,12 @@ khem index --rebuild  # drop and rebuild derived indexes
 
 ## MCP
 
-`khem mcp` runs the MCP server on stdio. When the host supports MCP, use
-its tools instead of shelling out to the CLI; they expose the same search,
-context, memory, graph and handoff operations.
+`khem mcp` runs the MCP server on stdio. When the host supports MCP, use its
+tools instead of shelling out to the CLI; they expose the same search, context,
+memory, graph and handoff operations. The server requires a client token from
+`KHEMNORA_MCP_TOKEN` or `KHEMNORA_MCP_TOKEN_FILE`; create one with
+`khem auth client create --name <name> --capabilities read,search`. Capabilities
+are deny-by-default per client, so request only what the task needs.
 
 ## CLI notes
 

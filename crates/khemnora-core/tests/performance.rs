@@ -115,7 +115,7 @@ fn thousand_memory_harness_reports_metrics() {
     let noop_started = Instant::now();
     let noop = store.reindex(&embedder).expect("no-op reindex");
     let noop_reindex_ms = millis(noop_started.elapsed());
-    assert_eq!(noop.memories_scanned, MEMORY_COUNT);
+    assert_eq!(noop.memories_scanned, 0);
     assert_eq!(noop.fts_updated, 0);
     assert_eq!(noop.embeddings_updated, 0);
     assert!(

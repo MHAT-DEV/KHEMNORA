@@ -1,103 +1,199 @@
-# Vault encryption - design and migration plan
+# Vault encryption and key lifecycle
 
-**Status: not implemented.** The vault is still a plain SQLite database. This
-document records the evaluated options and the exact plan so the change can be
-made without breaking existing installations. It does not claim any encryption
-today.
+Status: **implemented and tested** in Phase 9. This document describes what the
+code actually does, what was verified, and what it does not protect against.
 
-## Current state
+## Storage architecture
 
-- One authoritative SQLite file (`khemnora.db`) in WAL mode, opened by
-  `rusqlite` with the bundled SQLite.
-- No key material exists anywhere in the product. The optional AI API key is
-  read from `KHEMNORA_API_KEY` and is unrelated to storage encryption.
-- Backups are plain SQLite snapshots. File permissions and OS disk encryption
-  (BitLocker, FileVault, LUKS) are the only protection at rest.
+KHEMNORA links an encrypted SQLite build supplied by `khemnora-sqlite`: the
+SQLite3 Multiple Ciphers amalgamation compiled with the same SQLite features the
+rest of the workspace expects (FTS5, JSON, RTREE, column metadata, foreign
+keys). Connections are configured for SQLCipher compatibility:
 
-## Options evaluated
+```sql
+PRAGMA cipher = 'sqlcipher';
+PRAGMA legacy = 4;          -- SQLCipher 4 defaults
+PRAGMA key = "x'<64 hex>'"; -- 32-byte raw key, no passphrase KDF
+```
 
-| Option | Protection | Cost and risk | Verdict |
-| --- | --- | --- | --- |
-| OS disk encryption only | Whole disk, transparent | Already available; no app change | Keep as the baseline, not sufficient alone |
-| SQLCipher through `rusqlite` (`bundled-sqlcipher`) | Full page-level encryption, FTS5 and indexes included | Builds OpenSSL/SQLCipher; needs a new dependency feature and a key source | **Recommended** |
-| Application-level field encryption | Only selected columns | FTS, ranking, graph and JSON queries break or leak metadata; every read path must decrypt | Rejected as the primary design |
-| Encrypt the file with a separate tool before/after use | At rest only | The app must decrypt to a temporary plaintext file, which defeats the purpose | Rejected |
+This is AES-256-CBC with HMAC-SHA512 authentication (encrypt-then-MAC), the
+SQLCipher 4 format. KHEMNORA uses the raw-key form, so key derivation is
+KHEMNORA's own audited path rather than SQLCipher's passphrase KDF.
 
-## Recommended architecture
+Encrypted: every database page, including memories, documents, entities,
+relationships, revisions, tags, embeddings, FTS5 content and shadow tables,
+audit rows, and the schema. WAL pages are encrypted before they are written.
 
-1. **Cipher:** SQLCipher via `rusqlite`'s `bundled-sqlcipher` feature. The
-   `Store` API stays unchanged; only connection opening and the migration
-   tooling know about keys.
-2. **Key storage:** a random 32-byte key (hex or base64) in the OS key store,
-   using the `keyring` crate:
-   - Windows Credential Manager
-   - macOS Keychain
-   - Linux Secret Service (with a clear error when no session bus exists)
-   For headless or CI use, `KHEMNORA_VAULT_KEY` may supply the key; it is never
-   written to `config.toml` and is redacted from errors.
-3. **Config:** only a mode flag, for example `[security] encryption =
-   "sqlcipher"`. No key, no password, no recovery secret in the vault
-   directory.
-4. **Open path:** `Store::open_with_key(path, key)`; `Store::open` keeps working
-   for unencrypted vaults. A keyed open of an unencrypted file fails cleanly
-   with a "not an encrypted vault" error instead of corrupting it.
-5. **Backups:** a backup of an encrypted vault is encrypted with the same key.
-   `verify_backup` must accept an optional key. The restore path must verify the
-   key before moving the current vault aside.
+Temporary storage is forced to memory (`PRAGMA temp_store = MEMORY`) so
+decrypted pages are not spilled into a temporary file. `cipher_memory_security`
+is requested so SQLCipher clears freed pages where the build supports it.
 
-## Migration from an unencrypted vault
+Not encrypted: the key envelope (it contains only wrapped secrets), the audit
+checkpoint (sequence number, hash and MAC), and any plaintext copy the user
+explicitly created. A pre-encryption backup made by `khem vault encrypt` is
+plaintext by design; it is kept for rollback and must be removed after
+verification.
 
-The migration is explicit, reversible until the final swap, and never
-overwrites the original:
+## Key hierarchy
 
-1. Open the current vault read-write and run `PRAGMA wal_checkpoint(TRUNCATE)`.
-2. Refuse if another connection is open (same rule as restore).
-3. Create `khemnora.db.encrypted-tmp` with SQLCipher and copy the schema and
-   data (`ATTACH ... KEY ...; SELECT sqlcipher_export('encrypted');`).
-4. Run `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on the encrypted
-   copy, and compare row counts per table with the original.
-5. Store the key in the OS key store first. If that fails, delete the temporary
-   file and abort.
-6. Move the original to `khemnora.db.pre-encryption-<timestamp>` (plus WAL
-   sidecars), rename the encrypted copy into place, and open it once with the
-   key to verify.
-7. On any failure, put the original back and delete the temporary copy.
-8. Print the preserved path and require the user to confirm before the original
-   is ever removed. Deletion is a separate, explicit action.
+```
+root secret (32 random bytes, never stored in the clear)
+├── database key   = HMAC-SHA256(root, "KHEMNORA/db-key/v1")
+└── audit key      = HMAC-SHA256(root, "KHEMNORA/audit-key/v1")
 
-Reverse migration (encrypted to plaintext) follows the same steps with a
-separate confirmation and a warning that plaintext copies are unprotected.
+root is wrapped twice with AES-256-GCM:
+├── master wrap    key = HMAC-SHA256(master key, "KHEMNORA key wrap v1|<vault id>|master")
+│                  master key lives in the OS credential store
+└── recovery wrap  key = HMAC-SHA256(recovery key, "...|recovery")
+                   recovery key is shown once and held by the user
+```
 
-## Key lifecycle and recovery
+Domain separation means the database key cannot verify audit checkpoints and
+the audit key cannot open the database. Rotating the master or recovery key
+rewraps the same root secret, so existing data and audit checkpoints stay
+valid. A future full rekey can rotate the root and call SQLCipher `rekey`; the
+low-level `Store::rekey` path is implemented and tested.
 
-- Generate keys with the OS random source; never derive them from a password
-  silently.
-- The key is shown once for the user to store in a password manager, or a
-  user-supplied passphrase can wrap it. Losing the key means losing the vault;
-  the UI and CLI must say this before migration.
-- Rotate by re-encrypting a verified copy and preserving the previous vault.
-- Never log the key, include it in `Debug`, or put it in command history. The
-  CLI accepts it from the environment or an interactive prompt, not an
-  argument.
+The envelope (`khemnora.key`) is JSON with a format version, vault id, master
+credential generation id, timestamps and the wrapped copies. It contains no
+plaintext key material.
 
-## Test plan
+## Where keys live
 
-- Wrong key fails to open and leaves the file unchanged.
-- Correct key round-trips memories, revisions, FTS, embeddings and graph.
-- Migration preserves every row count and passes integrity and foreign-key
-  checks.
-- A failed migration leaves the original vault usable.
-- Backup and restore of an encrypted vault; a corrupted encrypted backup is
-  rejected.
-- Keyring unavailable returns a documented error; the environment-variable
-  path still works.
-- An unencrypted vault still opens with the current code path (backward
-  compatibility).
+| Platform | Master key storage |
+| --- | --- |
+| Windows | Windows Credential Manager, generic credential `KHEMNORA/vault/<generation>` |
+| Other platforms | `$LOCALAPPDATA/KHEMNORA/keys` or `$XDG_DATA_HOME/KHEMNORA/keys`, file mode 0600 |
 
-## Why it is not in this remediation cycle
+Environment overrides for headless use and tests:
 
-The build environment has no SQLCipher-enabled SQLite build, no OS keyring
-access for automated tests, and no network access to fetch the required crates.
-Shipping an unverified encryption path would be worse than shipping none. The
-safe portion implemented now is the backup/restore and migration safety that an
-encryption migration will depend on.
+- `KHEMNORA_RECOVERY_KEY` - recovery key, hex or grouped hex.
+- `KHEMNORA_MASTER_KEY` - master key, hex.
+
+Keys are never written to `config.toml`, SQLite, logs, audit records or command
+arguments. `VaultSecret` implements a redacting `Debug` and zeroizes on drop.
+
+## Lifecycle
+
+| Operation | Command | Behavior |
+| --- | --- | --- |
+| Create | `khem init` | New vault is encrypted; recovery key printed once |
+| Unlock | automatic | Recovery env, master env, then OS credential store |
+| Lock | process exit | The key is dropped and zeroized; SQLCipher closes |
+| Rotate master | `khem vault rotate` | New credential generation saved first, envelope replaced, old credential deleted |
+| New recovery key | `khem vault rotate --new-recovery` | Previous recovery key stops working; new one printed once |
+| Verify | `khem vault verify` | Database quick check plus audit chain/checkpoint |
+| Migrate | `khem vault encrypt --yes` | Plaintext vault to encrypted, keeping original and backup |
+| Recover | `khem vault recover` | Repairs an interrupted migration |
+| Decrypt | `khem vault decrypt --yes` | Encrypted to plaintext, keeping the encrypted copy |
+
+There is no long-running "locked" state inside one process: a `Store` either
+opened with a key or it did not. A locked vault cannot be read through the
+normal storage API; calling `Store::open` on an encrypted file is refused, and
+opening a plaintext file with a key is refused too.
+
+### Key loss
+
+- Lost master credential but recovery key available: set
+  `KHEMNORA_RECOVERY_KEY` and run the command; then `khem vault rotate` to put a
+  new master key in the credential store.
+- Lost recovery key but master credential available: run
+  `khem vault rotate --new-recovery` and store the new key.
+- Lost both: the vault cannot be decrypted. No backdoor exists.
+- A preserved encrypted copy keeps needing the key that protected it. Deleting
+  a key can deliberately make a preserved copy unrecoverable.
+
+## Migrating an existing plaintext vault
+
+`khem vault encrypt --yes` performs:
+
+1. Refuse if another connection holds the vault, if a key envelope already
+   exists, or if an earlier migration left a pending envelope.
+2. `PRAGMA wal_checkpoint(TRUNCATE)`, `integrity_check` and
+   `foreign_key_check` on the source.
+3. Write a verified plaintext snapshot
+   `khemnora.db.pre-encryption-<timestamp>.backup`.
+4. Build a fresh root secret and envelope; save it as `khemnora.key.pending`
+   (the master key is already in the credential store or supplied by the
+   caller).
+5. Copy the checkpointed database to `khemnora.db.encrypted-tmp` and rekey the
+   copy in place with the derived database key.
+6. Reopen the copy with the key, run integrity and foreign-key checks, apply
+   migrations, and compare every table's row count with the source.
+7. Rename the original to `khemnora.db.pre-encryption-<timestamp>` (plus
+   sidecars), rename the encrypted copy into place, and promote the pending
+   envelope.
+8. Open the result with the key, migrate and verify. On failure, put the
+   original back.
+
+The original is never deleted. If the process crashes, `khem vault recover`
+handles the observed states: it restores the preserved original when the
+database is missing, promotes the pending envelope when the encrypted database
+was already published, or retires a pending envelope when the vault is still
+plaintext. Anything it cannot decide is reported for manual action rather than
+deleted.
+
+`khem vault decrypt --yes` is the reverse: it decrypts a disposable copy,
+verifies it, preserves the encrypted database, swaps in the plaintext copy and
+retires the envelope. It intentionally leaves the encrypted copy and the old
+credential in place so the decision is reversible.
+
+## Backups and restore
+
+- Backing up an encrypted vault writes an encrypted backup with the same key.
+- `khem recovery verify` (and restore) unlock the vault and verify the backup
+  with its key before touching anything.
+- Audit checkpoints are written only by an explicit, pre-verified
+  `khem audit --checkpoint`; no command refreshes them automatically, so a
+  rewritten chain cannot be re-signed by ordinary use.
+- Restore preserves the replaced vault, refuses while another connection holds
+  it, and rolls back if the restored copy cannot be migrated.
+- Encrypted backups verified without a key fail; a wrong key fails.
+- Backup rotation is manual: KHEMNORA never deletes a backup.
+
+## Threat model and limits
+
+Protected against:
+
+- Offline theft of the database, WAL, backups or a preserved encrypted copy
+  without the key material.
+- Accidental plaintext leakage through temporary files (memory-only temp
+  storage).
+- Wrong-key opens: they fail before any write.
+- Silent key loss during rotation: the new credential is written before the
+  envelope changes.
+
+Not protected against:
+
+- An attacker who controls the OS user session, the credential store and the
+  process while the vault is unlocked.
+- Memory inspection of an unlocked process, pagefile or hibernation files,
+  crash dumps or a debugger.
+- Malware, keyloggers or a compromised build.
+- Loss of both the master credential and recovery key.
+- Plaintext copies the user created (pre-encryption backups, exports,
+  `vault decrypt`).
+- Traffic analysis of file sizes and access times.
+
+Secure deletion of plaintext remnants is **not claimed**. When a vault is
+migrated or decrypted, old files may remain recoverable on the filesystem,
+including through WAL sidecars, filesystem journals and SSD wear leveling. The
+migration keeps originals on purpose; deleting them is a separate user action.
+
+## Verification
+
+Automated tests cover:
+
+- encrypted store round-trip; wrong key and keyless opens fail;
+- a key cannot be silently ignored for a plaintext vault;
+- encrypted backup verification with the right key only, and encrypted
+  restore;
+- rekey preserves data and retires the old key;
+- vault create/unlock with master and recovery keys, redacted `Debug`, key
+  separation;
+- plaintext migration preserves every table and decrypts back;
+- interrupted migration recovery;
+- CLI end-to-end vault encrypt/decrypt through the real executable.
+
+The SQLite3 Multiple Ciphers C implementation is third-party code with its own
+upstream test suite; KHEMNORA has not independently audited its cryptography.
