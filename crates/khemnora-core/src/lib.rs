@@ -5,6 +5,7 @@ use khemnora_sqlite as _;
 
 pub mod agent;
 pub mod ai;
+pub mod ann;
 pub mod audit;
 pub mod auth;
 pub mod backup;
@@ -12,16 +13,20 @@ pub mod config;
 pub mod context;
 pub mod db;
 pub mod embedding;
+pub mod entity_intelligence;
 pub mod error;
 pub mod evaluation;
 pub mod graph;
 pub mod handoff;
 pub mod indexing;
 pub mod intelligence;
+pub mod knowledge;
+pub mod knowledge_integrity;
 pub mod lifecycle;
 pub mod mcp;
 pub mod migrations;
 pub mod models;
+pub mod provenance;
 pub mod provider;
 pub mod retrieval;
 pub mod security;
@@ -36,6 +41,7 @@ pub use ai::{
     summarize_memory, ConsolidationPlan, ContradictionAnalysis, ExtractedMemory, ExtractionResult,
     RelationshipSuggestion,
 };
+pub use ann::{AnnBuildReport, AnnMeta, AnnSearch, AnnStatus, AnnVerification};
 pub use audit::{AuditCheckpoint, AuditVerification, CheckpointState};
 pub use auth::{
     authenticate, create_client, list_clients, revalidate, revoke_client, rotate_token,
@@ -46,6 +52,10 @@ pub use config::{AiConfig, Config};
 pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSection};
 pub use db::Store;
 pub use embedding::{Embedder, HashingEmbedder};
+pub use entity_intelligence::{
+    EntityAliasRecord, EntityCandidate, EntityMatchKind, EntityMergeOutcome, EntityMergeRecord,
+    EntityResolution, EntityValidationIssue, MemoryEntityLink,
+};
 pub use error::{KhemnoraError, Result};
 pub use evaluation::{
     ranking_metrics, CaseRanking, ContextStrategy, EvaluationCase, EvaluationReport,
@@ -59,6 +69,20 @@ pub use intelligence::{
     DecayRecommendation, EvidenceQuality, MemoryExplanation, MemoryScore, MemorySynthesis,
     NearDuplicatePair, ScoringPolicy, SynthesisClaim, TemporalState,
 };
+pub use knowledge::{
+    canonical_pair, canonical_scope, claim_content_key, evaluate_claim_confidence, fold_for_match,
+    normalize_entity_name, normalize_predicate, normalize_unit, parse_instant, Claim,
+    ClaimConfidence, ClaimConfidenceInputs, ClaimEvidence, ClaimStatus, ConsolidationHistoryEntry,
+    ConsolidationKind, ConsolidationPreview, ConsolidationProposal, EvidenceReliability,
+    KnowledgeJob, KnowledgeJobKind, KnowledgeJobStatus, KnowledgeRelation, KnowledgeRelationFilter,
+    KnowledgeRelationKind, KnowledgeSubjectKind, NewClaim, NewConsolidationProposal,
+    NewKnowledgeRelation, ProposalStatus, RelationStatus, SourceReliability, TemporalRelation,
+    TimeInterval,
+};
+pub use knowledge_integrity::{
+    claim_relation_summary, ClaimRelationCandidate, IntegrityScanReport, NearDuplicateCandidate,
+    MAX_INTEGRITY_CLAIMS, MAX_INTEGRITY_MEMORIES, MAX_NEAR_DUPLICATE_PAIRS,
+};
 pub use lifecycle::normalize_link_type;
 pub use mcp::{serve_stdio, serve_stdio_authenticated, McpServer};
 pub use models::{
@@ -66,6 +90,9 @@ pub use models::{
     GraphNeighborhood, Memory, MemoryFilter, MemoryKind, MemoryLink, MemoryPatch, MemoryRevision,
     MemorySource, NewDocument, NewEntity, NewMemory, NewRelationship, Relationship, Stats,
     VerificationStatus,
+};
+pub use provenance::{
+    ConsolidationOutcome, DocumentEvidence, EvidenceLineage, MAX_JOB_BATCHES, MAX_JOB_BATCH_SIZE,
 };
 pub use provider::{
     provider_from_config, CompletionRequest, CompletionResponse, LanguageProvider,

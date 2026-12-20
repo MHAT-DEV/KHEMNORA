@@ -220,6 +220,23 @@ Verify CLI, MCP, GUI, and AI integrations against the same persistent knowledge.
 
 Deliver a working Windows release, installation instructions, documentation, verified test results, and known limitations.
 
+#### Phase 11 — Knowledge Intelligence and Temporal Reasoning
+
+Extend the knowledge model with typed subject-predicate-object claims, separate
+valid time and transaction time, explicit evidence, source reliability and
+provenance. Add explained entity resolution with multilingual aliases, safe
+entity merge proposals and reversible merges, bounded duplicate and
+contradiction candidate generation, and proposal-first memory consolidation
+with preview, approval, application and guarded reversal.
+
+Keep original memories, entities, evidence and revision history. Do not delete
+records as part of deduplication or consolidation. Keep the work independent of
+unfinished retrieval or ANN performance decisions.
+
+Deliver schema v7 migrations, tests for multilingual and temporal cases,
+bounded background jobs, CLI and MCP access, documentation, and measured
+performance at 10K, 100K and, where resources permit, 1M memories.
+
 ### 11. Engineering Requirements
 
 - Implement real functionality, not placeholders or mock interfaces.

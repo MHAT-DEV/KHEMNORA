@@ -124,7 +124,8 @@ impl Store {
         let entity_type = entity_type.map(normalize_entity_type);
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {ENTITY_COLUMNS} FROM entities \
-             WHERE (:type IS NULL OR entity_type = :type) \
+             WHERE merged_into IS NULL \
+               AND (:type IS NULL OR entity_type = :type) \
              ORDER BY updated_at DESC, id LIMIT :limit OFFSET :offset"
         ))?;
         let rows = stmt.query_map(
@@ -303,7 +304,12 @@ impl Store {
     }
 
     /// All relationships where `entity_id` is either endpoint, newest first.
+    ///
+    /// A merged entity resolves to its final target first.
     pub fn relationships_for(&self, entity_id: &str) -> Result<Vec<Relationship>> {
+        let entity_id = self
+            .entity_redirect_target(entity_id)?
+            .unwrap_or_else(|| entity_id.to_string());
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {RELATIONSHIP_COLUMNS} FROM relationships \
              WHERE from_entity_id = ?1 OR to_entity_id = ?1 \
@@ -434,8 +440,13 @@ impl Store {
     // ------------------------------------------------------------------ graph
 
     /// Breadth-first neighborhood around an entity, up to `depth` hops.
+    ///
+    /// A merged root resolves to its final target first.
     pub fn graph_neighborhood(&self, root: &str, depth: usize) -> Result<GraphNeighborhood> {
-        if self.get_entity(root)?.is_none() {
+        let root = self
+            .entity_redirect_target(root)?
+            .unwrap_or_else(|| root.to_string());
+        if self.get_entity(&root)?.is_none() {
             return Err(KhemnoraError::NotFound(format!("entity {root}")));
         }
         let mut visited: BTreeSet<String> = BTreeSet::new();
@@ -640,7 +651,8 @@ fn find_entity_ids_by_name(
 ) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT id FROM entities \
-         WHERE normalized_name = ?1 AND (?2 IS NULL OR entity_type = ?2) \
+         WHERE normalized_name = ?1 AND merged_into IS NULL \
+           AND (?2 IS NULL OR entity_type = ?2) \
          ORDER BY created_at, id",
     )?;
     let rows = stmt.query_map(params![normalized_name, entity_type], |row| {
@@ -661,7 +673,8 @@ fn find_entity_ids_by_alias(
     let mut stmt = conn.prepare(
         "SELECT DISTINCT e.id FROM entity_aliases a \
          JOIN entities e ON e.id = a.entity_id \
-         WHERE a.normalized_alias = ?1 AND (?2 IS NULL OR e.entity_type = ?2) \
+         WHERE a.normalized_alias = ?1 AND e.merged_into IS NULL \
+           AND (?2 IS NULL OR e.entity_type = ?2) \
          ORDER BY e.created_at, e.id",
     )?;
     let rows = stmt.query_map(params![normalized_alias, entity_type], |row| {

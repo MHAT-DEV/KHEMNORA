@@ -143,7 +143,13 @@ fn recovery_status_verify_and_restore() {
     assert!(status.status.success(), "{}", stderr(&status));
     let text = stdout(&status);
     assert!(text.contains("\"integrity_ok\": true"), "{text}");
-    assert!(text.contains("\"schema_version\": 5"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "\"schema_version\": {}",
+            khemnora_core::migrations::latest_version()
+        )),
+        "{text}"
+    );
 
     let verify = run(
         &vault,
@@ -215,6 +221,33 @@ fn app_recovery_status_is_empty_without_an_installation_transaction() {
 }
 
 #[test]
+fn ann_commands_report_absence_and_require_confirmation() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let status = run(&vault, &["--json", "ann", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    assert!(
+        stdout(&status).contains("\"present\": false"),
+        "{}",
+        stdout(&status)
+    );
+
+    let refused = run(&vault, &["ann", "drop"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("--yes"), "{}", stderr(&refused));
+
+    let dropped = run(&vault, &["ann", "drop", "--yes"]);
+    assert!(dropped.status.success(), "{}", stderr(&dropped));
+
+    let verify = run(&vault, &["ann", "verify"]);
+    assert!(!verify.status.success(), "verify passed without an index");
+}
+
+#[test]
 fn uninitialized_vault_hint_names_khem() {
     let dir = TempDir::new().expect("tempdir");
     let vault = dir.path().join("missing");
@@ -262,4 +295,166 @@ fn backup_and_restore_round_trip_requires_confirmation() {
     let text = stdout(&list);
     assert!(text.contains("kept by the backup"), "{text}");
     assert!(!text.contains("written after the backup"), "{text}");
+}
+
+#[test]
+fn knowledge_claim_scan_and_consolidation_round_trip() {
+    use serde_json::Value;
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let add_memory = |content: &str| -> String {
+        let output = run(&vault, &["--json", "mem", "add", "semantic", content]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let value: Value = serde_json::from_str(&stdout(&output)).expect("memory json");
+        value["id"].as_str().expect("memory id").to_string()
+    };
+    let target = add_memory("Acme employs 120 people");
+    let member = add_memory("Acme headcount is 120");
+
+    let claim = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "claim",
+            "add",
+            "Acme",
+            "employees",
+            "120",
+            "--memory",
+            &target,
+            "--number",
+            "120",
+            "--unit",
+            "people",
+            "--valid-from",
+            "2024-01-01T00:00:00Z",
+            "--valid-to",
+            "2025-01-01T00:00:00Z",
+        ],
+    );
+    assert!(claim.status.success(), "{}", stderr(&claim));
+    assert!(stdout(&claim).contains("Acme"));
+
+    let claims = run(
+        &vault,
+        &["--json", "knowledge", "claim", "list", "--memory", &target],
+    );
+    assert!(claims.status.success(), "{}", stderr(&claims));
+    assert!(stdout(&claims).contains("employees"));
+
+    let scan = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "scan",
+            "--persist",
+            "--limit",
+            "10",
+            "--near-threshold",
+            "0.4",
+        ],
+    );
+    assert!(scan.status.success(), "{}", stderr(&scan));
+    assert!(stdout(&scan).contains("persisted"));
+
+    let preview = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "consolidate",
+            "preview",
+            &target,
+            &member,
+        ],
+    );
+    assert!(preview.status.success(), "{}", stderr(&preview));
+    assert!(stdout(&preview).contains("reversible"));
+
+    let proposal = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "consolidate",
+            "propose",
+            &target,
+            &member,
+            "--rationale",
+            "same fact",
+        ],
+    );
+    assert!(proposal.status.success(), "{}", stderr(&proposal));
+    let proposal: Value = serde_json::from_str(&stdout(&proposal)).expect("proposal json");
+    let proposal_id = proposal["id"].as_str().expect("proposal id");
+
+    let review = run(
+        &vault,
+        &["knowledge", "proposal", "review", proposal_id, "--approve"],
+    );
+    assert!(review.status.success(), "{}", stderr(&review));
+    let applied = run(
+        &vault,
+        &["--json", "knowledge", "proposal", "apply", proposal_id],
+    );
+    assert!(applied.status.success(), "{}", stderr(&applied));
+    assert!(stdout(&applied).contains("\"applied\""));
+    let reverted = run(
+        &vault,
+        &["--json", "knowledge", "proposal", "revert", proposal_id],
+    );
+    assert!(reverted.status.success(), "{}", stderr(&reverted));
+    assert!(stdout(&reverted).contains("\"reverted\""));
+
+    let history = run(
+        &vault,
+        &["--json", "knowledge", "proposal", "history", proposal_id],
+    );
+    assert!(history.status.success(), "{}", stderr(&history));
+    assert!(stdout(&history).contains("memory_merge"));
+    assert!(stdout(&history).contains("memory_merge_revert"));
+
+    let job = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "job",
+            "create",
+            "--kind",
+            "integrity_scan",
+            "--batch-size",
+            "10",
+            "--max-batches",
+            "1",
+        ],
+    );
+    assert!(job.status.success(), "{}", stderr(&job));
+    let job: Value = serde_json::from_str(&stdout(&job)).expect("job json");
+    let job_id = job["id"].as_str().expect("job id");
+    let ran = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "job",
+            "run",
+            job_id,
+            "--max-batches",
+            "1",
+        ],
+    );
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let ran_text = stdout(&ran);
+    assert!(
+        ran_text.contains("paused") || ran_text.contains("completed"),
+        "{ran_text}"
+    );
 }

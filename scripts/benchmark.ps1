@@ -13,6 +13,7 @@ param(
     [int]$Repeats = 5,
     [switch]$Encrypted,
     [switch]$ModelSwitch,
+    [switch]$Ann,
     [string]$TempRoot
 )
 
@@ -30,6 +31,7 @@ try {
     $env:KHEMNORA_BENCH_REPEATS = "$Repeats"
     $env:KHEMNORA_BENCH_ENCRYPTED = if ($Encrypted) { "1" } else { "0" }
     $env:KHEMNORA_BENCH_MODEL_SWITCH = if ($ModelSwitch) { "1" } else { "0" }
+    $env:KHEMNORA_BENCH_ANN = if ($Ann) { "1" } else { "0" }
 
     Push-Location (Split-Path $PSScriptRoot -Parent)
     try {

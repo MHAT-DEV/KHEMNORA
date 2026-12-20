@@ -21,20 +21,71 @@ const MAX_FTS_TOKENS: usize = 16;
 const MAX_GRAPH_ENTITIES: usize = 1000;
 /// How many fused hits may seed graph expansion.
 const MAX_SEED_HITS: usize = 10;
-/// Shared metadata-filter predicate over `memories m` with positional
-/// parameters ?1 (include archived), ?2 kind, ?3 verification, ?4 tag,
-/// ?5 entity, ?6 valid-at. One definition keeps every channel's scope equal.
-const FILTER_SQL: &str = " (?1 = 1 OR m.archived_at IS NULL) \
-     AND (?2 IS NULL OR m.kind = ?2) \
-     AND (?3 IS NULL OR m.verification = ?3) \
-     AND (?4 IS NULL OR EXISTS ( \
-         SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id \
-         WHERE mt.memory_id = m.id AND t.name = ?4)) \
-     AND (?5 IS NULL OR EXISTS ( \
-         SELECT 1 FROM memory_entities me \
-         WHERE me.memory_id = m.id AND me.entity_id = ?5)) \
-     AND (?6 IS NULL OR (COALESCE(m.valid_from, '') <= ?6 \
-         AND (m.valid_to IS NULL OR m.valid_to >= ?6))) ";
+/// Metadata-filter predicate over `memories m`, with positional parameters
+/// starting at `start`.
+///
+/// Only requested filters are emitted. The previous `? IS NULL OR EXISTS(...)`
+/// form made SQLite evaluate correlated subqueries for every row even when the
+/// filter was unset, which was the dominant cost of a large-vault search.
+pub(crate) fn filter_clause(
+    query: &RetrievalQuery,
+    start: usize,
+) -> (String, Vec<rusqlite::types::Value>) {
+    let mut clauses = vec!["1=1".to_string()];
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    let push = |clauses: &mut Vec<String>,
+                values: &mut Vec<rusqlite::types::Value>,
+                column: &str,
+                value: rusqlite::types::Value| {
+        values.push(value);
+        clauses.push(format!("{column} = ?{}", start + values.len() - 1));
+    };
+
+    if !query.include_archived {
+        clauses.push("m.archived_at IS NULL".to_string());
+    }
+    if let Some(kind) = query.kind {
+        push(
+            &mut clauses,
+            &mut values,
+            "m.kind",
+            rusqlite::types::Value::Text(kind.as_str().to_string()),
+        );
+    }
+    if let Some(verification) = query.verification {
+        push(
+            &mut clauses,
+            &mut values,
+            "m.verification",
+            rusqlite::types::Value::Text(verification.as_str().to_string()),
+        );
+    }
+    if let Some(tag) = &query.tag {
+        values.push(rusqlite::types::Value::Text(tag.clone()));
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id \
+             WHERE mt.memory_id = m.id AND t.name = ?{})",
+            start + values.len() - 1
+        ));
+    }
+    if let Some(entity) = &query.entity_id {
+        values.push(rusqlite::types::Value::Text(entity.clone()));
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM memory_entities me \
+             WHERE me.memory_id = m.id AND me.entity_id = ?{})",
+            start + values.len() - 1
+        ));
+    }
+    if let Some(valid_at) = &query.valid_at {
+        values.push(rusqlite::types::Value::Text(valid_at.clone()));
+        let placeholder = start + values.len() - 1;
+        clauses.push(format!(
+            "(COALESCE(m.valid_from, '') <= ?{placeholder} \
+             AND (m.valid_to IS NULL OR m.valid_to >= ?{placeholder}))"
+        ));
+    }
+    (clauses.join(" AND "), values)
+}
 
 /// One retrieval request. All filters are optional and combine with AND.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +115,17 @@ pub struct RetrievalQuery {
     pub limit: usize,
     /// Maximum per-channel candidate pool.
     pub candidate_pool: usize,
+    /// Use the ANN dense channel when a consistent index exists. Exact search
+    /// is always the fallback.
+    ///
+    /// Off by default: Phase 10 measured ANN generation as slower than the
+    /// bounded exact path at 10K, 100K and 1M. Callers opt in explicitly.
+    #[serde(default = "default_false")]
+    pub use_ann: bool,
+}
+
+fn default_false() -> bool {
+    false
 }
 
 impl Default for RetrievalQuery {
@@ -83,6 +145,7 @@ impl Default for RetrievalQuery {
             rerank: false,
             limit: 10,
             candidate_pool: 200,
+            use_ann: false,
         }
     }
 }
@@ -133,6 +196,34 @@ pub struct RetrievalResult {
     pub expanded_entities: Vec<String>,
     /// True when adaptive mode triggered a second pass.
     pub adaptive_expanded: bool,
+    /// The dense channel was served by the ANN index.
+    #[serde(default)]
+    pub ann_used: bool,
+    /// Why the exact dense scan was used instead, when ANN was requested.
+    #[serde(default)]
+    pub ann_fallback: Option<String>,
+    /// Vectors examined by the ANN dense channel.
+    #[serde(default)]
+    pub ann_scanned: usize,
+    /// Centroid lists probed by the ANN dense channel.
+    #[serde(default)]
+    pub ann_nprobe: usize,
+    /// New candidate ids contributed by ANN beyond the other channels.
+    #[serde(default)]
+    pub ann_added: usize,
+    /// Wall time spent in ANN candidate generation.
+    #[serde(default)]
+    pub ann_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct AnnDiagnostics {
+    used: bool,
+    fallback: Option<String>,
+    scanned: usize,
+    nprobe: usize,
+    added: usize,
+    ms: u64,
 }
 
 /// Output of the graph channel: scored memories and the entities visited.
@@ -161,21 +252,39 @@ impl Store {
         embedder: &dyn Embedder,
     ) -> Result<RetrievalResult> {
         let pool = query.limit.max(query.candidate_pool).clamp(1, MAX_POOL);
+        let profile = std::env::var_os("KHEMNORA_RETRIEVAL_PROFILE").is_some();
+        let mut mark = std::time::Instant::now();
+        let mut timings: Vec<(&str, u128)> = Vec::new();
+        let lap =
+            |name: &'static str, mark: &mut std::time::Instant, timings: &mut Vec<(&str, u128)>| {
+                if profile {
+                    timings.push((name, mark.elapsed().as_micros()));
+                    *mark = std::time::Instant::now();
+                }
+            };
 
         // 1. Base candidate set: metadata filters only, never full contents.
-        //    The recency-ordered base is bounded, so exact lexical and cue
+        //    The recency-ordered base is bounded, so lexical, cue and ANN
         //    matches are added from their own indexed queries below. Otherwise
-        //    an older memory that matches the text perfectly could never be
-        //    retrieved once the vault outgrows the pool.
-        let mut candidates = self.retrieval_candidates(query, pool)?;
+        //    an older memory that matches perfectly could never be retrieved
+        //    once the vault outgrows the pool.
         let fts_entries = match query.text.as_deref() {
             Some(text) => self.fts_scope_channel(text, query, pool)?,
             None => Vec::new(),
         };
+        lap("fts", &mut mark, &mut timings);
         let cue_entries = match query.cue.as_deref() {
             Some(cue) => self.cue_scope_channel(cue, query, pool)?,
             None => Vec::new(),
         };
+        let (ann_ids, mut ann) = match query.text.as_deref() {
+            Some(text) if query.use_ann => self.ann_candidates(text, query, embedder, pool),
+            _ => (Vec::new(), AnnDiagnostics::default()),
+        };
+        lap("ann", &mut mark, &mut timings);
+
+        let mut candidates = self.retrieval_candidates(query, pool)?;
+        lap("base candidates", &mut mark, &mut timings);
         let mut seen: HashSet<String> = candidates.iter().cloned().collect();
         for id in fts_entries
             .iter()
@@ -186,6 +295,12 @@ impl Store {
                 candidates.push(id.clone());
             }
         }
+        for id in &ann_ids {
+            if seen.insert(id.clone()) {
+                candidates.push(id.clone());
+                ann.added += 1;
+            }
+        }
         let candidate_count = candidates.len();
         if candidates.is_empty() || query.limit == 0 {
             return Ok(RetrievalResult {
@@ -193,24 +308,27 @@ impl Store {
                 candidate_count,
                 expanded_entities: Vec::new(),
                 adaptive_expanded: false,
+                ann_used: ann.used,
+                ann_fallback: ann.fallback,
+                ann_scanned: ann.scanned,
+                ann_nprobe: ann.nprobe,
+                ann_added: ann.added,
+                ann_ms: ann.ms,
             });
         }
         let candidate_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
 
-        // 2-4. Lexical, dense and cue channels.
+        // 2-4. Lexical, exact dense and cue channels. ANN only proposes
+        // candidates; the dense score is always exact cosine over them.
         let mut channels: Vec<(&'static str, Vec<(String, f64)>)> = Vec::new();
-        if query.text.is_some() {
+        if let Some(text) = query.text.as_deref() {
             channels.push(("fts", fts_entries));
             channels.push((
                 "vector",
-                self.vector_channel(
-                    query.text.as_deref().unwrap_or_default(),
-                    embedder,
-                    &candidate_set,
-                    pool,
-                )?,
+                self.vector_channel(text, embedder, &candidate_set, pool)?,
             ));
         }
+        lap("vector", &mut mark, &mut timings);
         if query.cue.is_some() {
             channels.push(("cue", cue_entries));
         }
@@ -272,6 +390,12 @@ impl Store {
                 candidate_count,
                 expanded_entities,
                 adaptive_expanded,
+                ann_used: ann.used,
+                ann_fallback: ann.fallback,
+                ann_scanned: ann.scanned,
+                ann_nprobe: ann.nprobe,
+                ann_added: ann.added,
+                ann_ms: ann.ms,
             });
         }
 
@@ -325,36 +449,127 @@ impl Store {
             });
         }
         hits.truncate(query.limit);
+        lap("materialize", &mut mark, &mut timings);
+        if profile {
+            eprintln!("retrieval profile: {timings:?}");
+        }
 
         Ok(RetrievalResult {
             hits,
             candidate_count,
             expanded_entities,
             adaptive_expanded,
+            ann_used: ann.used,
+            ann_fallback: ann.fallback,
+            ann_scanned: ann.scanned,
+            ann_nprobe: ann.nprobe,
+            ann_added: ann.added,
+            ann_ms: ann.ms,
         })
+    }
+
+    /// ANN candidate generation. Never fails the search: an unavailable index
+    /// returns no ids plus a diagnostic reason, and the exact channels continue.
+    fn ann_candidates(
+        &self,
+        text: &str,
+        query: &RetrievalQuery,
+        embedder: &dyn Embedder,
+        pool: usize,
+    ) -> (Vec<String>, AnnDiagnostics) {
+        let mut diagnostics = AnnDiagnostics::default();
+        let started = std::time::Instant::now();
+        let outcome = crate::ann::search(&self.conn, embedder, text, query, pool, None);
+        diagnostics.ms = started.elapsed().as_millis() as u64;
+        match outcome {
+            Ok(crate::ann::AnnSearch::Hits {
+                ids,
+                scanned_vectors,
+                nprobe,
+            }) => {
+                diagnostics.used = true;
+                diagnostics.scanned = scanned_vectors;
+                diagnostics.nprobe = nprobe;
+                // Adaptive widening: probe more lists when the first pass is
+                // short. The first result is kept if the retry cannot improve.
+                if query.adaptive && ids.len() < query.limit {
+                    if let Ok(crate::ann::AnnSearch::Hits {
+                        ids: wider,
+                        scanned_vectors,
+                        nprobe,
+                    }) = crate::ann::search(
+                        &self.conn,
+                        embedder,
+                        text,
+                        query,
+                        pool,
+                        Some(nprobe.saturating_mul(2)),
+                    ) {
+                        if wider.len() > ids.len() {
+                            return (
+                                wider,
+                                AnnDiagnostics {
+                                    used: true,
+                                    fallback: None,
+                                    scanned: scanned_vectors,
+                                    nprobe,
+                                    added: 0,
+                                    ms: diagnostics.ms,
+                                },
+                            );
+                        }
+                    }
+                }
+                (ids, diagnostics)
+            }
+            Ok(crate::ann::AnnSearch::Unavailable(reason)) => {
+                diagnostics.fallback = Some(reason);
+                (Vec::new(), diagnostics)
+            }
+            Err(error) => {
+                diagnostics.fallback = Some(format!("ANN error: {error}"));
+                (Vec::new(), diagnostics)
+            }
+        }
     }
 
     /// Filtered memory ids ordered by importance then recency.
     fn retrieval_candidates(&self, query: &RetrievalQuery, pool: usize) -> Result<Vec<String>> {
-        let kind = query.kind.map(|kind| kind.as_str());
-        let verification = query.verification.map(|status| status.as_str());
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT m.id FROM memories m WHERE {FILTER_SQL} \
+        let (filter, mut values) = filter_clause(query, 1);
+        let limit_placeholder = values.len() + 1;
+        values.push(rusqlite::types::Value::Integer(pool as i64));
+        // The planner prefers the archived index and then sorts the vault.
+        // The partial index is guaranteed by migration v6 and matches this
+        // ordering exactly, so name it for the active-only case.
+        let selective = query.kind.is_some()
+            || query.verification.is_some()
+            || query.tag.is_some()
+            || query.entity_id.is_some()
+            || query.valid_at.is_some();
+        let index_hint = if query.include_archived || selective {
+            ""
+        } else {
+            " INDEXED BY idx_memories_active_importance"
+        };
+        let sql = format!(
+            "SELECT m.id FROM memories m{index_hint} WHERE {filter} \
              ORDER BY m.importance DESC, m.updated_at DESC, m.id \
-             LIMIT ?7"
-        ))?;
-        let rows = stmt.query_map(
-            params![
-                if query.include_archived { 1i64 } else { 0i64 },
-                kind,
-                verification,
-                query.tag.as_deref(),
-                query.entity_id.as_deref(),
-                query.valid_at.as_deref(),
-                pool as i64,
-            ],
-            |row| row.get::<_, String>(0),
-        )?;
+             LIMIT ?{limit_placeholder}"
+        );
+        if std::env::var_os("KHEMNORA_RETRIEVAL_PROFILE").is_some() {
+            let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
+            let mut plan_stmt = self.conn.prepare(&plan_sql)?;
+            let plan: Vec<String> = plan_stmt
+                .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                    row.get::<_, String>(3)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            eprintln!("base candidate plan: {plan:?}");
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut ids = Vec::new();
         for row in rows {
             ids.push(row?);
@@ -373,34 +588,53 @@ impl Store {
         let Some(expression) = fts_match_expression(text) else {
             return Ok(Vec::new());
         };
-        let kind = query.kind.map(|kind| kind.as_str());
-        let verification = query.verification.map(|status| status.as_str());
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT memory_fts.memory_id, memory_fts.rank FROM memory_fts \
-             JOIN memories m ON m.id = memory_fts.memory_id \
-             WHERE memory_fts MATCH ?7 AND {FILTER_SQL} \
-             ORDER BY memory_fts.rank, memory_fts.memory_id LIMIT ?8"
-        ))?;
-        let rows = stmt.query_map(
-            params![
-                if query.include_archived { 1i64 } else { 0i64 },
-                kind,
-                verification,
-                query.tag.as_deref(),
-                query.entity_id.as_deref(),
-                query.valid_at.as_deref(),
-                expression,
-                pool as i64,
-            ],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
-        )?;
-        // A stale duplicate FTS row must not contribute twice to fusion.
-        let mut seen = HashSet::new();
-        let mut entries = Vec::new();
-        for row in rows {
-            let (memory_id, rank) = row?;
-            if seen.insert(memory_id.clone()) {
-                entries.push((memory_id, rank));
+        // First pass: rank the FTS matches (cheap), then apply metadata filters
+        // to that bounded set. Filtering all matches first made this channel
+        // grow with the number of matches, not with the result size.
+        let run = |bounded: bool| -> Result<Vec<(String, f64)>> {
+            let (filter, mut values) = filter_clause(query, 1);
+            let expression_placeholder = values.len() + 1;
+            values.push(rusqlite::types::Value::Text(expression.clone()));
+            let limit_placeholder = values.len() + 1;
+            values.push(rusqlite::types::Value::Integer(pool as i64));
+            let sql = if bounded {
+                format!(
+                    "WITH matched AS (SELECT memory_id, rank FROM memory_fts \
+                     WHERE memory_fts MATCH ?{expression_placeholder} \
+                     ORDER BY rank, memory_id LIMIT ?{limit_placeholder}) \
+                     SELECT matched.memory_id, matched.rank FROM matched \
+                     JOIN memories m ON m.id = matched.memory_id WHERE {filter}"
+                )
+            } else {
+                format!(
+                    "SELECT memory_fts.memory_id, memory_fts.rank FROM memory_fts \
+                     JOIN memories m ON m.id = memory_fts.memory_id \
+                     WHERE memory_fts MATCH ?{expression_placeholder} AND {filter} \
+                     ORDER BY memory_fts.rank, memory_fts.memory_id LIMIT ?{limit_placeholder}"
+                )
+            };
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+            })?;
+            let mut seen = HashSet::new();
+            let mut entries = Vec::new();
+            for row in rows {
+                let (memory_id, rank) = row?;
+                if seen.insert(memory_id.clone()) {
+                    entries.push((memory_id, rank));
+                }
+            }
+            Ok(entries)
+        };
+
+        let mut entries = run(true)?;
+        // Selective filters can remove most of the top matches; fall back to
+        // the full join only when the bounded pass is short.
+        if entries.len() < query.limit.min(pool) {
+            let full = run(false)?;
+            if full.len() > entries.len() {
+                entries = full;
             }
         }
         Ok(entries)
@@ -414,13 +648,39 @@ impl Store {
         candidates: &HashSet<&str>,
         pool: usize,
     ) -> Result<Vec<(String, f64)>> {
+        let profile = std::env::var_os("KHEMNORA_RETRIEVAL_PROFILE").is_some();
+        let mut mark = std::time::Instant::now();
         let query_vector = embedder.embed(text);
-        if query_vector.is_empty() {
+        let embed_us = mark.elapsed().as_micros();
+        mark = std::time::Instant::now();
+        if query_vector.is_empty() || candidates.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self
-            .conn
-            .prepare("SELECT memory_id, dim, vector FROM memory_embeddings WHERE model = ?1")?;
+        // Materialize the bounded candidate set so SQLite reads only those
+        // embedding blobs. Scanning every stored vector and discarding
+        // non-candidates afterwards was the dominant 1M cost in Phase 9.
+        self.conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS retrieval_candidates_tmp (id TEXT PRIMARY KEY);
+             DELETE FROM retrieval_candidates_tmp;",
+        )?;
+        {
+            // One multi-row insert instead of one autocommit statement per id.
+            let placeholders = (1..=candidates.len())
+                .map(|index| format!("(?{index})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut insert = self.conn.prepare(&format!(
+                "INSERT OR IGNORE INTO retrieval_candidates_tmp (id) VALUES {placeholders}"
+            ))?;
+            insert.execute(rusqlite::params_from_iter(candidates.iter().copied()))?;
+        }
+        let temp_us = mark.elapsed().as_micros();
+        mark = std::time::Instant::now();
+        let mut stmt = self.conn.prepare(
+            "SELECT e.memory_id, e.dim, e.vector FROM retrieval_candidates_tmp c \
+             CROSS JOIN memory_embeddings e \
+             WHERE e.memory_id = c.id AND e.model = ?1",
+        )?;
         let rows = stmt.query_map(params![embedder.model_id()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -431,8 +691,7 @@ impl Store {
         let mut entries = Vec::new();
         for row in rows {
             let (memory_id, dim, blob) = row?;
-            if !candidates.contains(memory_id.as_str()) || dim.max(0) as usize != query_vector.len()
-            {
+            if dim.max(0) as usize != query_vector.len() {
                 continue;
             }
             let stored = decode_vector(&blob);
@@ -446,6 +705,14 @@ impl Store {
         }
         entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         entries.truncate(pool);
+        if profile {
+            eprintln!(
+                "vector profile: embed {embed_us} us, temp {temp_us} us, score {} us ({} candidates, {} entries)",
+                mark.elapsed().as_micros(),
+                candidates.len(),
+                entries.len()
+            );
+        }
         Ok(entries)
     }
 
@@ -456,28 +723,21 @@ impl Store {
         query: &RetrievalQuery,
         pool: usize,
     ) -> Result<Vec<(String, f64)>> {
-        let kind = query.kind.map(|kind| kind.as_str());
-        let verification = query.verification.map(|status| status.as_str());
+        let (filter, mut values) = filter_clause(query, 1);
+        let cue_placeholder = values.len() + 1;
+        values.push(rusqlite::types::Value::Text(cue.to_string()));
+        let limit_placeholder = values.len() + 1;
+        values.push(rusqlite::types::Value::Integer(pool as i64));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT m.id FROM memories m \
              WHERE EXISTS (SELECT 1 FROM json_each(m.cue_anchors_json) \
-                           WHERE lower(value) = lower(?7)) AND {FILTER_SQL} \
+                           WHERE lower(value) = lower(?{cue_placeholder})) AND {filter} \
              ORDER BY m.importance DESC, m.updated_at DESC, m.id \
-             LIMIT ?8"
+             LIMIT ?{limit_placeholder}"
         ))?;
-        let rows = stmt.query_map(
-            params![
-                if query.include_archived { 1i64 } else { 0i64 },
-                kind,
-                verification,
-                query.tag.as_deref(),
-                query.entity_id.as_deref(),
-                query.valid_at.as_deref(),
-                cue,
-                pool as i64,
-            ],
-            |row| row.get::<_, String>(0),
-        )?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            row.get::<_, String>(0)
+        })?;
         Ok(rows
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()

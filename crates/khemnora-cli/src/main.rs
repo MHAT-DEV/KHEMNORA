@@ -109,6 +109,12 @@ enum Command {
         limit: usize,
         #[arg(long, default_value_t = 200)]
         candidates: usize,
+        /// Force ANN candidate generation when an index exists
+        #[arg(long, conflicts_with = "no_ann")]
+        ann: bool,
+        /// Force the exact dense scan
+        #[arg(long)]
+        no_ann: bool,
     },
     /// Assemble a compact, budgeted context for a task
     Context {
@@ -182,6 +188,271 @@ enum Command {
     /// MCP client identities, credentials and capabilities
     #[command(subcommand)]
     Auth(AuthCommand),
+    /// Approximate nearest-neighbor index lifecycle
+    #[command(subcommand)]
+    Ann(AnnCommand),
+    /// Knowledge intelligence: claims, integrity, provenance and consolidation
+    #[command(subcommand)]
+    Knowledge(KnowledgeCommand),
+}
+
+#[derive(Subcommand)]
+enum KnowledgeCommand {
+    /// Claims and their evidence
+    #[command(subcommand)]
+    Claim(KnowledgeClaimCommand),
+    /// Entities, aliases and merges
+    #[command(subcommand)]
+    Entity(KnowledgeEntityCommand),
+    /// Memory consolidation previews and proposals
+    #[command(subcommand)]
+    Consolidate(KnowledgeConsolidateCommand),
+    /// Proposal review, application and reversal
+    #[command(subcommand)]
+    Proposal(KnowledgeProposalCommand),
+    /// Bounded background jobs
+    #[command(subcommand)]
+    Job(KnowledgeJobCommand),
+    /// Scan for duplicate, near-duplicate and claim relation candidates
+    Scan {
+        #[arg(long, default_value_t = 0.5)]
+        near_threshold: f64,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Persist candidates as reviewed-later knowledge relations
+        #[arg(long)]
+        persist: bool,
+    },
+    /// List knowledge relations
+    Relations {
+        /// memory, claim or entity
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, requires = "kind")]
+        id: Option<String>,
+        #[arg(long)]
+        relation: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Confirm or reject a candidate relation
+    Review {
+        id: String,
+        #[arg(long, conflicts_with = "reject")]
+        confirm: bool,
+        #[arg(long)]
+        reject: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeClaimCommand {
+    /// Record a claim (existing claims are never rewritten)
+    Add {
+        subject: String,
+        predicate: String,
+        object: String,
+        #[arg(long)]
+        memory: Option<String>,
+        #[arg(long)]
+        subject_entity: Option<String>,
+        #[arg(long)]
+        object_entity: Option<String>,
+        #[arg(long)]
+        number: Option<f64>,
+        #[arg(long)]
+        unit: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        polarity: i8,
+        /// Scope as a JSON object
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        valid_from: Option<String>,
+        #[arg(long)]
+        valid_to: Option<String>,
+        #[arg(long)]
+        confidence: Option<f64>,
+    },
+    /// List claims for a memory or subject
+    List {
+        #[arg(long)]
+        memory: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+        /// RFC 3339 instant; requires --subject
+        #[arg(long, requires = "subject")]
+        at: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one claim with evidence and confidence
+    Show { id: String },
+    /// Close a claim as replaced by a reviewed correction
+    Supersede {
+        old: String,
+        new: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Withdraw a claim without a replacement
+    Retract {
+        id: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Attach evidence to a claim
+    Evidence {
+        claim: String,
+        #[arg(long)]
+        document: Option<String>,
+        #[arg(long)]
+        memory_source: Option<i64>,
+        #[arg(long)]
+        locator: Option<String>,
+        #[arg(long)]
+        quote: Option<String>,
+    },
+    /// Record explicit reliability for a source
+    Reliability {
+        source: String,
+        #[arg(long)]
+        value: f64,
+        #[arg(long)]
+        basis: String,
+        #[arg(long, default_value_t = 0)]
+        evidence: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeEntityCommand {
+    /// Resolve an entity name with explanations
+    Resolve {
+        name: String,
+        #[arg(long = "type")]
+        entity_type: Option<String>,
+    },
+    /// Add a multilingual alias to an entity
+    AliasAdd {
+        entity: String,
+        alias: String,
+        #[arg(long, default_value = "alias")]
+        kind: String,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long, default_value_t = 0.5)]
+        confidence: f64,
+        #[arg(long)]
+        memory: Option<String>,
+    },
+    /// Preview an entity merge
+    MergePreview { source: String, target: String },
+    /// Propose an entity merge (nothing changes)
+    MergePropose {
+        source: String,
+        target: String,
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeConsolidateCommand {
+    /// Preview a memory consolidation
+    Preview {
+        target: String,
+        #[arg(required = true)]
+        members: Vec<String>,
+    },
+    /// Propose a memory consolidation (nothing changes)
+    Propose {
+        target: String,
+        #[arg(required = true)]
+        members: Vec<String>,
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeProposalCommand {
+    /// Approve or reject a proposal
+    Review {
+        id: String,
+        #[arg(long, conflicts_with = "reject")]
+        approve: bool,
+        #[arg(long)]
+        reject: bool,
+    },
+    /// Apply an approved proposal
+    Apply { id: String },
+    /// Revert an applied proposal
+    Revert { id: String },
+    /// Show recorded apply/revert steps for a proposal
+    History { id: String },
+    /// List consolidation proposals
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum KnowledgeJobCommand {
+    /// Create a bounded knowledge job
+    Create {
+        /// integrity_scan or consolidation
+        #[arg(long, default_value = "integrity_scan")]
+        kind: String,
+        #[arg(long, default_value_t = 50)]
+        batch_size: usize,
+        #[arg(long)]
+        max_batches: Option<usize>,
+    },
+    /// Run or resume a knowledge job
+    Run {
+        id: String,
+        #[arg(long)]
+        max_batches: Option<usize>,
+    },
+    /// Cancel a knowledge job
+    Cancel { id: String },
+    /// List knowledge jobs
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum AnnCommand {
+    /// Show index presence, model, size, staleness and consistency
+    Status,
+    /// Build the index if none exists
+    Build,
+    /// Retrain and atomically replace the index
+    Rebuild,
+    /// Verify metadata, assignments and sampled nearest lists
+    Verify,
+    /// Change how many centroid lists a query probes
+    Configure {
+        #[arg(long)]
+        nprobe: usize,
+    },
+    /// Drop the derived index (memories are untouched)
+    Drop {
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1080,6 +1351,8 @@ fn main() -> Result<()> {
         Command::Recovery(_) => unreachable!("handled above"),
         Command::Vault(_) => unreachable!("handled above"),
         Command::Auth(cmd) => run_auth(&mut store, cmd, &actor, cli.json)?,
+        Command::Ann(cmd) => run_ann(&mut store, cmd, cli.json)?,
+        Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, cli.json)?,
         Command::Config => {
             let info = serde_json::json!({
                 "vault": &config.vault_dir,
@@ -1279,8 +1552,12 @@ fn main() -> Result<()> {
             rerank,
             limit,
             candidates,
+            ann,
+            no_ann,
         } => {
             let embedder = HashingEmbedder::default();
+            // ANN is opt-in until its measured cost beats the bounded exact path.
+            let use_ann = ann && !no_ann;
             // Keep the derived index fresh; indexing is incremental.
             store.reindex(&embedder)?;
             let retrieval_query = RetrievalQuery {
@@ -1298,6 +1575,7 @@ fn main() -> Result<()> {
                 rerank,
                 limit,
                 candidate_pool: candidates,
+                use_ann,
             };
             let result = store.hybrid_search(&retrieval_query, &embedder)?;
             if cli.json {
@@ -1872,6 +2150,119 @@ fn run_vault(config: &Config, action: &VaultCommand, json: bool) -> Result<()> {
             }
             if quick != "ok" || !report.ok {
                 bail!("vault verification failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_ann(store: &mut Store, command: AnnCommand, json: bool) -> Result<()> {
+    let embedder = HashingEmbedder::default();
+    match command {
+        AnnCommand::Status => {
+            let status = store.ann_status(&embedder)?;
+            if json {
+                print_json(&status)?;
+            } else {
+                match &status.meta {
+                    Some(meta) => {
+                        println!(
+                            "ANN:        present (generation {}, model {}, {} dims, {} lists, nprobe {})",
+                            meta.generation,
+                            meta.model,
+                            meta.dimensions,
+                            meta.nlist,
+                            meta.nprobe
+                        );
+                        println!(
+                            "vectors:    {} of {} embeddings",
+                            status.assigned, status.embeddings
+                        );
+                        println!("consistent: {}", status.consistent);
+                        println!("stale:      {}", status.stale);
+                    }
+                    None => println!("ANN:        absent (exact search is used)"),
+                }
+                if let Some(problem) = &status.problem {
+                    println!("problem:    {problem}");
+                }
+            }
+        }
+        AnnCommand::Build => {
+            if store.ann_status(&embedder)?.present {
+                bail!("an ANN index already exists; use `khem ann rebuild`");
+            }
+            let report = store.rebuild_ann(&embedder)?;
+            if json {
+                print_json(&report)?;
+            } else if report.built {
+                println!(
+                    "built ANN: {} vectors, {} lists, nprobe {}, {} ms (generation {})",
+                    report.vectors, report.nlist, report.nprobe, report.build_ms, report.generation
+                );
+            } else {
+                println!(
+                    "ANN not built: {}",
+                    report
+                        .reason
+                        .unwrap_or_else(|| "no reason recorded".to_string())
+                );
+            }
+        }
+        AnnCommand::Rebuild => {
+            let report = store.rebuild_ann(&embedder)?;
+            if json {
+                print_json(&report)?;
+            } else if report.built {
+                println!(
+                    "rebuilt ANN: {} vectors, {} lists, nprobe {}, {} ms (generation {})",
+                    report.vectors, report.nlist, report.nprobe, report.build_ms, report.generation
+                );
+            } else {
+                println!(
+                    "ANN not built: {}",
+                    report
+                        .reason
+                        .unwrap_or_else(|| "no reason recorded".to_string())
+                );
+            }
+        }
+        AnnCommand::Verify => {
+            let verification = store.verify_ann(&embedder)?;
+            if json {
+                print_json(&verification)?;
+            } else {
+                println!(
+                    "ANN verify: ok={} sampled={} mismatched={}",
+                    verification.ok, verification.sampled, verification.mismatched
+                );
+                if let Some(problem) = &verification.status.problem {
+                    println!("problem:    {problem}");
+                }
+            }
+            if !verification.ok {
+                bail!("ANN verification failed");
+            }
+        }
+        AnnCommand::Configure { nprobe } => {
+            let meta = store.set_ann_nprobe(nprobe)?;
+            if json {
+                print_json(&meta)?;
+            } else {
+                println!("ANN nprobe: {} of {} lists", meta.nprobe, meta.nlist);
+            }
+        }
+        AnnCommand::Drop { yes } => {
+            if !yes {
+                bail!(
+                    "dropping the ANN index is reversible only by rebuilding it.\nRe-run with `--yes` to confirm."
+                );
+            }
+            store.drop_ann()?;
+            if json {
+                print_json(&serde_json::json!({ "dropped": true }))?;
+            } else {
+                println!("ANN index dropped; memories are untouched");
             }
         }
     }
@@ -2552,6 +2943,537 @@ fn run_ai(store: &mut Store, cmd: AiCommand, config: &Config, json: bool) -> Res
         }
     }
     Ok(())
+}
+
+fn run_knowledge(
+    store: &mut Store,
+    command: KnowledgeCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::{
+        KnowledgeRelationFilter, KnowledgeRelationKind, KnowledgeSubjectKind, RelationStatus,
+    };
+
+    match command {
+        KnowledgeCommand::Claim(cmd) => run_knowledge_claim(store, cmd, actor, json),
+        KnowledgeCommand::Entity(cmd) => run_knowledge_entity(store, cmd, actor, json),
+        KnowledgeCommand::Consolidate(cmd) => run_knowledge_consolidate(store, cmd, actor, json),
+        KnowledgeCommand::Proposal(cmd) => run_knowledge_proposal(store, cmd, actor, json),
+        KnowledgeCommand::Job(cmd) => run_knowledge_job(store, cmd, actor, json),
+        KnowledgeCommand::Scan {
+            near_threshold,
+            limit,
+            offset,
+            persist,
+        } => {
+            if persist {
+                let report = store.persist_integrity_candidates(near_threshold, limit, offset)?;
+                print_value(&report, json)?;
+            } else {
+                let exact = store.find_exact_duplicate_groups(limit)?;
+                let normalized = store.find_normalized_duplicate_groups(limit)?;
+                let near = store.find_near_duplicate_candidates(near_threshold, limit)?;
+                let claims = store.analyze_claim_relations(limit)?;
+                let report = serde_json::json!({
+                    "exact_duplicates": exact,
+                    "normalized_duplicates": normalized,
+                    "near_duplicates": near,
+                    "claim_relations": claims,
+                });
+                if json {
+                    print_json(&report)?;
+                } else {
+                    println!("exact duplicate groups:      {}", exact.len());
+                    println!("normalized duplicate groups: {}", normalized.len());
+                    println!("near-duplicate candidates:   {}", near.len());
+                    println!("claim relation candidates:   {}", claims.len());
+                }
+            }
+            Ok(())
+        }
+        KnowledgeCommand::Relations {
+            kind,
+            id,
+            relation,
+            status,
+            limit,
+        } => {
+            let filter = KnowledgeRelationFilter {
+                subject_kind: match kind {
+                    Some(raw) => Some(raw.parse::<KnowledgeSubjectKind>()?),
+                    None => None,
+                },
+                subject_id: id,
+                relation: match relation {
+                    Some(raw) => Some(raw.parse::<KnowledgeRelationKind>()?),
+                    None => None,
+                },
+                status: match status {
+                    Some(raw) => Some(raw.parse::<RelationStatus>()?),
+                    None => None,
+                },
+                limit,
+            };
+            let relations = store.list_knowledge_relations(&filter)?;
+            if json {
+                print_json(&relations)?;
+            } else if relations.is_empty() {
+                println!("no relations");
+            } else {
+                for item in &relations {
+                    println!(
+                        "{}  {}  {}:{} <-> {}:{}  [{}, {:.3}]",
+                        item.id,
+                        item.relation.as_str(),
+                        item.left_kind.as_str(),
+                        item.left_id,
+                        item.right_kind.as_str(),
+                        item.right_id,
+                        item.status.as_str(),
+                        item.score
+                    );
+                }
+            }
+            Ok(())
+        }
+        KnowledgeCommand::Review {
+            id,
+            confirm,
+            reject,
+        } => {
+            let status = match (confirm, reject) {
+                (true, false) => RelationStatus::Confirmed,
+                (false, true) => RelationStatus::Rejected,
+                _ => bail!("pass exactly one of --confirm or --reject"),
+            };
+            let relation = store.review_knowledge_relation(&id, status, actor)?;
+            print_value(&relation, json)
+        }
+    }
+}
+
+fn run_knowledge_claim(
+    store: &mut Store,
+    command: KnowledgeClaimCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::NewClaim;
+
+    match command {
+        KnowledgeClaimCommand::Add {
+            subject,
+            predicate,
+            object,
+            memory,
+            subject_entity,
+            object_entity,
+            number,
+            unit,
+            polarity,
+            scope,
+            valid_from,
+            valid_to,
+            confidence,
+        } => {
+            let mut draft = NewClaim::new(&subject, &predicate, &object);
+            draft.memory_id = memory;
+            draft.subject_entity_id = subject_entity;
+            draft.object_entity_id = object_entity;
+            draft.valid_from = valid_from;
+            draft.valid_to = valid_to;
+            draft.confidence = confidence;
+            draft.polarity = polarity;
+            if let Some(raw) = scope {
+                let value: serde_json::Value =
+                    serde_json::from_str(&raw).context("--scope must be JSON")?;
+                if !value.is_object() {
+                    bail!("--scope must be a JSON object");
+                }
+                draft.scope = value;
+            }
+            match (number, unit) {
+                (Some(number), Some(unit)) => draft = draft.with_number(number, unit),
+                (Some(_), None) => bail!("--number requires --unit"),
+                (None, Some(_)) => bail!("--unit requires --number"),
+                (None, None) => {}
+            }
+            let claim = store.add_claim(&draft, actor)?;
+            print_claim(&claim, json)
+        }
+        KnowledgeClaimCommand::List {
+            memory,
+            subject,
+            at,
+            limit,
+        } => {
+            let claims = if let Some(memory) = memory {
+                store.claims_for_memory(&memory)?
+            } else if let Some(subject) = subject {
+                match at {
+                    Some(at) => store.claims_at(&at, Some(&subject), limit)?,
+                    None => store.claims_for_subject(&subject, None, limit)?,
+                }
+            } else {
+                store.list_claims(None, limit)?
+            };
+            if json {
+                print_json(&claims)?;
+            } else if claims.is_empty() {
+                println!("no claims");
+            } else {
+                for claim in &claims {
+                    println!(
+                        "{}  {} {} {}  [{}]",
+                        claim.id,
+                        claim.subject_text,
+                        claim.predicate,
+                        claim.object_text,
+                        claim.status
+                    );
+                }
+            }
+            Ok(())
+        }
+        KnowledgeClaimCommand::Show { id } => {
+            let claim = store
+                .get_claim(&id)?
+                .ok_or_else(|| anyhow::anyhow!("claim {id} not found"))?;
+            let evidence = store.claim_evidence(&id)?;
+            let confidence = store.explain_claim_confidence(&id)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "claim": claim,
+                    "evidence": evidence,
+                    "confidence": confidence,
+                }))
+            } else {
+                print_claim(&claim, false)?;
+                println!("evidence:   {}", evidence.len());
+                println!(
+                    "confidence: {}",
+                    confidence
+                        .value
+                        .map(|value| format!("{value:.3}"))
+                        .unwrap_or_else(|| "unknown".to_string())
+                );
+                for reason in &confidence.reasons {
+                    println!("  reason: {reason}");
+                }
+                for unknown in &confidence.unknowns {
+                    println!("  unknown: {unknown}");
+                }
+                Ok(())
+            }
+        }
+        KnowledgeClaimCommand::Supersede { old, new, note } => {
+            let claim = store.supersede_claim(&old, &new, note.as_deref(), actor)?;
+            print_claim(&claim, json)
+        }
+        KnowledgeClaimCommand::Retract { id, reason } => {
+            let claim = store.retract_claim(&id, &reason, actor)?;
+            print_claim(&claim, json)
+        }
+        KnowledgeClaimCommand::Evidence {
+            claim,
+            document,
+            memory_source,
+            locator,
+            quote,
+        } => {
+            let evidence = store.add_claim_evidence(
+                &claim,
+                memory_source,
+                document.as_deref(),
+                locator.as_deref(),
+                quote.as_deref(),
+                actor,
+            )?;
+            print_value(&evidence, json)
+        }
+        KnowledgeClaimCommand::Reliability {
+            source,
+            value,
+            basis,
+            evidence,
+        } => {
+            let record = store.set_source_reliability(&source, value, &basis, evidence, actor)?;
+            print_value(&record, json)
+        }
+    }
+}
+
+fn run_knowledge_entity(
+    store: &mut Store,
+    command: KnowledgeEntityCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    match command {
+        KnowledgeEntityCommand::Resolve { name, entity_type } => {
+            let resolution = store.resolve_entity_explained(&name, entity_type.as_deref())?;
+            if json {
+                print_json(&resolution)
+            } else {
+                match resolution {
+                    khemnora_core::EntityResolution::Unique(candidate) => {
+                        println!(
+                            "unique: {} ({}) score {:.3}",
+                            candidate.entity.name, candidate.entity.id, candidate.score
+                        );
+                    }
+                    khemnora_core::EntityResolution::Ambiguous(candidates) => {
+                        println!("ambiguous: {} candidate(s)", candidates.len());
+                        for candidate in candidates {
+                            println!(
+                                "  {} ({}) score {:.3}: {}",
+                                candidate.entity.name,
+                                candidate.entity.id,
+                                candidate.score,
+                                candidate.reasons.join("; ")
+                            );
+                        }
+                    }
+                    khemnora_core::EntityResolution::None => println!("no match"),
+                }
+                Ok(())
+            }
+        }
+        KnowledgeEntityCommand::AliasAdd {
+            entity,
+            alias,
+            kind,
+            language,
+            confidence,
+            memory,
+        } => {
+            let inserted = store.add_entity_alias(
+                &entity,
+                &alias,
+                &kind,
+                language.as_deref(),
+                confidence,
+                memory.as_deref(),
+                actor,
+            )?;
+            if json {
+                print_json(&serde_json::json!({ "inserted": inserted }))
+            } else {
+                println!(
+                    "alias {alias} -> {entity}: {}",
+                    if inserted { "added" } else { "updated" }
+                );
+                Ok(())
+            }
+        }
+        KnowledgeEntityCommand::MergePreview { source, target } => {
+            let preview = store.preview_entity_merge(&source, &target)?;
+            print_value(&preview, json)
+        }
+        KnowledgeEntityCommand::MergePropose {
+            source,
+            target,
+            rationale,
+        } => {
+            let proposal = store.propose_entity_merge(
+                &source,
+                &target,
+                rationale.as_deref().unwrap_or(""),
+                actor,
+            )?;
+            print_value(&proposal, json)
+        }
+    }
+}
+
+fn run_knowledge_consolidate(
+    store: &mut Store,
+    command: KnowledgeConsolidateCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    match command {
+        KnowledgeConsolidateCommand::Preview { target, members } => {
+            let preview = store.preview_memory_consolidation(&target, &members)?;
+            print_value(&preview, json)
+        }
+        KnowledgeConsolidateCommand::Propose {
+            target,
+            members,
+            rationale,
+        } => {
+            let proposal = store.propose_memory_consolidation(
+                &target,
+                &members,
+                rationale.as_deref().unwrap_or(""),
+                actor,
+            )?;
+            print_value(&proposal, json)
+        }
+    }
+}
+
+fn run_knowledge_proposal(
+    store: &mut Store,
+    command: KnowledgeProposalCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::{ConsolidationKind, ProposalStatus};
+
+    match command {
+        KnowledgeProposalCommand::Review {
+            id,
+            approve,
+            reject,
+        } => {
+            let approve = match (approve, reject) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => bail!("pass exactly one of --approve or --reject"),
+            };
+            let proposal = store.review_consolidation_proposal(&id, approve, actor)?;
+            print_value(&proposal, json)
+        }
+        KnowledgeProposalCommand::Apply { id } => {
+            let kind = store
+                .get_consolidation_proposal(&id)?
+                .ok_or_else(|| anyhow::anyhow!("proposal {id} not found"))?
+                .kind;
+            match kind {
+                ConsolidationKind::MemoryMerge => {
+                    let outcome = store.apply_consolidation(&id, actor)?;
+                    print_value(&outcome, json)
+                }
+                ConsolidationKind::EntityMerge => {
+                    let outcome = store.apply_entity_merge(&id, actor)?;
+                    print_value(&outcome, json)
+                }
+                ConsolidationKind::ClaimSupersede => {
+                    bail!("claim supersession is applied with `khem knowledge claim supersede`")
+                }
+            }
+        }
+        KnowledgeProposalCommand::Revert { id } => {
+            let kind = store
+                .get_consolidation_proposal(&id)?
+                .ok_or_else(|| anyhow::anyhow!("proposal {id} not found"))?
+                .kind;
+            match kind {
+                ConsolidationKind::MemoryMerge => {
+                    let outcome = store.revert_consolidation(&id, actor)?;
+                    print_value(&outcome, json)
+                }
+                ConsolidationKind::EntityMerge => {
+                    let outcome = store.revert_entity_merge(&id, actor)?;
+                    print_value(&outcome, json)
+                }
+                ConsolidationKind::ClaimSupersede => {
+                    bail!("claim supersession has no consolidation reversal")
+                }
+            }
+        }
+        KnowledgeProposalCommand::History { id } => {
+            let history = store.consolidation_history(&id)?;
+            print_value(&history, json)
+        }
+        KnowledgeProposalCommand::List { status, limit } => {
+            let status = match status {
+                Some(raw) => Some(raw.parse::<ProposalStatus>()?),
+                None => None,
+            };
+            let proposals = store.list_consolidation_proposals(status, limit)?;
+            print_value(&proposals, json)
+        }
+    }
+}
+
+fn run_knowledge_job(
+    store: &mut Store,
+    command: KnowledgeJobCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::{KnowledgeJobKind, KnowledgeJobStatus};
+
+    match command {
+        KnowledgeJobCommand::Create {
+            kind,
+            batch_size,
+            max_batches,
+        } => {
+            let kind = kind.parse::<KnowledgeJobKind>()?;
+            let job = store.create_knowledge_job(kind, batch_size, max_batches, actor)?;
+            print_value(&job, json)
+        }
+        KnowledgeJobCommand::Run { id, max_batches } => {
+            let job = store.run_knowledge_job(&id, max_batches, actor)?;
+            print_value(&job, json)
+        }
+        KnowledgeJobCommand::Cancel { id } => {
+            let job = store.cancel_knowledge_job(&id, actor)?;
+            print_value(&job, json)
+        }
+        KnowledgeJobCommand::List { status, limit } => {
+            let status = match status {
+                Some(raw) => Some(raw.parse::<KnowledgeJobStatus>()?),
+                None => None,
+            };
+            let jobs = store.list_knowledge_jobs(status, limit)?;
+            print_value(&jobs, json)
+        }
+    }
+}
+
+fn print_claim(claim: &khemnora_core::Claim, json: bool) -> Result<()> {
+    if json {
+        return print_json(claim);
+    }
+    println!("id:        {}", claim.id);
+    println!("subject:   {}", claim.subject_text);
+    println!("predicate: {}", claim.predicate);
+    println!(
+        "object:    {}{}",
+        claim.object_text,
+        match &claim.object_unit {
+            Some(unit) => format!(" {unit}"),
+            None => String::new(),
+        }
+    );
+    println!("polarity:  {}", claim.polarity);
+    println!("scope:     {}", claim.scope);
+    println!(
+        "valid:     {} .. {}",
+        claim.valid.from.as_deref().unwrap_or("unknown"),
+        claim.valid.to.as_deref().unwrap_or("unknown")
+    );
+    println!(
+        "tx:        {} .. {}",
+        claim.tx_from,
+        claim.tx_to.as_deref().unwrap_or("open")
+    );
+    println!("status:    {}", claim.status);
+    println!(
+        "confidence: {}",
+        claim
+            .confidence
+            .map(|value| format!("{value:.3}"))
+            .unwrap_or_else(|| "unknown".to_string())
+    );
+    if let Some(superseded_by) = &claim.superseded_by {
+        println!("superseded by: {superseded_by}");
+    }
+    Ok(())
+}
+
+fn print_value<T: serde::Serialize>(value: &T, json: bool) -> Result<()> {
+    if json {
+        print_json(value)
+    } else {
+        println!("{}", serde_json::to_string_pretty(value)?);
+        Ok(())
+    }
 }
 
 fn run_entity(store: &mut Store, cmd: EntityCommand, actor: &str, json: bool) -> Result<()> {

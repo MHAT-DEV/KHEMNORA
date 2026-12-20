@@ -76,6 +76,38 @@ accepting it.
   be plaintext or encrypted respectively. Deleting them is a separate user
   action; secure deletion is not claimed.
 
+## ANN index recovery
+
+The ANN index is derived from `memory_embeddings`; it is never required to read
+knowledge. Recovery rules:
+
+- A missing, stale, corrupt or model-mismatched index automatically falls back
+  to exact search.
+- `khem ann status` reports the state; `khem ann verify` checks it.
+- `khem ann rebuild` retrains and atomically replaces it; an interrupted
+  rebuild rolls back to the previous index.
+- `khem ann drop --yes` removes it; memories and embeddings stay.
+- Backups contain the index as it was. After restoring an older backup, run
+  `khem ann verify`; rebuild if the embedding model changed.
+
+## Knowledge intelligence recovery (schema v7)
+
+- Take a backup before upgrading: `khem backup --to <file>`.
+- Migration v7 is additive and transactional. A failed migration rolls back
+  and leaves the vault at its previous schema.
+- Older builds refuse a vault whose schema is newer than they support.
+  Application rollback therefore requires restoring the pre-upgrade backup, not
+  an in-place schema downgrade.
+- Consolidated memories are archived, not deleted. `knowledge consolidation
+  revert <proposal>` restores the recorded before-state only when the target has
+  not changed since the merge; otherwise it reports a conflict and changes
+  nothing.
+- Entity merge reversal is refused when new aliases, links, relationships or
+  claims reference the target after the merge.
+- A knowledge job records its cursor and processed count. Re-running it resumes
+  from the cursor; `knowledge job cancel` stops it without touching completed
+  batches.
+
 ## Application update recovery
 
 KHEMNORA now implements a supervisor-based rollback for Windows updates. The

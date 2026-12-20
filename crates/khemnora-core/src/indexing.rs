@@ -156,6 +156,9 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
     let mut report = IndexReport::default();
     let model = embedder.model_id();
     let now = now_rfc3339();
+    // Loaded once per pass; incremental assignment must not re-read centroids
+    // for every changed memory.
+    let ann = crate::ann::AssignmentContext::load(conn, embedder)?;
 
     for id in dirty {
         report.memories_scanned += 1;
@@ -229,9 +232,23 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
                     now,
                 ],
             )?;
+            // The embedding row must exist first: the assignment has a
+            // composite foreign key to it.
+            if let Some(context) = &ann {
+                context.assign(conn, &memory.id, &vector)?;
+            }
             report.embeddings_updated += 1;
         }
         conn.execute("DELETE FROM index_dirty WHERE memory_id = ?1", [&memory.id])?;
+    }
+    if ann.is_some() {
+        // Deletes cascade assignments; keep the metadata count in step.
+        conn.execute(
+            "UPDATE ann_meta SET vector_count = \
+             (SELECT COUNT(*) FROM memory_embeddings WHERE model = ?1) \
+             WHERE id = 1 AND model = ?1",
+            [model],
+        )?;
     }
 
     conn.execute(

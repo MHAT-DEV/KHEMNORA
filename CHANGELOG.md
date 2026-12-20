@@ -37,8 +37,40 @@ tag that does not.
   in an external file, verification and JSON Lines export.
 - Schema migration v5: audit chain columns and tables, MCP clients, index dirty
   set triggers, index metadata.
+- Persistent IVF-Flat ANN index stored in the vault database with model,
+  dimension, metric and normalization metadata; incremental assignment,
+  cascade deletion, atomic rebuild, verification, corruption fallback and exact
+  rescoring.
+- `khem ann status|build|rebuild|verify|configure|drop`.
+- Retrieval diagnostics: `ann_used`, `ann_fallback`, `ann_scanned`,
+  `ann_nprobe`, `ann_added` and `ann_ms`.
+- Schema migration v6: ANN metadata, centroids and assignments plus
+  importance-ordered memory indexes.
+- Knowledge intelligence layer (Phase 11): bitemporal claims with separate
+  valid and transaction time, subject-predicate-object structure, scope and
+  units, explicit evidence and source reliability, duplicate/near-duplicate/
+  contradiction/supersession/temporal-difference relation candidates, and
+  explainable confidence that stays unknown without evidence.
+- Entity intelligence: Unicode-aware name folding, alias kind/language/
+  confidence/provenance, explained resolution with ambiguity reporting,
+  memory-entity link provenance, relationship validation, and merge proposals
+  with preview, approval, applied history and guarded reversal. Merged entities
+  are kept as redirects.
+- Reversible consolidation: preview/propose/review/apply/revert for memory
+  consolidation, with complete before/after snapshots, preserved source
+  memories, revision entries and audit integration.
+- Bounded, resumable knowledge jobs with cursor, processed count, batch limits,
+  error reporting and terminal status.
+- Schema migration v7: claims, evidence, source reliability, knowledge
+  relations, consolidation proposals and history, entity merge history,
+  knowledge jobs, plus additive alias/entity/memory-entity columns.
 
 ### Changed
+
+- Base candidate selection uses a partial importance/recency index instead of
+  sorting the vault; FTS filtering is bounded before metadata joins; the dense
+  channel reads only the bounded candidate set; optional filters are emitted
+  as dynamic SQL instead of correlated `OR` predicates.
 
 - `khem mcp` now requires a client token; authenticated capability checks are
   deny-by-default. `KHEMNORA_MCP_LEGACY_ALLOW_ALL=1` is an explicit legacy

@@ -17,6 +17,7 @@ use crate::db::{audit_attributed, Store};
 use crate::embedding::HashingEmbedder;
 use crate::error::{KhemnoraError, Result};
 use crate::handoff::HandoffRequest;
+use crate::knowledge::{KnowledgeRelationFilter, KnowledgeSubjectKind, NewClaim};
 use crate::models::{Entity, MemoryKind, MemoryPatch, NewMemory, Relationship, VerificationStatus};
 use crate::retrieval::{RetrievalHit, RetrievalQuery};
 use crate::security::{Capability, PermissionPolicy};
@@ -368,6 +369,10 @@ impl McpServer {
             tool_name::INDEX_MAINTAIN => self.tool_index_maintain(args),
             tool_name::MEMORY_AUDIT => self.tool_memory_audit(args),
             tool_name::VAULT_STATS => self.tool_vault_stats(args),
+            tool_name::KNOWLEDGE_QUERY => self.tool_knowledge_query(args),
+            tool_name::KNOWLEDGE_CLAIM => self.tool_knowledge_claim(args),
+            tool_name::KNOWLEDGE_INTEGRITY => self.tool_knowledge_integrity(args),
+            tool_name::KNOWLEDGE_CONSOLIDATE => self.tool_knowledge_consolidate(args),
             other => Err(format!("unknown tool `{other}`")),
         };
         if let Err(error) = self.record_audit(
@@ -401,6 +406,7 @@ impl McpServer {
             tag,
             limit: fetch,
             candidate_pool: fetch.max(200),
+            use_ann: optional_bool(args, "ann")?.unwrap_or(RetrievalQuery::default().use_ann),
             ..RetrievalQuery::default()
         };
         let result = self
@@ -707,6 +713,7 @@ impl McpServer {
 
     fn tool_index_maintain(&mut self, args: &Value) -> ToolResult {
         let rebuild = optional_bool(args, "rebuild")?.unwrap_or(false);
+        let ann_rebuild = optional_bool(args, "ann_rebuild")?.unwrap_or(false);
         let embedder = HashingEmbedder::default();
         let outcome = if rebuild {
             self.store.rebuild_index(&embedder)
@@ -714,9 +721,15 @@ impl McpServer {
             self.store.reindex(&embedder)
         };
         let report = outcome.map_err(tool_error)?;
+        let ann = if ann_rebuild {
+            Some(self.store.rebuild_ann(&embedder).map_err(tool_error)?)
+        } else {
+            None
+        };
         Ok(json!({
             "mode": if rebuild { "rebuild" } else { "incremental" },
             "report": report,
+            "ann": ann,
         }))
     }
 
@@ -734,6 +747,394 @@ impl McpServer {
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         Ok(paginated(items, limit, 0, has_more))
+    }
+
+    fn tool_knowledge_query(&mut self, args: &Value) -> ToolResult {
+        let limit = page_limit(args)?;
+        let mut out = serde_json::Map::new();
+        let mut selected = false;
+
+        if let Some(claim_id) = optional_str(args, "claim_id")? {
+            let claim = self
+                .store
+                .get_claim(&claim_id)
+                .map_err(tool_error)?
+                .ok_or_else(|| format!("claim {claim_id} not found"))?;
+            let evidence = self.store.claim_evidence(&claim_id).map_err(tool_error)?;
+            let confidence = self
+                .store
+                .explain_claim_confidence(&claim_id)
+                .map_err(tool_error)?;
+            let relations = self
+                .store
+                .knowledge_relations_for(
+                    KnowledgeSubjectKind::Claim,
+                    &claim_id,
+                    &KnowledgeRelationFilter {
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .map_err(tool_error)?;
+            out.insert("claim".into(), as_json(claim)?);
+            out.insert("evidence".into(), as_json(evidence)?);
+            out.insert("confidence".into(), as_json(confidence)?);
+            out.insert("relations".into(), as_json(relations)?);
+            selected = true;
+        }
+
+        if let Some(memory_id) = optional_str(args, "memory_id")? {
+            let claims = self
+                .store
+                .claims_for_memory(&memory_id)
+                .map_err(tool_error)?;
+            let lineage = self
+                .store
+                .evidence_lineage(&memory_id)
+                .map_err(tool_error)?;
+            let relations = self
+                .store
+                .knowledge_relations_for(
+                    KnowledgeSubjectKind::Memory,
+                    &memory_id,
+                    &KnowledgeRelationFilter {
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .map_err(tool_error)?;
+            out.insert("claims".into(), as_json(claims)?);
+            out.insert("lineage".into(), as_json(lineage)?);
+            out.insert("relations".into(), as_json(relations)?);
+            selected = true;
+        }
+
+        if let Some(entity_id) = optional_str(args, "entity_id")? {
+            let entity = self
+                .store
+                .get_entity(&entity_id)
+                .map_err(tool_error)?
+                .ok_or_else(|| format!("entity {entity_id} not found"))?;
+            let relations = self
+                .store
+                .knowledge_relations_for(
+                    KnowledgeSubjectKind::Entity,
+                    &entity_id,
+                    &KnowledgeRelationFilter {
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .map_err(tool_error)?;
+            let merge_history = self
+                .store
+                .entity_merge_history(&entity_id)
+                .map_err(tool_error)?;
+            let memories = self
+                .store
+                .entity_memories(&entity_id, limit)
+                .map_err(tool_error)?;
+            out.insert("entity".into(), entity_summary(&entity));
+            out.insert("relations".into(), as_json(relations)?);
+            out.insert("merge_history".into(), as_json(merge_history)?);
+            out.insert(
+                "memories".into(),
+                as_json(
+                    memories
+                        .iter()
+                        .map(|memory| memory.id.clone())
+                        .collect::<Vec<_>>(),
+                )?,
+            );
+            selected = true;
+        }
+
+        if let Some(subject) = optional_str(args, "subject")? {
+            let claims = match optional_str(args, "at")? {
+                Some(at) => self
+                    .store
+                    .claims_at(&at, Some(&subject), limit)
+                    .map_err(tool_error)?,
+                None => self
+                    .store
+                    .claims_for_subject(&subject, None, limit)
+                    .map_err(tool_error)?,
+            };
+            out.insert("claims".into(), as_json(claims)?);
+            selected = true;
+        }
+
+        if !selected {
+            return Err(
+                "knowledge_query requires one of: claim_id, memory_id, entity_id, subject"
+                    .to_string(),
+            );
+        }
+        Ok(Value::Object(out))
+    }
+
+    fn tool_knowledge_claim(&mut self, args: &Value) -> ToolResult {
+        let subject = required_str(args, "subject")?;
+        let predicate = required_str(args, "predicate")?;
+        let object = required_str(args, "object")?;
+        let mut draft = NewClaim::new(&subject, &predicate, &object);
+        draft.memory_id = optional_str(args, "memory_id")?;
+        draft.subject_entity_id = optional_str(args, "subject_entity_id")?;
+        draft.object_entity_id = optional_str(args, "object_entity_id")?;
+        draft.valid_from = optional_str(args, "valid_from")?;
+        draft.valid_to = optional_str(args, "valid_to")?;
+        draft.confidence = optional_f64(args, "confidence")?;
+        if let Some(polarity) = args.get("polarity") {
+            if polarity.is_null() {
+                draft.polarity = 1;
+            } else {
+                let polarity = polarity
+                    .as_i64()
+                    .ok_or_else(|| "`polarity` must be 1 or -1".to_string())?;
+                draft.polarity =
+                    i8::try_from(polarity).map_err(|_| "`polarity` must be 1 or -1".to_string())?;
+            }
+        }
+        if let Some(scope) = args.get("scope") {
+            if !scope.is_null() {
+                if !scope.is_object() {
+                    return Err("`scope` must be a JSON object".to_string());
+                }
+                draft.scope = scope.clone();
+            }
+        }
+        let number = optional_f64(args, "number")?;
+        let unit = optional_str(args, "unit")?;
+        match (number, unit) {
+            (Some(number), Some(unit)) => draft = draft.with_number(number, &unit),
+            (Some(_), None) => return Err("`number` requires `unit`".to_string()),
+            (None, Some(_)) => return Err("`unit` requires `number`".to_string()),
+            (None, None) => {}
+        }
+        if let Some(metadata) = args.get("metadata") {
+            if metadata.is_object() {
+                draft.metadata = metadata.clone();
+            }
+        }
+
+        let actor = self.actor();
+        let claim = self.store.add_claim(&draft, &actor).map_err(tool_error)?;
+        let memory_source_id = match args.get("memory_source_id") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .ok_or_else(|| "`memory_source_id` must be an integer".to_string())?,
+            ),
+        };
+        let document_id = optional_str(args, "document_id")?;
+        let locator = optional_str(args, "locator")?;
+        let quote = optional_str(args, "quote")?;
+        let mut evidence = Vec::new();
+        if memory_source_id.is_some()
+            || document_id.is_some()
+            || locator.is_some()
+            || quote.is_some()
+        {
+            if memory_source_id.is_none() && document_id.is_none() {
+                return Err(
+                    "quote or locator requires `document_id` or `memory_source_id`".to_string(),
+                );
+            }
+            evidence.push(
+                self.store
+                    .add_claim_evidence(
+                        &claim.id,
+                        memory_source_id,
+                        document_id.as_deref(),
+                        locator.as_deref(),
+                        quote.as_deref(),
+                        &actor,
+                    )
+                    .map_err(tool_error)?,
+            );
+        }
+        let confidence = self
+            .store
+            .explain_claim_confidence(&claim.id)
+            .map_err(tool_error)?;
+        Ok(json!({
+            "claim": claim,
+            "evidence": evidence,
+            "confidence": confidence,
+        }))
+    }
+
+    fn tool_knowledge_integrity(&mut self, args: &Value) -> ToolResult {
+        let near_threshold = optional_f64(args, "near_threshold")?.unwrap_or(0.5);
+        let limit = page_limit(args)?;
+        let subject = optional_str(args, "subject")?;
+        let exact = self
+            .store
+            .find_exact_duplicate_groups(limit)
+            .map_err(tool_error)?;
+        let normalized = self
+            .store
+            .find_normalized_duplicate_groups(limit)
+            .map_err(tool_error)?;
+        let near = self
+            .store
+            .find_near_duplicate_candidates(near_threshold, limit)
+            .map_err(tool_error)?;
+        let claims = self
+            .store
+            .analyze_claim_relations(limit)
+            .map_err(tool_error)?;
+        let conflicts = self
+            .store
+            .temporal_conflicts(subject.as_deref(), limit)
+            .map_err(tool_error)?;
+        Ok(json!({
+            "bounded": true,
+            "exact_duplicates": exact,
+            "normalized_duplicates": normalized,
+            "near_duplicates": near,
+            "claim_relations": claims,
+            "temporal_conflicts": conflicts,
+        }))
+    }
+
+    fn tool_knowledge_consolidate(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        let actor = self.actor();
+        match action.as_str() {
+            "memory_preview" => {
+                let target = required_str(args, "target_id")?;
+                let members = optional_string_array(args, "member_ids")?
+                    .ok_or_else(|| "missing required argument `member_ids`".to_string())?;
+                as_json(
+                    self.store
+                        .preview_memory_consolidation(&target, &members)
+                        .map_err(tool_error)?,
+                )
+            }
+            "memory_propose" => {
+                let target = required_str(args, "target_id")?;
+                let members = optional_string_array(args, "member_ids")?
+                    .ok_or_else(|| "missing required argument `member_ids`".to_string())?;
+                let rationale = optional_str(args, "rationale")?;
+                as_json(
+                    self.store
+                        .propose_memory_consolidation(
+                            &target,
+                            &members,
+                            rationale.as_deref().unwrap_or(""),
+                            &actor,
+                        )
+                        .map_err(tool_error)?,
+                )
+            }
+            "entity_preview" => {
+                let source = required_str(args, "source_id")?;
+                let target = required_str(args, "target_id")?;
+                as_json(
+                    self.store
+                        .preview_entity_merge(&source, &target)
+                        .map_err(tool_error)?,
+                )
+            }
+            "entity_propose" => {
+                let source = required_str(args, "source_id")?;
+                let target = required_str(args, "target_id")?;
+                let rationale = optional_str(args, "rationale")?;
+                as_json(
+                    self.store
+                        .propose_entity_merge(
+                            &source,
+                            &target,
+                            rationale.as_deref().unwrap_or(""),
+                            &actor,
+                        )
+                        .map_err(tool_error)?,
+                )
+            }
+            "review" => {
+                let proposal_id = required_str(args, "proposal_id")?;
+                let approve = optional_bool(args, "approve")?.ok_or_else(|| {
+                    "review requires `approve: true` or `approve: false`".to_string()
+                })?;
+                as_json(
+                    self.store
+                        .review_consolidation_proposal(&proposal_id, approve, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "apply" | "revert" => {
+                let proposal_id = required_str(args, "proposal_id")?;
+                let kind = self
+                    .store
+                    .get_consolidation_proposal(&proposal_id)
+                    .map_err(tool_error)?
+                    .ok_or_else(|| format!("proposal {proposal_id} not found"))?
+                    .kind;
+                match (action.as_str(), kind) {
+                    ("apply", crate::knowledge::ConsolidationKind::MemoryMerge) => as_json(
+                        self.store
+                            .apply_consolidation(&proposal_id, &actor)
+                            .map_err(tool_error)?,
+                    ),
+                    ("apply", crate::knowledge::ConsolidationKind::EntityMerge) => as_json(
+                        self.store
+                            .apply_entity_merge(&proposal_id, &actor)
+                            .map_err(tool_error)?,
+                    ),
+                    ("revert", crate::knowledge::ConsolidationKind::MemoryMerge) => as_json(
+                        self.store
+                            .revert_consolidation(&proposal_id, &actor)
+                            .map_err(tool_error)?,
+                    ),
+                    ("revert", crate::knowledge::ConsolidationKind::EntityMerge) => as_json(
+                        self.store
+                            .revert_entity_merge(&proposal_id, &actor)
+                            .map_err(tool_error)?,
+                    ),
+                    (_, crate::knowledge::ConsolidationKind::ClaimSupersede) => Err(
+                        "claim supersession is applied through the claims API, not consolidation"
+                            .to_string(),
+                    ),
+                    _ => Err("unsupported consolidation action".to_string()),
+                }
+            }
+            "job_create" => {
+                let kind = required_str(args, "job_kind")?
+                    .parse::<crate::knowledge::KnowledgeJobKind>()
+                    .map_err(tool_error)?;
+                let batch_size = optional_usize(args, "batch_size")?.unwrap_or(50);
+                let max_batches = optional_usize(args, "max_batches")?;
+                as_json(
+                    self.store
+                        .create_knowledge_job(kind, batch_size, max_batches, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "job_run" => {
+                let job_id = required_str(args, "job_id")?;
+                let max_batches = optional_usize(args, "max_batches")?;
+                as_json(
+                    self.store
+                        .run_knowledge_job(&job_id, max_batches, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "job_cancel" => {
+                let job_id = required_str(args, "job_id")?;
+                as_json(
+                    self.store
+                        .cancel_knowledge_job(&job_id, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            other => Err(format!(
+                "unknown knowledge_consolidate action `{other}` (expected memory_preview, \
+                 memory_propose, entity_preview, entity_propose, review, apply, revert, \
+                 job_create, job_run or job_cancel)"
+            )),
+        }
     }
 
     fn tool_vault_stats(&mut self, _args: &Value) -> ToolResult {
@@ -870,6 +1271,11 @@ fn tool_error(error: KhemnoraError) -> String {
     error.to_string()
 }
 
+/// Serialize a tool payload, mapping serialization failure to a tool error.
+fn as_json<T: serde::Serialize>(value: T) -> ToolResult {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
 // ------------------------------------------------------------------ tool names
 
 mod tool_name {
@@ -891,6 +1297,10 @@ mod tool_name {
     pub const INDEX_MAINTAIN: &str = "index_maintain";
     pub const MEMORY_AUDIT: &str = "memory_audit";
     pub const VAULT_STATS: &str = "vault_stats";
+    pub const KNOWLEDGE_QUERY: &str = "knowledge_query";
+    pub const KNOWLEDGE_CLAIM: &str = "knowledge_claim";
+    pub const KNOWLEDGE_INTEGRITY: &str = "knowledge_integrity";
+    pub const KNOWLEDGE_CONSOLIDATE: &str = "knowledge_consolidate";
 }
 
 /// Capability required by a tool, or `None` for an unknown tool (which is
@@ -906,12 +1316,15 @@ fn required_capability(name: &str) -> Option<Capability> {
         | tool_name::SOURCE_READ
         | tool_name::RELATIONSHIP_QUERY
         | tool_name::GRAPH_QUERY
+        | tool_name::KNOWLEDGE_QUERY
+        | tool_name::KNOWLEDGE_INTEGRITY
         | tool_name::VAULT_STATS => Some(Capability::Read),
-        tool_name::MEMORY_CREATE => Some(Capability::Create),
+        tool_name::MEMORY_CREATE | tool_name::KNOWLEDGE_CLAIM => Some(Capability::Create),
         tool_name::MEMORY_UPDATE
         | tool_name::MEMORY_CORRECT
         | tool_name::MEMORY_MERGE
-        | tool_name::MEMORY_ARCHIVE => Some(Capability::Update),
+        | tool_name::MEMORY_ARCHIVE
+        | tool_name::KNOWLEDGE_CONSOLIDATE => Some(Capability::Update),
         tool_name::MEMORY_DELETE => Some(Capability::Delete),
         tool_name::INDEX_MAINTAIN | tool_name::MEMORY_AUDIT => Some(Capability::Admin),
         _ => None,
@@ -932,7 +1345,8 @@ fn tool_definitions() -> Value {
                     "kind": { "type": "string", "enum": ["episodic", "semantic", "procedural", "working", "project", "strategic"] },
                     "tag": { "type": "string", "description": "Exact tag name." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
-                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "ann": { "type": "boolean", "description": "Use the ANN candidate index when available." }
                 }
             }
         },
@@ -1139,7 +1553,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "rebuild": { "type": "boolean", "default": false, "description": "Drop and rebuild all derived index data." }
+                    "rebuild": { "type": "boolean", "default": false, "description": "Drop and rebuild all derived index data." },
+                    "ann_rebuild": { "type": "boolean", "default": false, "description": "Retrain and replace the derived ANN index." }
                 }
             }
         },
@@ -1157,6 +1572,84 @@ fn tool_definitions() -> Value {
             "name": tool_name::VAULT_STATS,
             "description": "Vault counts and schema version.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": tool_name::KNOWLEDGE_QUERY,
+            "description": "Explain claims, evidence, confidence, provenance lineage and knowledge relations for a claim, memory, entity or subject.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "claim_id": { "type": "string" },
+                    "memory_id": { "type": "string" },
+                    "entity_id": { "type": "string" },
+                    "subject": { "type": "string", "description": "Claim subject text." },
+                    "at": { "type": "string", "description": "RFC 3339 instant; applies to subject queries." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }
+        },
+        {
+            "name": tool_name::KNOWLEDGE_CLAIM,
+            "description": "Record a subject-predicate-object claim with optional validity, scope, units and evidence. Never deletes or rewrites an existing claim.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subject": { "type": "string" },
+                    "predicate": { "type": "string" },
+                    "object": { "type": "string" },
+                    "memory_id": { "type": "string" },
+                    "subject_entity_id": { "type": "string" },
+                    "object_entity_id": { "type": "string" },
+                    "number": { "type": "number" },
+                    "unit": { "type": "string" },
+                    "polarity": { "type": "integer", "enum": [1, -1], "default": 1 },
+                    "scope": { "type": "object" },
+                    "valid_from": { "type": "string" },
+                    "valid_to": { "type": "string" },
+                    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "document_id": { "type": "string" },
+                    "memory_source_id": { "type": "integer" },
+                    "locator": { "type": "string" },
+                    "quote": { "type": "string" }
+                },
+                "required": ["subject", "predicate", "object"]
+            }
+        },
+        {
+            "name": tool_name::KNOWLEDGE_INTEGRITY,
+            "description": "Read-only bounded scan for exact, normalized and near duplicates, claim relations and temporal conflicts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "near_threshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+                    "subject": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }
+        },
+        {
+            "name": tool_name::KNOWLEDGE_CONSOLIDATE,
+            "description": "Preview, propose, review, apply or revert memory and entity consolidation, or run a bounded knowledge job. Applying requires an approved proposal.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["memory_preview", "memory_propose", "entity_preview", "entity_propose", "review", "apply", "revert", "job_create", "job_run", "job_cancel"]
+                    },
+                    "target_id": { "type": "string" },
+                    "source_id": { "type": "string" },
+                    "member_ids": { "type": "array", "items": { "type": "string" } },
+                    "proposal_id": { "type": "string" },
+                    "approve": { "type": "boolean" },
+                    "rationale": { "type": "string" },
+                    "job_kind": { "type": "string", "enum": ["integrity_scan", "consolidation"] },
+                    "job_id": { "type": "string" },
+                    "batch_size": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "max_batches": { "type": "integer", "minimum": 1, "maximum": 10000 }
+                },
+                "required": ["action"]
+            }
         }
     ])
 }

@@ -137,6 +137,10 @@ fn tools_list_exposes_core_tools_with_schemas() {
         "index_maintain",
         "memory_audit",
         "vault_stats",
+        "knowledge_query",
+        "knowledge_claim",
+        "knowledge_integrity",
+        "knowledge_consolidate",
     ] {
         assert!(names.contains(&expected), "missing tool `{expected}`");
     }
@@ -569,4 +573,87 @@ fn invalid_params_return_minus_32602() {
         json!({ "kind": "not-a-kind", "content": "x" }),
     ));
     assert!(bad_kind.contains("unknown memory kind"));
+}
+
+#[test]
+fn knowledge_tools_cover_claim_query_integrity_and_consolidation() {
+    let mut server = setup();
+    let target = created_id(&create(&mut server, "Acme employs 120 people"));
+    let member = created_id(&create(&mut server, "Acme headcount is 120"));
+
+    let claim = tool_ok(&call(
+        &mut server,
+        "knowledge_claim",
+        json!({
+            "subject": "Acme",
+            "predicate": "employees",
+            "object": "120",
+            "number": 120,
+            "unit": "people",
+            "memory_id": target,
+            "valid_from": "2024-01-01T00:00:00Z",
+            "valid_to": "2025-01-01T00:00:00Z",
+        }),
+    ));
+    let claim_id = claim["claim"]["id"].as_str().expect("claim id");
+
+    let query = tool_ok(&call(
+        &mut server,
+        "knowledge_query",
+        json!({ "claim_id": claim_id }),
+    ));
+    assert_eq!(query["claim"]["subject_text"], "Acme");
+    assert!(query["confidence"]["value"].as_f64().unwrap() <= 0.75);
+    assert!(query["confidence"]["unknowns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|unknown| unknown.as_str().unwrap_or_default().contains("reliability")));
+
+    let integrity = tool_ok(&call(
+        &mut server,
+        "knowledge_integrity",
+        json!({ "near_threshold": 0.4, "limit": 10 }),
+    ));
+    assert_eq!(integrity["bounded"], true);
+
+    let preview = tool_ok(&call(
+        &mut server,
+        "knowledge_consolidate",
+        json!({ "action": "memory_preview", "target_id": target, "member_ids": [member] }),
+    ));
+    assert_eq!(preview["conflicts"], json!([]));
+
+    let proposal = tool_ok(&call(
+        &mut server,
+        "knowledge_consolidate",
+        json!({
+            "action": "memory_propose",
+            "target_id": target,
+            "member_ids": [member],
+            "rationale": "same fact",
+        }),
+    ));
+    let proposal_id = proposal["id"].as_str().expect("proposal id");
+
+    let reviewed = tool_ok(&call(
+        &mut server,
+        "knowledge_consolidate",
+        json!({ "action": "review", "proposal_id": proposal_id, "approve": true }),
+    ));
+    assert_eq!(reviewed["status"], "approved");
+
+    let applied = tool_ok(&call(
+        &mut server,
+        "knowledge_consolidate",
+        json!({ "action": "apply", "proposal_id": proposal_id }),
+    ));
+    assert_eq!(applied["proposal"]["status"], "applied");
+
+    let reverted = tool_ok(&call(
+        &mut server,
+        "knowledge_consolidate",
+        json!({ "action": "revert", "proposal_id": proposal_id }),
+    ));
+    assert_eq!(reverted["proposal"]["status"], "reverted");
 }

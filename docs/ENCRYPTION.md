@@ -22,7 +22,8 @@ KHEMNORA's own audited path rather than SQLCipher's passphrase KDF.
 
 Encrypted: every database page, including memories, documents, entities,
 relationships, revisions, tags, embeddings, FTS5 content and shadow tables,
-audit rows, and the schema. WAL pages are encrypted before they are written.
+ANN centroids and assignments, audit rows, and the schema. WAL pages are
+encrypted before they are written.
 
 Temporary storage is forced to memory (`PRAGMA temp_store = MEMORY`) so
 decrypted pages are not spilled into a temporary file. `cipher_memory_security`
@@ -197,3 +198,8 @@ Automated tests cover:
 
 The SQLite3 Multiple Ciphers C implementation is third-party code with its own
 upstream test suite; KHEMNORA has not independently audited its cryptography.
+
+The ANN index is derived data stored in the same encrypted database. Its
+centroids are summaries of embeddings, so it inherits both the vault's
+encryption and its exposure model; see `PHASE10.md` for the measured cost of
+encrypted ANN retrieval.

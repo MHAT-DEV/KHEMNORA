@@ -1,6 +1,6 @@
 # KHEMNORA 0.2.0 - Known Limitations
 
-Honest limits of the 0.2.0 Windows release (schema version 5), observed or
+Honest limits of the 0.2.0 Windows release (schema version 6), observed or
 documented in this repository as of 2026-12-20.
 
 ## Encryption and keys
@@ -49,6 +49,29 @@ documented in this repository as of 2026-12-20.
   matches are searched across the whole filtered scope before fusion. Graph
   expansion is still bounded by that pool.
 
+## ANN retrieval
+
+- The ANN index is **IVF-Flat**: k-means lists plus exact rescoring of the
+  candidate union. There is no graph index (HNSW) and no product quantization.
+- At the measured 10K and 100K sizes, ANN candidate generation added latency
+  (9-123 ms) instead of removing it, because the exact dense channel is now
+  bounded by the candidate set. Needle Recall@10 stayed at 0.95 in both modes.
+  The 1M evidence decides whether ANN stays enabled by default; results are in
+  `PHASE10.md`.
+- `nprobe` is a global setting (`khem ann configure --nprobe`), not per query.
+  Adaptive mode retries with double `nprobe` only when the first pass is short.
+- Building the index costs O(N x nlist x dimension) and holds one immediate
+  write transaction; it is explicit, not automatic.
+- Training uses a bounded sample (4,096 vectors) and at most 256 lists.
+- Changing the embedding model makes the index unavailable until rebuilt; old
+  model assignments remain attached to their own embedding rows.
+- ANN tables are derived but are stored in the vault, so they are included in
+  backups and restores and cost encrypted-vault space and time.
+- The ANN index inherits SQLCipher's encryption cost; encrypted 1M ANN was not
+  run.
+- Agreement between ANN-ranked and exact-ranked top lists is noisy and is not
+  used as the quality metric; known-needle recall is.
+
 ## Memory intelligence
 
 - Decay is advisory and threshold-based, not learned.
@@ -57,6 +80,28 @@ documented in this repository as of 2026-12-20.
 - Synthesis is a structured verbatim digest with provenance, not generated
   prose.
 - Supersession keeps the old record as history; nothing is rewritten.
+
+## Knowledge intelligence and temporal reasoning
+
+- Claims are recorded explicitly or proposed by optional AI services. There is
+  no automatic open-domain claim extraction, because guessed structure would
+  fabricate facts.
+- Matching uses a documented subset of Unicode compatibility folding, not a
+  full normalization database. It never transliterates or translates.
+- Duplicate, near-duplicate and contradiction scans are bounded. Large vaults
+  are expected to use resumable background jobs.
+- Valid time and transaction time are both optional at the boundaries. An
+  unknown boundary produces an `uncertain` classification, never a guessed
+  overlap.
+- Source reliability is supplied by a user or agent with a stated basis.
+  Unrecorded sources are reported as unknown rather than assigned a truth
+  value.
+- Entity merges preserve the source id as a redirect. Reversal is refused when
+  new references were added after the merge.
+- Consolidation reversal depends on the stored before/after snapshot. It is
+  exact only while the target has not changed since application.
+- Background jobs run in bounded batches inside the calling process; Phase 11
+  does not install a background service.
 
 ## Tokens and context
 
@@ -135,6 +180,6 @@ documented in this repository as of 2026-12-20.
 - Documents are text-centric: no OCR, audio or image ingestion.
 - Entity/relationship metadata is flexible JSON with limited schema validation.
 - Deletion is permanent once confirmed; only archival is reversible.
-- Large-vault behavior is measured by the Phase 9 harness at 1K/10K/100K. The
-  **1M run is a target with its actual outcome recorded** in `PHASE9.md`, not an
-  assumed success.
+- Large-vault behavior is measured by the scale harness at 1K/10K/100K/1M.
+  Actual outcomes are recorded in `PHASE9.md` and `PHASE10.md`; no number is
+  extrapolated to a size that did not run.

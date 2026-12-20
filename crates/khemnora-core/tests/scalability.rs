@@ -42,8 +42,9 @@ fn schema_v4_indexes_exist_and_integrity_is_clean() {
     let path = vault_path(&dir);
     let mut store = Store::open(&path).expect("open store");
     let outcome = store.migrate().expect("migrate");
-    assert_eq!(outcome.current_version, 5);
-    assert_eq!(outcome.applied, vec![1, 2, 3, 4, 5]);
+    let latest = khemnora_core::migrations::latest_version();
+    assert_eq!(outcome.current_version, latest);
+    assert_eq!(outcome.applied, (1..=latest).collect::<Vec<_>>());
 
     let conn = Connection::open(&path).expect("inspect schema");
     for index in [
@@ -332,6 +333,49 @@ fn process_cpu_ms() -> Option<u64> {
     None
 }
 
+/// Known-needle retrieval quality for one mode (ANN or exact).
+fn measure_quality(
+    store: &Store,
+    embedder: &dyn Embedder,
+    ids: &[String],
+    count: usize,
+    use_ann: bool,
+) -> (f64, f64, f64, f64) {
+    let samples = 20usize.min(count);
+    let (mut recall5, mut recall10, mut mrr, mut ndcg10) = (0.0, 0.0, 0.0, 0.0);
+    for sample in 0..samples {
+        let index = sample * count / samples.max(1);
+        let target = ids[index].clone();
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    use_ann,
+                    ..RetrievalQuery::for_text(format!("needle{index}")).with_limit(10)
+                },
+                embedder,
+            )
+            .expect("quality search");
+        let ranked: Vec<String> = result
+            .hits
+            .iter()
+            .map(|hit| hit.memory.id.clone())
+            .collect();
+        let relevant = vec![target];
+        recall5 += ranking_metrics(&ranked, &relevant, 5).recall;
+        let at10 = ranking_metrics(&ranked, &relevant, 10);
+        recall10 += at10.recall;
+        mrr += at10.mrr;
+        ndcg10 += at10.ndcg;
+    }
+    let samples = samples as f64;
+    (
+        recall5 / samples,
+        recall10 / samples,
+        mrr / samples,
+        ndcg10 / samples,
+    )
+}
+
 /// A second embedding model id over the same vectors, to measure model-version
 /// coexistence without inventing a neural model.
 #[derive(Debug, Clone)]
@@ -402,6 +446,8 @@ fn bench_content(index: usize) -> String {
 /// - `KHEMNORA_BENCH_REPEATS` (default 5): query repetitions for percentiles
 /// - `KHEMNORA_BENCH_ENCRYPTED=1`: use an encrypted vault with a fixed test key
 /// - `KHEMNORA_BENCH_MODEL_SWITCH=1`: also measure a second embedding model id
+/// - `KHEMNORA_BENCH_ANN=1`: build the ANN index and measure it against the
+///   exact baseline in the same run
 ///
 /// Ignored by default. Run:
 /// `cargo test --release -p khemnora-core --test scalability -- --ignored --nocapture`
@@ -412,6 +458,7 @@ fn scale_stress_harness() {
     let repeats = env_usize("KHEMNORA_BENCH_REPEATS", 5).max(1);
     let encrypted = env_flag("KHEMNORA_BENCH_ENCRYPTED");
     let model_switch = env_flag("KHEMNORA_BENCH_MODEL_SWITCH");
+    let ann_enabled = env_flag("KHEMNORA_BENCH_ANN");
     let key = [7u8; 32];
 
     let dir = TempDir::new().expect("tempdir");
@@ -579,38 +626,59 @@ fn scale_stress_harness() {
     graph_latencies.sort_by(|a, b| a.total_cmp(b));
 
     // Retrieval quality against known needles, using the same metrics as the
-    // evaluation suite.
-    let quality_samples = 20usize.min(count);
-    let mut recall5 = 0.0;
-    let mut recall10 = 0.0;
-    let mut mrr = 0.0;
-    let mut ndcg10 = 0.0;
-    for sample in 0..quality_samples {
-        let index = sample * count / quality_samples.max(1);
-        let target = ids[index].clone();
-        let result = store
-            .hybrid_search(
-                &RetrievalQuery::for_text(format!("needle{index}")).with_limit(10),
-                &embedder,
-            )
-            .expect("quality search");
-        let ranked: Vec<String> = result
-            .hits
-            .iter()
-            .map(|hit| hit.memory.id.clone())
-            .collect();
-        let relevant = vec![target];
-        recall5 += ranking_metrics(&ranked, &relevant, 5).recall;
-        let at10 = ranking_metrics(&ranked, &relevant, 10);
-        recall10 += at10.recall;
-        mrr += at10.mrr;
-        ndcg10 += at10.ndcg;
-    }
-    let quality_samples = quality_samples as f64;
-    recall5 /= quality_samples;
-    recall10 /= quality_samples;
-    mrr /= quality_samples;
-    ndcg10 /= quality_samples;
+    // evaluation suite. This is the exact baseline, measured before any ANN
+    // index exists.
+    let (recall5, recall10, mrr, ndcg10) = measure_quality(&store, &embedder, &ids, count, false);
+
+    // ANN build and the same query/quality set afterwards.
+    let ann_metrics = if ann_enabled {
+        eprintln!("  building ANN index…");
+        let build = store.rebuild_ann(&embedder).expect("ANN build");
+        let status = store.ann_status(&embedder).expect("ANN status");
+        assert!(status.consistent, "{status:?}");
+        assert!(!status.stale, "ANN stale right after build: {status:?}");
+        let verification = store.verify_ann(&embedder).expect("ANN verify");
+        assert!(verification.ok, "{verification:?}");
+
+        let mut ann_latencies = Vec::new();
+        let mut last = None;
+        for _ in 0..repeats {
+            for query in queries {
+                let started = Instant::now();
+                last = Some(
+                    store
+                        .hybrid_search(
+                            &RetrievalQuery {
+                                use_ann: true,
+                                ..RetrievalQuery::for_text(query).with_limit(10)
+                            },
+                            &embedder,
+                        )
+                        .expect("ANN search"),
+                );
+                ann_latencies.push(millis(started));
+            }
+        }
+        ann_latencies.sort_by(|a, b| a.total_cmp(b));
+        let last = last.expect("at least one ANN query");
+        let (ann_recall5, ann_recall10, ann_mrr, ann_ndcg10) =
+            measure_quality(&store, &embedder, &ids, count, true);
+        Some((
+            build,
+            ann_latencies,
+            ann_recall5,
+            ann_recall10,
+            ann_mrr,
+            ann_ndcg10,
+            last.ann_scanned,
+            last.ann_added,
+            last.ann_nprobe,
+            last.ann_ms,
+            last.ann_fallback.clone(),
+        ))
+    } else {
+        None
+    };
 
     // Isolated channel measurements: FTS5/BM25 alone and the dense scan alone,
     // clearly separated from the application-level hybrid numbers above.
@@ -686,7 +754,8 @@ fn scale_stress_harness() {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
             .expect("dbstat rows");
-        let (mut fts, mut embeddings, mut audit_bytes, mut ledger) = (0i64, 0i64, 0i64, 0i64);
+        let (mut fts, mut embeddings, mut audit_bytes, mut ledger, mut ann_bytes) =
+            (0i64, 0i64, 0i64, 0i64, 0i64);
         for row in rows {
             let (name, size) = row.expect("dbstat row");
             if name.starts_with("memory_fts") {
@@ -697,9 +766,11 @@ fn scale_stress_harness() {
                 audit_bytes += size;
             } else if name == "search_index" || name.starts_with("idx_search") {
                 ledger += size;
+            } else if name.starts_with("ann_") || name == "idx_ann_assignments_list" {
+                ann_bytes += size;
             }
         }
-        (fts, embeddings, audit_bytes, ledger)
+        (fts, embeddings, audit_bytes, ledger, ann_bytes)
     };
 
     let integrity_started = Instant::now();
@@ -808,12 +879,45 @@ fn scale_stress_harness() {
     println!("quality Recall@10:     {recall10:.4}");
     println!("quality MRR:           {mrr:.4}");
     println!("quality NDCG@10:       {ndcg10:.4}");
+    if let Some((
+        build,
+        ann_latencies,
+        ann_recall5,
+        ann_recall10,
+        ann_mrr,
+        ann_ndcg10,
+        scanned,
+        added,
+        nprobe,
+        generation_ms,
+        last_ann_fallback,
+    )) = &ann_metrics
+    {
+        println!(
+            "ANN build:             {} ms ({} vectors, {} lists, nprobe {})",
+            build.build_ms, build.vectors, build.nlist, build.nprobe
+        );
+        println!(
+            "ANN search p50/95/99:  {:.1} / {:.1} / {:.1} ms",
+            percentile(ann_latencies, 0.50),
+            percentile(ann_latencies, 0.95),
+            percentile(ann_latencies, 0.99)
+        );
+        println!("ANN quality Recall@5:  {ann_recall5:.4}");
+        println!("ANN quality Recall@10: {ann_recall10:.4}");
+        println!("ANN quality MRR:       {ann_mrr:.4}");
+        println!("ANN quality NDCG@10:   {ann_ndcg10:.4}");
+        println!(
+            "ANN last gen/scanned:  {generation_ms} ms / {scanned} vectors ({added} new ids, nprobe {nprobe}, fallback {:?})",
+            last_ann_fallback
+        );
+    }
     println!("integrity check:       {integrity_ms:.1} ms ({check})");
     println!("backup:                {backup_ms:.1} ms ({backup_size} bytes)");
     println!("database size:         {database_size} bytes (+{wal_size} WAL)");
     println!(
-        "index size:            fts {} bytes, embeddings {} bytes, search ledger {} bytes, audit {} bytes",
-        index_sizes.0, index_sizes.1, index_sizes.3, index_sizes.2
+        "index size:            fts {} bytes, embeddings {} bytes, search ledger {} bytes, audit {} bytes, ANN {} bytes",
+        index_sizes.0, index_sizes.1, index_sizes.3, index_sizes.2, index_sizes.4
     );
     println!(
         "process CPU:           {}",

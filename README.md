@@ -41,7 +41,9 @@ explicit deletion are separate operations. Original evidence is preserved.
 
 Entities with aliases and typed relationships, memory-entity links,
 breadth-first traversal, duplicate detection, contradiction candidates and
-consistency validation.
+consistency validation. Phase 11 adds explained entity resolution, multilingual
+alias metadata, merge proposals with previews, and reversible merges that keep
+the source entity as a redirect.
 
 ### Hybrid retrieval
 
@@ -50,7 +52,10 @@ filters, and graph expansion are fused with reciprocal rank fusion. Thai,
 Chinese, Japanese and Korean unsegmented runs are bigram-indexed for
 dictionary-free substring matching. Lexical and cue matches are searched across
 the whole filtered scope, so an exact match is never lost just because the vault
-grew past the recency-bounded candidate pool.
+grew past the recency-bounded candidate pool. A persistent IVF-Flat ANN index
+proposes dense candidates inside the same filtered scope; the final dense score
+is exact, and a missing, stale, incompatible or corrupt index falls back to the
+exact scan.
 
 ### Context and handoff
 
@@ -65,9 +70,18 @@ Temporal validity, evidence-calibrated confidence, explainable utility and
 freshness scoring, advisory decay that never deletes, near-duplicate and
 contradiction detection, and provenance-complete synthesis.
 
+### Knowledge intelligence and temporal reasoning
+
+Typed subject-predicate-object claims with separate valid time and transaction
+time, evidence-aware confidence, duplicate and contradiction candidate
+generation, and explicit supersession. Entity merges and memory consolidation
+are proposal-first: preview, review, apply, and a guarded reversal that refuses
+to overwrite later changes. Nothing is deleted by deduplication or
+consolidation. See [`docs/PHASE11.md`](docs/PHASE11.md).
+
 ### Agent integration
 
-An MCP server over stdio (JSON-RPC 2.0) with 18 tools, per-client identities,
+An MCP server over stdio (JSON-RPC 2.0) with 22 tools, per-client identities,
 per-tool capabilities (`read`, `search`, `create`, `update`, `delete`, `admin`),
 audited denials, and a reusable Agent Skill. The `AgentApi` enforces
 deduplication, provenance and verified writes.
@@ -89,6 +103,9 @@ deduplication, provenance and verified writes.
 - **Tamper-evident audit.** A SHA-256 hash chain over canonical records plus an
   HMAC-protected checkpoint kept outside the database, so modification,
   reordering and covered truncation are detectable.
+- **Rebuildable ANN index.** IVF-Flat metadata and assignments live in the
+  encrypted vault, update transactionally with embeddings, and never bypass
+  metadata filters or MCP authorization.
 
 The threat model and its limits are documented in [`SECURITY.md`](SECURITY.md).
 
@@ -134,7 +151,7 @@ independent `khem recovery` tooling for the vault and the application.
 crates/
   khemnora-core/     Memory model, storage, retrieval, graph, context, MCP,
                      vault encryption, MCP auth and audit chain
-    migrations/      Versioned SQL schema (v1..v5)
+    migrations/      Versioned SQL schema (v1..v6)
   khemnora-cli/      `khem` command line interface
   khemnora-sqlite/   SQLCipher-compatible encrypted SQLite native library
   khemnora-supervisor/  Windows update supervisor and rollback
@@ -153,6 +170,7 @@ scripts/             Windows release packaging
 | Core engine | Rust (stable, edition 2021) |
 | Storage | SQLite via `rusqlite`, encrypted by SQLite3 Multiple Ciphers, FTS5, WAL |
 | Vectors | Local deterministic feature-hashing embeddings stored as f32 BLOBs |
+| ANN | SQLite-backed IVF-Flat, a rebuildable derived index with exact rescoring |
 | Desktop shell | Tauri 2 |
 | Desktop UI | React 18, TypeScript, Vite |
 | Agent integration | MCP over stdio (JSON-RPC 2.0), CLI, Agent Skill |
@@ -219,8 +237,21 @@ khem entity add SQLite --type database
 khem rel add <from-entity-id> used_by <to-entity-id> --confidence 0.9
 khem graph show <entity-id> --depth 2
 
+# Knowledge intelligence: claims, integrity, reversible consolidation
+khem knowledge claim add Acme employees 120 --number 120 --unit people --valid-from 2024-01-01T00:00:00Z --valid-to 2025-01-01T00:00:00Z
+khem knowledge claim list --subject Acme
+khem knowledge scan --near-threshold 0.5
+khem knowledge consolidate preview <target-memory-id> <member-memory-id>
+khem knowledge proposal review <proposal-id> --approve
+khem knowledge proposal apply <proposal-id>
+khem knowledge proposal revert <proposal-id>
+khem knowledge job create --kind integrity_scan --batch-size 50
+
 # Operations
 khem stats
+khem ann status
+khem ann rebuild
+khem ann verify
 khem audit --verify
 khem backup --to D:\backups\khemnora.db
 khem recovery status
@@ -275,6 +306,11 @@ khem mcp
 Manage clients with `khem auth client list`, `rotate`, `revoke --yes` and
 `grant --capabilities ...`. Revocation and capability changes are re-read on
 every operation, so they apply to already open sessions.
+
+Knowledge tools added in Phase 11: `knowledge_query` (read), `knowledge_claim`
+(create), `knowledge_integrity` (read-only bounded scan) and
+`knowledge_consolidate` (update; preview, propose, review, apply, revert and
+bounded jobs).
 
 ## Audit integrity
 
@@ -372,6 +408,9 @@ pwsh -File scripts/benchmark.ps1 -Memories 100000 -Repeats 5
 # Encrypted vault at 10K
 pwsh -File scripts/benchmark.ps1 -Memories 10000 -Encrypted
 
+# Build and measure the ANN index against the exact baseline
+pwsh -File scripts/benchmark.ps1 -Memories 100000 -Ann
+
 # The explicit 1M attempt
 pwsh -File scripts/benchmark.ps1 -Memories 1000000 -TempRoot G:\tmp\khem-bench
 ```
@@ -395,7 +434,9 @@ that did not run is reported as not run.
 
 See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 
-- Dense retrieval still scans stored vectors; no ANN index is enabled yet.
+- ANN is an IVF-Flat candidate generator; at the measured sizes it does not yet
+  beat the bounded exact path, and dense rescoring still scales with the
+  candidate set.
 - Lexical hashing embeddings, not neural embeddings; the `Embedder` seam is the
   adapter point.
 - Heuristic token counting (no bundled exact model tokenizer).
@@ -414,9 +455,15 @@ added memory intelligence, ranked retrieval evaluation, MCP capability
 permissions and query-index scalability ([`docs/PHASE8.md`](docs/PHASE8.md)).
 Phase 9 adds encrypted vaults and key lifecycle, MCP client identity and
 authorization, tamper-evident audit, and the million-memory benchmark harness
-([`docs/PHASE9.md`](docs/PHASE9.md)). Next work is driven by the measured
-limitations: neural embeddings, ANN only if dense-scan evidence justifies it, an
-in-app recovery-key prompt, and OS keyring support outside Windows.
+([`docs/PHASE9.md`](docs/PHASE9.md)). Phase 10 adds a persistent IVF-Flat ANN
+index, bounded candidate scoring and retrieval diagnostics
+([`docs/PHASE10.md`](docs/PHASE10.md)). Phase 11 adds the knowledge intelligence
+and temporal reasoning layer: bitemporal claims, entity resolution, integrity
+candidates, provenance and reversible consolidation
+([`docs/PHASE11.md`](docs/PHASE11.md)). Next work is driven by the measured
+limitations: neural embeddings, ANN tuning or a graph index if the 1M evidence
+supports it, an in-app recovery-key prompt, and OS keyring support outside
+Windows.
 
 ## Contributing
 

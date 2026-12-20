@@ -112,7 +112,10 @@ fn encrypted_backups_verify_only_with_the_right_key_and_restore() {
     verify_backup_with_key(&backup_path, &KEY).expect("verify with the right key");
 
     let outcome = restore_database_with_key(&target, &backup_path, &KEY).expect("restore");
-    assert_eq!(outcome.schema_version, 5);
+    assert_eq!(
+        outcome.schema_version,
+        khemnora_core::migrations::latest_version()
+    );
     let restored = Store::open_with_key(&target, &KEY).expect("open restored");
     assert_eq!(
         restored.get_memory(&id).expect("read").unwrap().content,

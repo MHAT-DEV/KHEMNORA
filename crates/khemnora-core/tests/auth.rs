@@ -222,6 +222,38 @@ fn capability_changes_apply_to_open_sessions_and_are_audited() {
 }
 
 #[test]
+fn read_does_not_imply_the_search_capability() {
+    let mut store = store();
+    let memory = store
+        .create_memory(&NewMemory::new(MemoryKind::Semantic, "scoped"), "test")
+        .expect("memory");
+    let issued = create_client(
+        &mut store,
+        "reader-only",
+        [Capability::Read],
+        None,
+        None,
+        "test",
+    )
+    .expect("create");
+    let principal = auth::authenticate(&store, &issued.token).expect("authenticate");
+    let mut server = McpServer::authenticated(store, principal, PermissionPolicy::allow_all());
+
+    assert_eq!(
+        call(&mut server, "memory_recall", json!({ "id": memory.id }))["result"]["isError"],
+        json!(false)
+    );
+    assert_eq!(
+        call(&mut server, "memory_search", json!({ "query": "scoped" }))["result"]["isError"],
+        json!(true)
+    );
+    assert_eq!(
+        call(&mut server, "context_assemble", json!({ "task": "scoped" }))["result"]["isError"],
+        json!(true)
+    );
+}
+
+#[test]
 fn an_agent_cannot_self_assert_trusted_verification_without_admin() {
     let mut store = store();
     let issued = create_client(

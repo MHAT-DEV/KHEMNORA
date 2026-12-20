@@ -70,6 +70,8 @@ with the same prominence as fixes.
 | K-20 | Low | Accepted | The pre-encryption plaintext backup and preserved plaintext vault remain until the user deletes them. |
 | K-21 | Info | Accepted | Truncation of the audit tail is detectable only up to the last signed checkpoint; a privileged attacker who controls every checkpoint and backup can rewrite history. |
 | K-22 | Low | Accepted | An unlocked process holds keys and decrypted pages in memory; pagefile, hibernation and crash dumps are outside the app's control. |
+| K-23 | Low | Accepted | An ANN rebuild holds one immediate write transaction while training and assigning. It delays other writers but cannot corrupt data; it is an explicit local or admin-gated operation. |
+| K-24 | Info | Accepted | ANN centroids and assignments are derived from embeddings and live in the same (encrypted) vault. On an unencrypted vault they add no plaintext class that embeddings did not already expose. |
 
 ## Controls implemented
 
@@ -109,6 +111,22 @@ with the same prominence as fixes.
 - No remote transport exists; stdio is the only MCP transport. If a remote
   transport is added, it must enforce transport security and the same token
   boundary - an unauthenticated remote endpoint is not permitted.
+
+### ANN retrieval
+
+- The ANN index is derived data in the vault database, so it inherits vault
+  encryption, locking, backup and restore.
+- ANN candidate SQL applies the same metadata-filter predicate (archived, kind,
+  verification, tag, entity, temporal window) as every other channel. It cannot
+  widen visibility, and MCP capability checks still run before the tool.
+- ANN only proposes candidates; the dense score is exact cosine over the union.
+- Missing, stale, model-incompatible, corrupt or failing ANN falls back to the
+  exact scan. No ANN error fails a search.
+- `nlist` is capped at 256, `nprobe` by `nlist`, the candidate pool by 5000, and
+  probe vectors are held in memory-only temporary tables.
+- Diagnostics expose counts and timings, never memory content or vector values.
+- Tests cover missing, stale, corrupt and model-mismatched indexes, filter
+  safety, encrypted use, update/delete consistency and failed rebuilds.
 
 ### Audit integrity
 
@@ -162,6 +180,10 @@ with the same prominence as fixes.
 - Permanent deletes are audited.
 - Supersession keeps the old record as history.
 - Decay never deletes; `apply_decay` archives only explicitly listed ids.
+- Phase 11 consolidation is proposal-first: preview, approve, apply. Source
+  memories are archived, never deleted, and a reversal refuses to overwrite
+  later changes.
+- Entity merges keep the source entity as a redirect; they never delete it.
 - `vault decrypt` and `restore` require explicit `--yes` and preserve the
   replaced data.
 
@@ -172,6 +194,11 @@ with the same prominence as fixes.
   instead of forking the audit chain.
 - Migrations are forward-only, transactional and gated by `quick_check` and
   `foreign_key_check`; gaps and newer schemas are refused.
+- Phase 11 claims are bitemporal and append-only in meaning: a correction
+  closes transaction time and inserts a replacement; valid time is never
+  rewritten.
+- Knowledge jobs are bounded by batch size and maximum batches, and record a
+  resumable cursor plus failure text.
 - Backups are written to a hidden temp file, verified, fsynced and published
   without overwriting.
 - Restore preserves the previous vault and rolls back on failure.
@@ -216,8 +243,10 @@ both files is required.
 
 - Encryption, MCP authentication and audit protection do not defend against a
   compromised OS session or malware running as the user.
-- Neural embeddings and ANN indexing are not implemented; retrieval quality
-  and latency limits are documented in `KNOWN_LIMITATIONS.md`.
+- Neural embeddings are not implemented. The ANN index is IVF-Flat and has not
+  yet beaten the bounded exact path at the measured sizes; retrieval quality
+  and latency limits are documented in `KNOWN_LIMITATIONS.md` and
+  `PHASE10.md`.
 - Prompt-injection defense reduces risk; it cannot prove a model will never be
   swayed by hostile data.
 - The heuristic tokenizer is an estimate.

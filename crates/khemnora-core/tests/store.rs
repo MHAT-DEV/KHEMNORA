@@ -19,13 +19,13 @@ fn open_temp_store() -> (TempDir, Store) {
 fn migrations_are_idempotent() {
     let (_dir, mut store) = open_temp_store();
     let first = store.migrate().expect("migrate");
-    assert_eq!(first.applied, vec![1, 2, 3, 4, 5]);
-    assert_eq!(first.current_version, 5);
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(first.applied, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(first.current_version, 7);
+    assert_eq!(store.schema_version().unwrap(), 7);
 
     let second = store.migrate().expect("migrate again");
     assert!(second.applied.is_empty());
-    assert_eq!(second.current_version, 5);
+    assert_eq!(second.current_version, 7);
 }
 
 #[test]

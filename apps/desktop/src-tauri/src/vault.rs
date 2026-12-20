@@ -336,6 +336,7 @@ impl VaultState {
                 rerank: args.rerank,
                 limit: args.limit,
                 candidate_pool: SEARCH_CANDIDATE_POOL,
+                use_ann: true,
             },
             &embedder,
         )
