@@ -17,9 +17,11 @@ and can be changed in **Settings → Updates**. The check uses the public GitHub
 Releases API and compares semantic versions against the running app. Release
 notes and the release name are shown before installation.
 
-A release is a prerelease when its tag contains a hyphen (for example
-`v0.2.0-beta.1`); the workflow sets the GitHub prerelease flag accordingly.
-`stable` ignores those releases.
+A release is a prerelease when its tag contains a hyphen. Windows Installer
+(MSI) accepts only numeric prerelease identifiers, so the Beta tags are
+`v0.2.0-1`, `v0.2.0-2`, and so on; the workflow sets the GitHub prerelease flag
+accordingly and `stable` ignores those releases. The release title can still
+say "Beta 1".
 
 ## Installation security
 

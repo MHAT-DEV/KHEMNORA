@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-cli"
-version = "0.1.0"
+version = "0.2.0-1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1875,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-core"
-version = "0.1.0"
+version = "0.2.0-1"
 dependencies = [
  "chrono",
  "hex",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-desktop"
-version = "0.1.0"
+version = "0.2.0-1"
 dependencies = [
  "base64 0.22.1",
  "khemnora-core",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-supervisor"
-version = "0.1.0"
+version = "0.2.0-1"
 dependencies = [
  "hex",
  "semver",

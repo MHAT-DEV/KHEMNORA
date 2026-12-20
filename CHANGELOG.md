@@ -6,6 +6,11 @@ tag that does not.
 
 ## [Unreleased]
 
+## [0.2.0-1] - 2026-12-20
+
+First Beta of the 0.2 desktop release. It includes the signed GitHub update
+channel and supervised Windows update rollback. Stable users stay on 0.1.0.
+
 ### Added
 
 - Supervised Windows updates: a hashed pre-update snapshot, an independent
