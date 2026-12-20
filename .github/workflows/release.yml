@@ -82,7 +82,7 @@ jobs:
           releaseBody: ${{ steps.meta.outputs.body }}
           releaseDraft: false
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-          uploadUpdaterJson: true
+          includeUpdaterJson: true
           args: --bundles nsis,msi
 
       - name: Publish SHA256SUMS
