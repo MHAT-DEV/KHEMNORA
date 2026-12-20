@@ -53,11 +53,11 @@ documented in this repository as of 2026-12-20.
 
 - The ANN index is **IVF-Flat**: k-means lists plus exact rescoring of the
   candidate union. There is no graph index (HNSW) and no product quantization.
-- At the measured 10K and 100K sizes, ANN candidate generation added latency
-  (9-123 ms) instead of removing it, because the exact dense channel is now
+- At 10K, 100K and 1M, ANN candidate generation added latency (9 ms, 123 ms,
+  1,197 ms) instead of removing it, because the exact dense channel is now
   bounded by the candidate set. Needle Recall@10 stayed at 0.95 in both modes.
-  The 1M evidence decides whether ANN stays enabled by default; results are in
-  `PHASE10.md`.
+  ANN is therefore **off by default**; `khem search --ann` opts in. Results are
+  in `PHASE10.md`.
 - `nprobe` is a global setting (`khem ann configure --nprobe`), not per query.
   Adaptive mode retries with double `nprobe` only when the first pass is short.
 - Building the index costs O(N x nlist x dimension) and holds one immediate

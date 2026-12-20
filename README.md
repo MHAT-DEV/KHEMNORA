@@ -434,9 +434,9 @@ that did not run is reported as not run.
 
 See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 
-- ANN is an IVF-Flat candidate generator; at the measured sizes it does not yet
-  beat the bounded exact path, and dense rescoring still scales with the
-  candidate set.
+- ANN is an IVF-Flat candidate generator and is **off by default** (`khem
+  search --ann` opts in): at 10K, 100K and 1M it did not beat the bounded exact
+  path. Dense rescoring still scales with the candidate set.
 - Lexical hashing embeddings, not neural embeddings; the `Embedder` seam is the
   adapter point.
 - Heuristic token counting (no bundled exact model tokenizer).

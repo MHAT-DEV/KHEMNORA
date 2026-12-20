@@ -193,12 +193,23 @@ index. ANN candidate generation cost 9 ms at 10K, 123 ms at 100K and 1,197 ms at
 stays opt-in (`use_ann`, `khem search --ann`) until a future index earns a
 default.
 
-Encrypted-vault measurements are reported separately and are not inferred from
-plaintext results: 10K encrypted hybrid p50 was 143.3 ms (plaintext 38.8 ms at
-the time), and 100K encrypted p50 was 1,464.0 ms (plaintext 400.2 ms), with
-unchanged recall. Those encrypted runs predate the final cost-bounding changes,
-so the encrypted numbers are conservative; a final encrypted rerun is pending
-with the rest of the gates.
+Encrypted-vault measurements, final code, reported separately and never
+inferred from plaintext:
+
+| Metric | Enc 10K | Plain 10K | Enc 100K | Plain 100K |
+| --- | ---: | ---: | ---: | ---: |
+| Insert | 35.4 s (283/s) | 14.7 s (679/s) | 452.6 s (221/s) | 199.4 s (501/s) |
+| Exact hybrid p50 | 52.6 ms | 34.2 ms | 351.6 ms | 85.6 ms |
+| Exact hybrid p95 | 67.4 ms | 41.5 ms | 483.4 ms | 167.8 ms |
+| ANN hybrid p50 | 102.4 ms | 48.2 ms | 789.0 ms | 217.1 ms |
+| ANN hybrid p95 | 114.4 ms | 51.9 ms | 972.0 ms | 347.8 ms |
+| Recall@10 (exact/ANN) | 0.95 / 0.95 | 0.95 / 0.95 | 0.95 / 0.95 | 0.95 / 0.95 |
+| ANN build | 1.36 s | 1.0 s | 11.9 s | 9.0 s |
+| Backup | 11.2 s | 0.57 s | 135.2 s | 11.7 s |
+| Process memory | 17.0 MiB | 16.5 MiB | 55.8 MiB | 54.2 MiB |
+
+Encrypted 1M was not run. The 1M row above is plaintext only; no encrypted 1M
+number is inferred.
 
 ## 5. Retrieval quality
 
@@ -230,9 +241,10 @@ in the Phase 9 harness, for both the exact path and the ANN-enabled path.
 
 - IVF-Flat gives approximate candidate generation; the exact rescoring step
   remains O(candidates).
-- At 10K and 100K, ANN generation cost 9-123 ms and did not improve known-needle
-  recall over the bounded exact path (both 0.95). It is integrated but its
-  default is decided by the 1M measurement, not by the name ANN.
+- ANN generation cost 9 ms at 10K, 123 ms at 100K and 1,197 ms at 1M, and did
+  not improve known-needle recall over the bounded exact path (both 0.95). It is
+  integrated but **off by default**; `khem search --ann` opts in. The name ANN
+  did not earn a default by itself.
 - ANN build cost is O(N x nlist x dimension) and holds a write transaction.
 - `nprobe` is a global setting, not per query.
 - No product quantization or graph index.
@@ -241,7 +253,29 @@ in the Phase 9 harness, for both the exact path and the ANN-enabled path.
 
 ## 8. Verification and Git
 
-Verification and commit are pending: a concurrent Phase 11 workstream is
-uncommitted in the same working tree, and the user chose to wait for it to
-finish and commit before finalizing Phase 10. The final section will record the
-exact gate results, commit hash and push status.
+Final gates on the committed tree:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --workspace` | exit 0: 371 passed, 2 ignored, 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo fmt --all -- --check` | clean |
+| `npm test` (desktop) | 30 passed in 11 files |
+| `npm run build` (desktop) | TypeScript check and Vite build succeeded |
+
+Focused ANN suites inside that run: build/search/verify, metadata filter
+safety, missing/stale/corrupt fallback, model mismatch, failed and mid-rebuild
+rollback, update/delete consistency, encrypted vault, backup/restore, recall
+against known needles and `nprobe` tuning.
+
+Git:
+
+- The concurrent Phase 11 workstream committed the shared working tree,
+  including all Phase 10 files, as **`a636aae`**
+  (`feat(knowledge): phase 11 knowledge intelligence and temporal reasoning`).
+  Its message states that the uncommitted Phase 10 ANN work was included
+  because the phases share `migrations.rs`, `lib.rs`, `mcp.rs` and the CLI.
+  History was not rewritten.
+- This report and the default-off documentation were finalized in a follow-up
+  documentation commit on `main` and pushed to `origin`.
+- No tags or releases were created or modified.
