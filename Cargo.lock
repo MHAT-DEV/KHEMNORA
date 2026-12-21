@@ -2070,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-cli"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-core"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-desktop"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "khemnora-core",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-sqlite"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "cc",
  "rusqlite",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "khemnora-supervisor"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "hex",
  "semver",

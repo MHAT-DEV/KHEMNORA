@@ -13,6 +13,7 @@ import { ThemeProvider, useTheme } from "./theme";
 import { UpdateProvider, useUpdates } from "./updates";
 import type { VaultInfo } from "./types";
 import ActivityHub from "./pages/ActivityHub";
+import CognitiveHub from "./pages/CognitiveHub";
 import Dashboard from "./pages/Dashboard";
 import GraphViewer from "./pages/GraphViewer";
 import KnowledgeHub from "./pages/KnowledgeHub";
@@ -55,6 +56,13 @@ const navigation = [
     labelKey: "nav.activity",
     icon: "◎",
     page: ActivityHub,
+    group: "nav.group.workspace",
+  },
+  {
+    id: "cognitive",
+    labelKey: "nav.cognitive",
+    icon: "◉",
+    page: CognitiveHub,
     group: "nav.group.workspace",
   },
   {

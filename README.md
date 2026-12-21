@@ -37,6 +37,24 @@ status, importance, temporal validity, metadata and full revision history.
 Capture, extraction, validation, linking, consolidation, update, archive and
 explicit deletion are separate operations. Original evidence is preserved.
 
+### Cognitive and agentic memory
+
+Working, episodic, semantic and procedural memory share the existing store.
+Agents observe input, classify it, score attention, deduplicate, associate
+entities and memories, and then either recommend, prepare a reviewable
+proposal, or apply a permitted reversible change according to a scoped
+autonomy policy. Working memory is session-scoped and expiring; consolidation
+synthesizes episodes only as reviewable inferences and keeps the originals;
+reflection produces traceable findings instead of self-modification. A durable
+event outbox drives indexing and cache invalidation with idempotent retries.
+See [`docs/COGNITIVE_MEMORY.md`](docs/COGNITIVE_MEMORY.md).
+
+0.3.1 adds the real-time engine: persisted remember/enrich/associate/conflict/
+ignore decisions, an eleven-signal configurable score model, per-agent and
+per-project protection limits, adaptive context packages with provenance and
+expansion requests, reversible task feedback and durable maintenance tasks.
+See [`docs/REALTIME_MEMORY_ENGINE.md`](docs/REALTIME_MEMORY_ENGINE.md).
+
 ### Knowledge graph
 
 Entities with aliases and typed relationships, memory-entity links,
@@ -162,7 +180,7 @@ independent `khem recovery` tooling for the vault and the application.
 crates/
   khemnora-core/     Memory model, storage, retrieval, graph, context, MCP,
                      vault encryption, MCP auth and audit chain
-    migrations/      Versioned SQL schema (v1..v8)
+    migrations/      Versioned SQL schema (v1..v10)
   khemnora-cli/      `khem` command line interface
   khemnora-sqlite/   SQLCipher-compatible encrypted SQLite native library
   khemnora-supervisor/  Windows update supervisor and rollback
@@ -504,7 +522,14 @@ index, bounded candidate scoring and retrieval diagnostics
 ([`docs/PHASE10.md`](docs/PHASE10.md)). Phase 11 adds the knowledge intelligence
 and temporal reasoning layer: bitemporal claims, entity resolution, integrity
 candidates, provenance and reversible consolidation
-([`docs/PHASE11.md`](docs/PHASE11.md)). Next work is driven by the measured
+([`docs/PHASE11.md`](docs/PHASE11.md)). 0.3.0 adds the cognitive and agentic
+memory layer: layered working memory, autonomy policy, reviewable agent
+proposals, consolidation and reflection, explainable contextual retrieval and a
+durable event outbox ([`docs/COGNITIVE_MEMORY.md`](docs/COGNITIVE_MEMORY.md)).
+0.3.1 adds the real-time decision engine, configurable scoring, protection
+limits, adaptive context packages, task feedback and durable maintenance
+([`docs/REALTIME_MEMORY_ENGINE.md`](docs/REALTIME_MEMORY_ENGINE.md)).
+Next work is driven by the measured
 limitations: neural embeddings, ANN tuning or a graph index if the 1M evidence
 supports it, an in-app recovery-key prompt, and OS keyring support outside
 Windows.

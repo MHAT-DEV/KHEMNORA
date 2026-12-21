@@ -7,6 +7,26 @@ import type {
   AppConfig,
   AssembledContext,
   AuditEntry,
+  AutonomyPolicy,
+  AutonomyPolicySetArgs,
+  CandidateSource,
+  CognitiveInspection,
+  CognitiveLayer,
+  CognitiveOverview,
+  ContextPackage,
+  ContextPackageArgs,
+  FeedbackOutcome,
+  FeedbackRecordArgs,
+  LimitScopeKind,
+  LimitSetArgs,
+  MaintenanceKind,
+  MaintenanceRunReport,
+  MaintenanceStatus,
+  MaintenanceTask,
+  MemoryDecision,
+  MemoryLimits,
+  MemoryScoreWeights,
+  TaskFeedback,
   Collection,
   CollectionDeletion,
   CollectionItems,
@@ -14,6 +34,15 @@ import type {
   CollectionMove,
   CollectionPatch,
   MembershipView,
+  MemoryProposal,
+  MemoryProposalHistoryEntry,
+  ProposalKind,
+  ProposalStatus,
+  ObserveOutcome,
+  ReflectionReport,
+  WorkingContext,
+  WorkingItem,
+  WorkingSession,
   SavedView,
   SavedViewScope,
   Space,
@@ -244,6 +273,127 @@ export const api = {
   mcpDiagnostics: () => invoke<DiagnosticCheck[]>("mcp_diagnostics"),
   systemDiagnostics: () =>
     invoke<SystemDiagnostics>("system_diagnostics"),
+
+  // Cognitive memory: working memory, reviewable proposals, autonomy,
+  // reflection, observation, feedback and inspection.
+  cognitiveOverview: () => invoke<CognitiveOverview>("cognitive_overview"),
+  workingSessions: (includeClosed = false) =>
+    invoke<WorkingSession[]>("working_sessions", { includeClosed }),
+  workingSessionCreate: (
+    goal: string,
+    projectId?: string | null,
+    ttlMinutes?: number | null,
+  ) =>
+    invoke<WorkingSession>("working_session_create", {
+      goal,
+      projectId: projectId ?? null,
+      ttlMinutes: ttlMinutes ?? null,
+    }),
+  workingSessionClose: (id: string) =>
+    invoke<WorkingSession>("working_session_close", { id }),
+  workingItems: (sessionId: string) =>
+    invoke<WorkingItem[]>("working_items", { sessionId }),
+  workingContext: (sessionId: string, budget: number) =>
+    invoke<WorkingContext>("working_context", { sessionId, budget }),
+  memoryProposals: (
+    status?: ProposalStatus | null,
+    kind?: ProposalKind | null,
+    limit = 50,
+  ) =>
+    invoke<MemoryProposal[]>("memory_proposals", {
+      status: status ?? null,
+      kind: kind ?? null,
+      limit,
+    }),
+  proposalReview: (id: string, approve: boolean) =>
+    invoke<MemoryProposal>("proposal_review", { id, approve }),
+  proposalApply: (id: string) =>
+    invoke<MemoryProposal>("proposal_apply", { id }),
+  proposalRevert: (id: string) =>
+    invoke<MemoryProposal>("proposal_revert", { id }),
+  proposalHistory: (id: string) =>
+    invoke<MemoryProposalHistoryEntry[]>("proposal_history", { id }),
+  autonomyPolicies: () => invoke<AutonomyPolicy[]>("autonomy_policies"),
+  autonomyPolicySet: (args: AutonomyPolicySetArgs) =>
+    invoke<AutonomyPolicy>("autonomy_policy_set", {
+      scopeKind: args.scopeKind,
+      scopeId: args.scopeId,
+      autonomy: args.autonomy,
+      allowOperations: args.allowOperations,
+      allowKinds: args.allowKinds,
+      requireApproval: args.requireApproval,
+      maxImportance: args.maxImportance,
+      allowSensitive: args.allowSensitive,
+    }),
+  cognitiveReflect: (scope: string, propose: boolean) =>
+    invoke<ReflectionReport>("cognitive_reflect", { scope, propose }),
+  cognitiveObserve: (
+    content: string,
+    source: CandidateSource,
+    layer?: CognitiveLayer | null,
+    sessionId?: string | null,
+    projectId?: string | null,
+  ) =>
+    invoke<ObserveOutcome>("cognitive_observe", {
+      content,
+      source,
+      layer: layer ?? null,
+      sessionId: sessionId ?? null,
+      projectId: projectId ?? null,
+    }),
+  memoryFeedback: (id: string, positive: boolean) =>
+    invoke<number>("memory_feedback", { id, positive }),
+  memoryInspect: (id: string) =>
+    invoke<CognitiveInspection>("memory_inspect", { id }),
+
+  // Realtime memory engine: activity, maintenance, context packages,
+  // feedback, protection limits and score weights.
+  cognitiveDecisions: (agentId?: string | null, limit = 50) =>
+    invoke<MemoryDecision[]>("cognitive_decisions", {
+      agentId: agentId ?? null,
+      limit,
+    }),
+  cognitiveContextPackage: (args: ContextPackageArgs) =>
+    invoke<ContextPackage>("cognitive_context_package", { args }),
+  cognitiveScoreWeights: () =>
+    invoke<MemoryScoreWeights>("cognitive_score_weights"),
+  cognitiveScoreWeightsSet: (weights: MemoryScoreWeights) =>
+    invoke<MemoryScoreWeights>("cognitive_score_weights_set", { weights }),
+  cognitiveLimits: () => invoke<MemoryLimits[]>("cognitive_limits"),
+  cognitiveLimitSet: (input: LimitSetArgs) =>
+    invoke<MemoryLimits>("cognitive_limit_set", { input }),
+  cognitiveLimitDelete: (scopeKind: LimitScopeKind, scopeId: string) =>
+    invoke<boolean>("cognitive_limit_delete", { scopeKind, scopeId }),
+  cognitiveFeedbackRecord: (input: FeedbackRecordArgs) =>
+    invoke<FeedbackOutcome>("cognitive_feedback_record", { input }),
+  cognitiveFeedbackList: (agentId?: string | null, limit = 50) =>
+    invoke<TaskFeedback[]>("cognitive_feedback_list", {
+      agentId: agentId ?? null,
+      limit,
+    }),
+  cognitiveFeedbackRevert: (id: string) =>
+    invoke<number>("cognitive_feedback_revert", { id }),
+  cognitiveMaintenanceCreate: (
+    kind: MaintenanceKind,
+    batchSize: number,
+    maxBatches: number,
+    payload: unknown,
+  ) =>
+    invoke<MaintenanceTask>("cognitive_maintenance_create", {
+      kind,
+      batchSize,
+      maxBatches,
+      payload,
+    }),
+  cognitiveMaintenanceRun: (id: string) =>
+    invoke<MaintenanceRunReport>("cognitive_maintenance_run", { id }),
+  cognitiveMaintenanceList: (status?: MaintenanceStatus | null, limit = 50) =>
+    invoke<MaintenanceTask[]>("cognitive_maintenance_list", {
+      status: status ?? null,
+      limit,
+    }),
+  cognitiveMaintenanceCancel: (id: string) =>
+    invoke<MaintenanceTask>("cognitive_maintenance_cancel", { id }),
 
   appVersion: () => invoke<string>("app_version"),
   setWindowTheme: (theme: "light" | "dark") =>

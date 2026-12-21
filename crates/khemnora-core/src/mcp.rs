@@ -11,8 +11,17 @@ use std::io::{BufRead, Write};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::agent::AgentIdentity;
 use crate::audit::AuditAttribution;
 use crate::auth::{revalidate, McpPrincipal};
+use crate::cognitive::{
+    assemble_context_package, cognitive_retrieve, inspect_memory_cognition, observe, reflect,
+    AutonomyLevel, AutonomyPolicyInput, CandidateSource, CognitiveProposalStatus,
+    CognitiveRetrievalRequest, ContextPackageRequest, LimitScope, LimitScopeKind, MaintenanceKind,
+    MaintenanceStatus, MemoryLayer, MemoryLimitsInput, MemoryOperation, MemoryProposalKind,
+    MemoryScoreWeights, NewMaintenanceTask, ObserveRequest, PolicyScope, PolicyScopeKind,
+    TaskFeedbackInput,
+};
 use crate::context::{ContextProfile, ContextRequest};
 use crate::db::{audit_attributed, Store};
 use crate::embedding::{Embedder, HashingEmbedder};
@@ -20,7 +29,7 @@ use crate::error::{KhemnoraError, Result};
 use crate::handoff::HandoffRequest;
 use crate::knowledge::{KnowledgeRelationFilter, KnowledgeSubjectKind, NewClaim};
 use crate::models::{Entity, MemoryKind, MemoryPatch, NewMemory, Relationship, VerificationStatus};
-use crate::retrieval::{RetrievalHit, RetrievalQuery};
+use crate::retrieval::{RetrievalHit, RetrievalQuery, SearchMode};
 use crate::security::{Capability, PermissionPolicy};
 use crate::tokens::HeuristicTokenizer;
 
@@ -36,6 +45,8 @@ const SNIPPET_CHARS: usize = 240;
 const DEFAULT_SOURCE_CHARS: usize = 4_000;
 /// Maximum graph traversal depth accepted from a tool argument.
 const MAX_GRAPH_DEPTH: usize = 8;
+/// Decisions attached to one inspection or listed for the overview.
+const MAX_INSPECT_DECISIONS: usize = 20;
 
 // JSON-RPC error codes.
 const PARSE_ERROR: i64 = -32700;
@@ -390,6 +401,18 @@ impl McpServer {
             tool_name::KNOWLEDGE_CLAIM => self.tool_knowledge_claim(args),
             tool_name::KNOWLEDGE_INTEGRITY => self.tool_knowledge_integrity(args),
             tool_name::KNOWLEDGE_CONSOLIDATE => self.tool_knowledge_consolidate(args),
+            tool_name::MEMORY_OBSERVE => self.tool_memory_observe(args),
+            tool_name::MEMORY_CONTEXT => self.tool_memory_context(args),
+            tool_name::MEMORY_ASSOCIATE => self.tool_memory_associate(args),
+            tool_name::MEMORY_CONSOLIDATE => self.tool_memory_consolidate(args),
+            tool_name::MEMORY_REFLECT => self.tool_memory_reflect(args),
+            tool_name::MEMORY_INSPECT => self.tool_memory_inspect(args),
+            tool_name::MEMORY_POLICY => self.tool_memory_policy(args),
+            tool_name::MEMORY_PROPOSAL => self.tool_memory_proposal(args),
+            tool_name::MEMORY_CONTEXT_PACKAGE => self.tool_memory_context_package(args),
+            tool_name::MEMORY_DECISION => self.tool_memory_decision(args),
+            tool_name::MEMORY_FEEDBACK => self.tool_memory_feedback(args),
+            tool_name::MEMORY_MAINTENANCE => self.tool_memory_maintenance(args),
             other => Err(format!("unknown tool `{other}`")),
         };
         if let Err(error) = self.record_audit(
@@ -1166,6 +1189,620 @@ impl McpServer {
         }
     }
 
+    fn tool_memory_observe(&mut self, args: &Value) -> ToolResult {
+        let content = required_str(args, "content")?;
+        let source = match optional_str(args, "source")? {
+            Some(value) => value.parse::<CandidateSource>().map_err(tool_error)?,
+            None => CandidateSource::AgentObservation,
+        };
+        let agent_id = optional_str(args, "agent_id")?.unwrap_or_else(|| "mcp-agent".to_string());
+        let agent_name =
+            optional_str(args, "agent_name")?.unwrap_or_else(|| "mcp-agent".to_string());
+        let agent = AgentIdentity::with_id(agent_id, agent_name);
+        let mut request = ObserveRequest::new(agent, content, source);
+        if let Some(project_id) = optional_str(args, "project_id")? {
+            request = request.with_project(project_id);
+        }
+        if let Some(session_id) = optional_str(args, "session_id")? {
+            request = request.with_session(session_id);
+        }
+        if let Some(layer) = optional_str(args, "layer")? {
+            request = request.with_layer(layer.parse::<MemoryLayer>().map_err(tool_error)?);
+        }
+        if let Some(tags) = optional_string_array(args, "tags")? {
+            request = request.with_tags(tags);
+        }
+        if let Some(entities) = optional_string_array(args, "entities")? {
+            request = request.with_entities(entities);
+        }
+        let valid_from = optional_str(args, "valid_from")?;
+        let valid_to = optional_str(args, "valid_to")?;
+        if valid_from.is_some() || valid_to.is_some() {
+            request = request.with_validity(valid_from, valid_to);
+        }
+        let outcome = observe(&mut self.store, &request).map_err(tool_error)?;
+        as_json(outcome)
+    }
+
+    fn tool_memory_context(&mut self, args: &Value) -> ToolResult {
+        let text = match optional_str(args, "query")? {
+            Some(query) => Some(query),
+            None => optional_str(args, "text")?,
+        };
+        let text = text
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| "memory_context requires `query` or `text`".to_string())?;
+        let mut request = CognitiveRetrievalRequest::for_text(text);
+        if let Some(mode) = optional_str(args, "mode")? {
+            request.query.mode = SearchMode::parse(&mode).ok_or_else(|| {
+                format!("unknown search mode `{mode}` (expected hybrid, lexical or semantic)")
+            })?;
+        }
+        if let Some(limit) = optional_usize(args, "limit")? {
+            request.query.limit = limit.clamp(1, MAX_PAGE);
+        }
+        if let Some(min_similarity) = optional_f64(args, "min_similarity")? {
+            if !min_similarity.is_finite() || !(0.0..=1.0).contains(&min_similarity) {
+                return Err("`min_similarity` must be between 0 and 1".to_string());
+            }
+            request.query.min_similarity = Some(min_similarity);
+        }
+        if let Some(include_sources) = optional_bool(args, "include_sources")? {
+            request.query.include_sources = include_sources;
+        }
+        if let Some(session_id) = optional_str(args, "session_id")? {
+            request = request.in_working_session(session_id);
+        }
+        if let Some(goal) = optional_str(args, "goal")? {
+            request = request.with_goal(goal);
+        }
+        if let Some(as_of) = optional_str(args, "as_of")? {
+            request = request.as_of(as_of);
+        }
+        self.refresh_index()?;
+        let result = cognitive_retrieve(&mut self.store, &request, self.embedder.as_ref())
+            .map_err(tool_error)?;
+        as_json(result)
+    }
+
+    fn tool_memory_context_package(&mut self, args: &Value) -> ToolResult {
+        let task = required_str(args, "task")?;
+        let mut request = ContextPackageRequest::new(task);
+        if let Some(query) = optional_str(args, "query")? {
+            if !query.trim().is_empty() {
+                request.query = RetrievalQuery::for_text(query);
+            }
+        }
+        if let Some(session_id) = optional_str(args, "session_id")? {
+            request = request.with_session(session_id);
+        }
+        if let Some(goal) = optional_str(args, "goal")? {
+            request = request.with_goal(goal);
+        }
+        if let Some(as_of) = optional_str(args, "as_of")? {
+            request = request.as_of(as_of);
+        }
+        if let Some(token_budget) = optional_usize(args, "token_budget")? {
+            request = request.with_budget(token_budget);
+        }
+        if let Some(max_items) = optional_usize(args, "max_items")? {
+            request.max_items = max_items;
+        }
+        if let Some(layers) = optional_parsed_array::<MemoryLayer>(args, "layers")? {
+            request = request.only_layers(layers);
+        }
+        if let Some(include_episodes) = optional_bool(args, "include_episodes")? {
+            request.include_episodes = include_episodes;
+        }
+        if let Some(include_procedures) = optional_bool(args, "include_procedures")? {
+            request.include_procedures = include_procedures;
+        }
+        let render = optional_bool(args, "render")?.unwrap_or(false);
+        self.refresh_index()?;
+        let package = assemble_context_package(&mut self.store, &request, self.embedder.as_ref())
+            .map_err(tool_error)?;
+        if render {
+            let rendered = package.render();
+            let mut value = serde_json::to_value(&package).map_err(|error| error.to_string())?;
+            value["render"] = Value::String(rendered);
+            Ok(value)
+        } else {
+            as_json(package)
+        }
+    }
+
+    fn tool_memory_associate(&mut self, args: &Value) -> ToolResult {
+        let from_id = required_str(args, "from_id")?;
+        let to_id = required_str(args, "to_id")?;
+        let link_type = optional_str(args, "link_type")?.unwrap_or_else(|| "related".to_string());
+        let actor = self.actor();
+        let link = self
+            .store
+            .link_memories(&from_id, &to_id, &link_type, &actor)
+            .map_err(tool_error)?;
+        as_json(link)
+    }
+
+    fn tool_memory_consolidate(&mut self, args: &Value) -> ToolResult {
+        let limit = optional_usize(args, "limit")?
+            .unwrap_or(10)
+            .clamp(1, crate::cognitive::MAX_COGNITIVE_PAGE);
+        let propose = optional_bool(args, "propose")?.unwrap_or(false);
+        let requested_by = match optional_str(args, "agent_id")? {
+            Some(agent_id) => agent_id,
+            None => self.actor(),
+        };
+        if propose {
+            let outcomes = self
+                .store
+                .propose_episodic_consolidation(limit, &requested_by)
+                .map_err(tool_error)?;
+            let proposal_ids: Vec<&str> = outcomes
+                .iter()
+                .map(|outcome| outcome.proposal.id.as_str())
+                .collect();
+            Ok(json!({
+                "proposed": true,
+                "limit": limit,
+                "requested_by": requested_by,
+                "proposal_ids": proposal_ids,
+                "outcomes": outcomes,
+            }))
+        } else {
+            let candidates = self
+                .store
+                .find_episodic_candidates(limit)
+                .map_err(tool_error)?;
+            Ok(json!({
+                "proposed": false,
+                "limit": limit,
+                "candidate_count": candidates.len(),
+                "candidates": candidates,
+            }))
+        }
+    }
+
+    fn tool_memory_reflect(&mut self, args: &Value) -> ToolResult {
+        let scope = optional_str(args, "scope")?.unwrap_or_else(|| "recent".to_string());
+        let propose = optional_bool(args, "propose")?.unwrap_or(false);
+        let requested_by = match optional_str(args, "agent_id")? {
+            Some(agent_id) => agent_id,
+            None => self.actor(),
+        };
+        let report =
+            reflect(&mut self.store, &scope, propose, &requested_by).map_err(tool_error)?;
+        as_json(report)
+    }
+
+    fn tool_memory_inspect(&mut self, args: &Value) -> ToolResult {
+        let include_decisions = optional_bool(args, "include_decisions")?.unwrap_or(false);
+        match optional_str(args, "id")? {
+            Some(id) => {
+                let inspection = inspect_memory_cognition(&self.store, &id).map_err(tool_error)?;
+                let mut value =
+                    serde_json::to_value(&inspection).map_err(|error| error.to_string())?;
+                if include_decisions {
+                    let decisions = self
+                        .store
+                        .list_memory_decisions(None, crate::cognitive::MAX_COGNITIVE_PAGE)
+                        .map_err(tool_error)?
+                        .into_iter()
+                        .filter(|decision| decision.memory_id.as_deref() == Some(id.as_str()))
+                        .take(MAX_INSPECT_DECISIONS)
+                        .collect::<Vec<_>>();
+                    value["decisions"] =
+                        serde_json::to_value(decisions).map_err(|error| error.to_string())?;
+                }
+                Ok(value)
+            }
+            None => {
+                let overview = self.store.cognitive_overview().map_err(tool_error)?;
+                let mut value =
+                    serde_json::to_value(&overview).map_err(|error| error.to_string())?;
+                if include_decisions {
+                    let recent = self
+                        .store
+                        .list_memory_decisions(None, MAX_INSPECT_DECISIONS)
+                        .map_err(tool_error)?;
+                    value["recent_decisions"] =
+                        serde_json::to_value(recent).map_err(|error| error.to_string())?;
+                }
+                Ok(value)
+            }
+        }
+    }
+
+    fn tool_memory_policy(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        match action.as_str() {
+            "get" => {
+                let scope = policy_scope(args)?;
+                let policy = self.store.get_autonomy_policy(&scope).map_err(tool_error)?;
+                Ok(json!({ "scope": scope, "policy": policy }))
+            }
+            "list" => {
+                let policies = self
+                    .store
+                    .list_autonomy_policies(crate::cognitive::MAX_COGNITIVE_PAGE)
+                    .map_err(tool_error)?;
+                Ok(json!({ "count": policies.len(), "policies": policies }))
+            }
+            "set" => {
+                let scope = policy_scope(args)?;
+                let autonomy = required_str(args, "autonomy")?
+                    .parse::<AutonomyLevel>()
+                    .map_err(tool_error)?;
+                let mut input = AutonomyPolicyInput::new(scope.clone(), autonomy);
+                if let Some(operations) =
+                    optional_parsed_array::<MemoryOperation>(args, "allow_operations")?
+                {
+                    input.allowed_operations = operations;
+                }
+                if let Some(kinds) = optional_parsed_array::<MemoryLayer>(args, "allow_kinds")? {
+                    input.allowed_kinds = kinds;
+                }
+                if let Some(approval) =
+                    optional_parsed_array::<MemoryOperation>(args, "require_approval")?
+                {
+                    input.require_approval = approval;
+                }
+                if let Some(max_importance) = optional_f64(args, "max_importance")? {
+                    if !max_importance.is_finite() || !(0.0..=1.0).contains(&max_importance) {
+                        return Err("`max_importance` must be between 0 and 1".to_string());
+                    }
+                    input.max_auto_importance = Some(max_importance);
+                }
+                if let Some(allow_sensitive) = optional_bool(args, "allow_sensitive")? {
+                    input.allow_sensitive = allow_sensitive;
+                }
+                let policy = self.store.set_autonomy_policy(&input).map_err(tool_error)?;
+                as_json(policy)
+            }
+            "delete" => {
+                let scope = policy_scope(args)?;
+                let deleted = self
+                    .store
+                    .delete_autonomy_policy(&scope)
+                    .map_err(tool_error)?;
+                Ok(json!({ "scope": scope, "deleted": deleted }))
+            }
+            "score_get" => {
+                let weights = self.store.memory_score_weights().map_err(tool_error)?;
+                Ok(json!({ "weights": weights }))
+            }
+            "score_set" => {
+                let current = self.store.memory_score_weights().map_err(tool_error)?;
+                let mut merged =
+                    serde_json::to_value(current).map_err(|error| error.to_string())?;
+                let object = merged
+                    .as_object_mut()
+                    .ok_or_else(|| "score weights did not serialize as an object".to_string())?;
+                let known: Vec<&str> = MemoryScoreWeights::default()
+                    .fields()
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect();
+                if let Some(json_weights) = args.get("json_weights") {
+                    let provided = json_weights.as_object().ok_or_else(|| {
+                        "`json_weights` must be an object of weight names to numbers".to_string()
+                    })?;
+                    for (name, value) in provided {
+                        if !known.contains(&name.as_str()) {
+                            return Err(format!("unknown score weight `{name}`"));
+                        }
+                        if !value.is_number() {
+                            return Err(format!("score weight `{name}` must be a number"));
+                        }
+                        object.insert(name.clone(), value.clone());
+                    }
+                }
+                for name in &known {
+                    if let Some(value) = optional_f64(args, name)? {
+                        object.insert((*name).to_string(), json!(value));
+                    }
+                }
+                let weights = MemoryScoreWeights::from_json(&merged).map_err(tool_error)?;
+                let actor = self.actor();
+                self.store
+                    .set_memory_score_weights(&weights, &actor)
+                    .map_err(tool_error)?;
+                Ok(json!({ "weights": weights }))
+            }
+            "limits_get" => {
+                let scope = limit_scope(args)?;
+                let limits = self.store.get_memory_limits(&scope).map_err(tool_error)?;
+                Ok(json!({ "scope": scope, "limits": limits }))
+            }
+            "limits_list" => {
+                let limit = page_limit(args)?;
+                let limits = self.store.list_memory_limits(limit).map_err(tool_error)?;
+                Ok(json!({ "limit": limit, "count": limits.len(), "limits": limits }))
+            }
+            "limits_set" => {
+                let scope = limit_scope(args)?;
+                let mut input = MemoryLimitsInput::new(scope);
+                if let Some(value) = optional_i64(args, "max_creations_per_hour")? {
+                    input.max_creations_per_hour = Some(value);
+                }
+                if let Some(value) = optional_i64(args, "max_proposals_per_hour")? {
+                    input.max_proposals_per_hour = Some(value);
+                }
+                if let Some(value) = optional_i64(args, "max_open_working_sessions")? {
+                    input.max_open_working_sessions = Some(value);
+                }
+                if let Some(value) = optional_i64(args, "max_reflection_proposals")? {
+                    input.max_reflection_proposals = Some(value);
+                }
+                if let Some(value) = optional_i64(args, "max_events_per_run")? {
+                    input.max_events_per_run = Some(value);
+                }
+                if let Some(value) = optional_f64(args, "max_auto_importance")? {
+                    input.max_auto_importance = Some(value);
+                }
+                if let Some(kinds) = optional_parsed_array::<MemoryLayer>(args, "protected_kinds")?
+                {
+                    input.protected_kinds = kinds;
+                }
+                as_json(self.store.set_memory_limits(&input).map_err(tool_error)?)
+            }
+            "limits_delete" => {
+                let scope = limit_scope(args)?;
+                let deleted = self
+                    .store
+                    .delete_memory_limits(&scope)
+                    .map_err(tool_error)?;
+                Ok(json!({ "scope": scope, "deleted": deleted }))
+            }
+            other => Err(format!(
+                "unknown memory_policy action `{other}` (expected get, list, set, delete, \
+                 score_get, score_set, limits_get, limits_list, limits_set or limits_delete)"
+            )),
+        }
+    }
+
+    fn tool_memory_proposal(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        match action.as_str() {
+            "list" => {
+                let status = optional_str(args, "status")?
+                    .map(|value| value.parse::<CognitiveProposalStatus>().map_err(tool_error))
+                    .transpose()?;
+                let kind = optional_str(args, "kind")?
+                    .map(|value| value.parse::<MemoryProposalKind>().map_err(tool_error))
+                    .transpose()?;
+                let limit = page_limit(args)?;
+                let proposals = self
+                    .store
+                    .list_memory_proposals(status, kind, limit)
+                    .map_err(tool_error)?;
+                Ok(json!({
+                    "limit": limit,
+                    "status": status,
+                    "kind": kind,
+                    "count": proposals.len(),
+                    "proposals": proposals,
+                }))
+            }
+            "show" => {
+                let id = required_str(args, "id")?;
+                let proposal = self
+                    .store
+                    .get_memory_proposal(&id)
+                    .map_err(tool_error)?
+                    .ok_or_else(|| format!("proposal {id} not found"))?;
+                as_json(proposal)
+            }
+            "review" => {
+                let id = required_str(args, "id")?;
+                let approve = optional_bool(args, "approve")?.ok_or_else(|| {
+                    "review requires `approve: true` or `approve: false`".to_string()
+                })?;
+                let actor = self.actor();
+                as_json(
+                    self.store
+                        .review_memory_proposal(&id, approve, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "apply" => {
+                let id = required_str(args, "id")?;
+                let actor = self.actor();
+                as_json(
+                    self.store
+                        .apply_memory_proposal(&id, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "revert" => {
+                let id = required_str(args, "id")?;
+                let actor = self.actor();
+                as_json(
+                    self.store
+                        .revert_memory_proposal(&id, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "history" => {
+                let id = required_str(args, "id")?;
+                let history = self
+                    .store
+                    .memory_proposal_history(&id)
+                    .map_err(tool_error)?;
+                Ok(json!({ "proposal_id": id, "count": history.len(), "history": history }))
+            }
+            other => Err(format!(
+                "unknown memory_proposal action `{other}` (expected list, show, review, \
+                 apply, revert or history)"
+            )),
+        }
+    }
+
+    fn tool_memory_decision(&mut self, args: &Value) -> ToolResult {
+        let agent_id = optional_str(args, "agent_id")?;
+        let limit = page_limit(args)?;
+        let decisions = self
+            .store
+            .list_memory_decisions(agent_id.as_deref(), limit)
+            .map_err(tool_error)?;
+        Ok(json!({
+            "agent_id": agent_id,
+            "limit": limit,
+            "count": decisions.len(),
+            "decisions": decisions,
+        }))
+    }
+
+    fn tool_memory_feedback(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        match action.as_str() {
+            "record" => {
+                let mut input = TaskFeedbackInput::new(required_str(args, "task")?);
+                input.useful_memory_ids =
+                    optional_string_array(args, "useful")?.unwrap_or_default();
+                input.irrelevant_memory_ids =
+                    optional_string_array(args, "irrelevant")?.unwrap_or_default();
+                input.missing_information =
+                    optional_string_array(args, "missing")?.unwrap_or_default();
+                input.outdated_memory_ids =
+                    optional_string_array(args, "outdated")?.unwrap_or_default();
+                input.successful_procedure_ids =
+                    optional_string_array(args, "procedure_ok")?.unwrap_or_default();
+                input.failed_procedure_ids =
+                    optional_string_array(args, "procedure_failed")?.unwrap_or_default();
+                input.new_knowledge =
+                    optional_string_array(args, "new_knowledge")?.unwrap_or_default();
+                input.self_evaluation = optional_str(args, "self_evaluation")?;
+                input.agent_id = optional_str(args, "agent_id")?;
+                input.project_id = optional_str(args, "project_id")?;
+                let apply = optional_bool(args, "apply")?.unwrap_or(true);
+                let actor = self.actor();
+                as_json(
+                    self.store
+                        .record_task_feedback(&input, apply, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "list" => {
+                let agent_id = optional_str(args, "agent_id")?;
+                let limit = page_limit(args)?;
+                let feedback = self
+                    .store
+                    .list_task_feedback(agent_id.as_deref(), limit)
+                    .map_err(tool_error)?;
+                Ok(json!({
+                    "agent_id": agent_id,
+                    "limit": limit,
+                    "count": feedback.len(),
+                    "feedback": feedback,
+                }))
+            }
+            "show" => {
+                let id = required_str(args, "id")?;
+                let adjustments = self.store.feedback_adjustments(&id).map_err(tool_error)?;
+                Ok(json!({
+                    "feedback_id": id,
+                    "count": adjustments.len(),
+                    "adjustments": adjustments,
+                }))
+            }
+            "revert" => {
+                let id = required_str(args, "id")?;
+                let actor = self.actor();
+                let reverted = self
+                    .store
+                    .revert_task_feedback(&id, &actor)
+                    .map_err(tool_error)?;
+                Ok(json!({ "feedback_id": id, "reverted": reverted }))
+            }
+            other => Err(format!(
+                "unknown memory_feedback action `{other}` (expected record, list, show or revert)"
+            )),
+        }
+    }
+
+    fn tool_memory_maintenance(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        match action.as_str() {
+            "create" => {
+                let kind = required_str(args, "kind")?
+                    .parse::<MaintenanceKind>()
+                    .map_err(tool_error)?;
+                let created_by = match optional_str(args, "agent_id")? {
+                    Some(agent_id) => agent_id,
+                    None => self.actor(),
+                };
+                let mut new = NewMaintenanceTask::new(kind, created_by);
+                if let Some(batch_size) = optional_usize(args, "batch_size")? {
+                    new = new.with_batch_size(batch_size);
+                }
+                if let Some(max_batches) = optional_usize(args, "max_batches")? {
+                    new = new.with_max_batches(max_batches);
+                }
+                if let Some(payload) = args.get("payload") {
+                    if !payload.is_object() {
+                        return Err("`payload` must be a JSON object".to_string());
+                    }
+                    new = new.with_payload(payload.clone());
+                }
+                as_json(
+                    self.store
+                        .create_maintenance_task(&new)
+                        .map_err(tool_error)?,
+                )
+            }
+            "run" => {
+                let id = required_str(args, "id")?;
+                let worker = match optional_str(args, "worker")? {
+                    Some(worker) => worker,
+                    None => self.actor(),
+                };
+                as_json(
+                    self.store
+                        .run_maintenance_task(&id, &worker, self.embedder.as_ref())
+                        .map_err(tool_error)?,
+                )
+            }
+            "list" => {
+                let status = optional_str(args, "status")?
+                    .map(|value| value.parse::<MaintenanceStatus>().map_err(tool_error))
+                    .transpose()?;
+                let limit = page_limit(args)?;
+                let tasks = self
+                    .store
+                    .list_maintenance_tasks(status, limit)
+                    .map_err(tool_error)?;
+                Ok(json!({
+                    "status": status,
+                    "limit": limit,
+                    "count": tasks.len(),
+                    "tasks": tasks,
+                }))
+            }
+            "show" => {
+                let id = required_str(args, "id")?;
+                let task = self
+                    .store
+                    .get_maintenance_task(&id)
+                    .map_err(tool_error)?
+                    .ok_or_else(|| format!("maintenance task {id} not found"))?;
+                as_json(task)
+            }
+            "cancel" => {
+                let id = required_str(args, "id")?;
+                let actor = self.actor();
+                as_json(
+                    self.store
+                        .request_maintenance_cancel(&id, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            other => Err(format!(
+                "unknown memory_maintenance action `{other}` (expected create, run, list, \
+                 show or cancel)"
+            )),
+        }
+    }
+
     fn tool_vault_stats(&mut self, _args: &Value) -> ToolResult {
         let stats = self.store.stats().map_err(tool_error)?;
         let schema_version = self.store.schema_version().map_err(tool_error)?;
@@ -1359,6 +1996,18 @@ mod tool_name {
     pub const KNOWLEDGE_CLAIM: &str = "knowledge_claim";
     pub const KNOWLEDGE_INTEGRITY: &str = "knowledge_integrity";
     pub const KNOWLEDGE_CONSOLIDATE: &str = "knowledge_consolidate";
+    pub const MEMORY_OBSERVE: &str = "memory_observe";
+    pub const MEMORY_CONTEXT: &str = "memory_context";
+    pub const MEMORY_ASSOCIATE: &str = "memory_associate";
+    pub const MEMORY_CONSOLIDATE: &str = "memory_consolidate";
+    pub const MEMORY_REFLECT: &str = "memory_reflect";
+    pub const MEMORY_INSPECT: &str = "memory_inspect";
+    pub const MEMORY_POLICY: &str = "memory_policy";
+    pub const MEMORY_PROPOSAL: &str = "memory_proposal";
+    pub const MEMORY_CONTEXT_PACKAGE: &str = "memory_context_package";
+    pub const MEMORY_DECISION: &str = "memory_decision";
+    pub const MEMORY_FEEDBACK: &str = "memory_feedback";
+    pub const MEMORY_MAINTENANCE: &str = "memory_maintenance";
 }
 
 /// Capability required by a tool, or `None` for an unknown tool (which is
@@ -1369,22 +2018,36 @@ fn required_capability(name: &str) -> Option<Capability> {
         | tool_name::CONTEXT_ASSEMBLE
         | tool_name::TEMPORAL_QUERY
         | tool_name::PROJECT_CONTEXT
-        | tool_name::TASK_HANDOFF => Some(Capability::Search),
+        | tool_name::TASK_HANDOFF
+        | tool_name::MEMORY_CONTEXT
+        | tool_name::MEMORY_CONTEXT_PACKAGE => Some(Capability::Search),
         tool_name::MEMORY_RECALL
         | tool_name::SOURCE_READ
         | tool_name::RELATIONSHIP_QUERY
         | tool_name::GRAPH_QUERY
         | tool_name::KNOWLEDGE_QUERY
         | tool_name::KNOWLEDGE_INTEGRITY
+        | tool_name::MEMORY_INSPECT
+        | tool_name::MEMORY_DECISION
         | tool_name::VAULT_STATS => Some(Capability::Read),
-        tool_name::MEMORY_CREATE | tool_name::KNOWLEDGE_CLAIM => Some(Capability::Create),
+        tool_name::MEMORY_CREATE | tool_name::KNOWLEDGE_CLAIM | tool_name::MEMORY_OBSERVE => {
+            Some(Capability::Create)
+        }
         tool_name::MEMORY_UPDATE
         | tool_name::MEMORY_CORRECT
         | tool_name::MEMORY_MERGE
         | tool_name::MEMORY_ARCHIVE
-        | tool_name::KNOWLEDGE_CONSOLIDATE => Some(Capability::Update),
+        | tool_name::KNOWLEDGE_CONSOLIDATE
+        | tool_name::MEMORY_ASSOCIATE
+        | tool_name::MEMORY_CONSOLIDATE
+        | tool_name::MEMORY_REFLECT
+        | tool_name::MEMORY_PROPOSAL
+        | tool_name::MEMORY_FEEDBACK => Some(Capability::Update),
         tool_name::MEMORY_DELETE => Some(Capability::Delete),
-        tool_name::INDEX_MAINTAIN | tool_name::MEMORY_AUDIT => Some(Capability::Admin),
+        tool_name::INDEX_MAINTAIN
+        | tool_name::MEMORY_AUDIT
+        | tool_name::MEMORY_POLICY
+        | tool_name::MEMORY_MAINTENANCE => Some(Capability::Admin),
         _ => None,
     }
 }
@@ -1443,7 +2106,7 @@ pub fn tools_without_capability() -> Vec<String> {
 // -------------------------------------------------------------- tool catalogue
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": tool_name::MEMORY_SEARCH,
             "description": "Hybrid search over memories. Returns ranked snippets with scores.",
@@ -1760,7 +2423,274 @@ fn tool_definitions() -> Value {
                 "required": ["action"]
             }
         }
-    ])
+    ]);
+    // A single json! array of every tool exceeds the macro recursion limit,
+    // so the cognitive tools are built as a second array and appended.
+    let cognitive = json!([
+        {
+            "name": tool_name::MEMORY_OBSERVE,
+            "description": "Observe content through the cognitive pipeline: classify, score attention, deduplicate, associate, then store a memory or prepare a reviewable proposal according to the autonomy policy.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "description": "Observed text." },
+                    "source": { "type": "string", "enum": ["user_assertion", "agent_observation", "tool_result", "retrieved_document", "inference"], "default": "agent_observation" },
+                    "layer": { "type": "string", "enum": ["working", "episodic", "semantic", "procedural"] },
+                    "session_id": { "type": "string", "description": "Working session to update." },
+                    "project_id": { "type": "string" },
+                    "agent_id": { "type": "string", "default": "mcp-agent" },
+                    "agent_name": { "type": "string", "default": "mcp-agent" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "entities": { "type": "array", "items": { "type": "string" } },
+                    "valid_from": { "type": "string", "description": "RFC 3339 instant." },
+                    "valid_to": { "type": "string", "description": "RFC 3339 instant." }
+                },
+                "required": ["content"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_CONTEXT,
+            "description": "Retrieve context with explainable cognitive re-ranking: goal, working memory, temporal, graph, entity, source, usage and contradiction signals.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Free-text query; `text` is accepted as an alias." },
+                    "text": { "type": "string" },
+                    "session_id": { "type": "string", "description": "Working session providing active context." },
+                    "goal": { "type": "string" },
+                    "as_of": { "type": "string", "description": "RFC 3339 instant for temporal validity." },
+                    "mode": { "type": "string", "enum": ["hybrid", "lexical", "semantic"], "default": "hybrid" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                    "min_similarity": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "include_sources": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": tool_name::MEMORY_ASSOCIATE,
+            "description": "Create a typed link between two memories.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "from_id": { "type": "string" },
+                    "to_id": { "type": "string" },
+                    "link_type": { "type": "string", "default": "related" }
+                },
+                "required": ["from_id", "to_id"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_CONSOLIDATE,
+            "description": "Find episodic consolidation candidates, or prepare synthesis proposals for them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 10 },
+                    "propose": { "type": "boolean", "default": false },
+                    "agent_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": tool_name::MEMORY_REFLECT,
+            "description": "Run a bounded reflection pass over recent memory and return traceable findings and prepared proposals.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "default": "recent" },
+                    "propose": { "type": "boolean", "default": false },
+                    "agent_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": tool_name::MEMORY_INSPECT,
+            "description": "Inspect one memory across cognitive layers and provenance, or return the vault-wide cognitive overview when no id is given. include_decisions attaches the latest decision records.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Memory id; omit for the overview." },
+                    "include_decisions": { "type": "boolean", "default": false, "description": "Attach recent decision records." }
+                }
+            }
+        }
+    ]);
+    // Governance tools are separate arrays for the same recursion-limit reason.
+    let cognitive_policy = json!([memory_policy_tool()]);
+    let cognitive_governance = json!([
+        {
+            "name": tool_name::MEMORY_PROPOSAL,
+            "description": "List, show, review, apply, revert or inspect the history of cognitive memory proposals. Applying or reverting requires an explicit id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "show", "review", "apply", "revert", "history"] },
+                    "id": { "type": "string" },
+                    "approve": { "type": "boolean" },
+                    "status": { "type": "string", "enum": ["proposed", "approved", "rejected", "applied", "reverted", "failed"] },
+                    "kind": { "type": "string", "enum": ["encode", "update", "archive", "link", "consolidate", "supersede"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                },
+                "required": ["action"]
+            }
+        }
+    ]);
+    // The operational tools are a second array so each json! expansion stays
+    // under the macro recursion limit.
+    let cognitive_extra = json!([
+        {
+            "name": tool_name::MEMORY_CONTEXT_PACKAGE,
+            "description": "Assemble a budgeted context package: working memory plus ranked, compressed, provenance-carrying memories with omissions and expansion hints. render adds the Markdown form.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "What the context is for." },
+                    "query": { "type": "string", "description": "Retrieval text; defaults to the task." },
+                    "session_id": { "type": "string", "description": "Working session to include." },
+                    "goal": { "type": "string" },
+                    "as_of": { "type": "string", "description": "RFC 3339 instant for temporal validity." },
+                    "token_budget": { "type": "integer", "minimum": 0, "default": 2000 },
+                    "max_items": { "type": "integer", "minimum": 1, "default": 12 },
+                    "layers": { "type": "array", "items": { "type": "string", "enum": ["working", "episodic", "semantic", "procedural"] }, "description": "Empty or omitted means every layer." },
+                    "include_episodes": { "type": "boolean", "default": true },
+                    "include_procedures": { "type": "boolean", "default": true },
+                    "render": { "type": "boolean", "default": false }
+                },
+                "required": ["task"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_DECISION,
+            "description": "List recent operational memory decisions with rationale, optionally for one agent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+                }
+            }
+        },
+        {
+            "name": tool_name::MEMORY_FEEDBACK,
+            "description": "Record task feedback with reversible utility adjustments, or list, show and revert stored feedback.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["record", "list", "show", "revert"] },
+                    "id": { "type": "string", "description": "Feedback id for show and revert." },
+                    "task": { "type": "string" },
+                    "useful": { "type": "array", "items": { "type": "string" } },
+                    "irrelevant": { "type": "array", "items": { "type": "string" } },
+                    "missing": { "type": "array", "items": { "type": "string" } },
+                    "outdated": { "type": "array", "items": { "type": "string" } },
+                    "procedure_ok": { "type": "array", "items": { "type": "string" } },
+                    "procedure_failed": { "type": "array", "items": { "type": "string" } },
+                    "new_knowledge": { "type": "array", "items": { "type": "string" } },
+                    "self_evaluation": { "type": "string" },
+                    "agent_id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "apply": { "type": "boolean", "default": true },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_MAINTENANCE,
+            "description": "Create, run, list, show or cancel durable bounded background memory maintenance tasks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "run", "list", "show", "cancel"] },
+                    "id": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["embedding", "graph_associations", "duplicate_scan", "episode_consolidation", "stale_knowledge", "contradiction_scan", "importance_recalculation", "archive_recommendations"] },
+                    "batch_size": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "max_batches": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "payload": { "type": "object" },
+                    "agent_id": { "type": "string" },
+                    "worker": { "type": "string" },
+                    "status": { "type": "string", "enum": ["pending", "running", "completed", "failed", "cancelled"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+                },
+                "required": ["action"]
+            }
+        }
+    ]);
+    if let (
+        Some(tools),
+        Value::Array(cognitive),
+        Value::Array(cognitive_policy),
+        Value::Array(cognitive_governance),
+        Value::Array(cognitive_extra),
+    ) = (
+        tools.as_array_mut(),
+        cognitive,
+        cognitive_policy,
+        cognitive_governance,
+        cognitive_extra,
+    ) {
+        tools.extend(cognitive);
+        tools.extend(cognitive_policy);
+        tools.extend(cognitive_governance);
+        tools.extend(cognitive_extra);
+    }
+    tools
+}
+
+/// `memory_policy` definition, assembled at runtime so the large property set
+/// stays under the `json!` macro recursion limit.
+fn memory_policy_tool() -> Value {
+    let mut properties = json!({
+        "action": { "type": "string", "enum": ["get", "list", "set", "delete", "score_get", "score_set", "limits_get", "limits_list", "limits_set", "limits_delete"] },
+        "scope_kind": { "type": "string", "enum": ["global", "agent", "project", "memory"], "default": "global" },
+        "scope_id": { "type": "string" },
+        "autonomy": { "type": "string", "enum": ["observe", "assisted", "autonomous", "restricted"] },
+        "allow_operations": { "type": "array", "items": { "type": "string" } },
+        "allow_kinds": { "type": "array", "items": { "type": "string" } }
+    });
+    let object = properties
+        .as_object_mut()
+        .expect("policy properties object");
+    let extra = json!({
+        "require_approval": { "type": "array", "items": { "type": "string" } },
+        "max_importance": { "type": "number", "minimum": 0, "maximum": 1 },
+        "allow_sensitive": { "type": "boolean" },
+        "json_weights": { "type": "object", "description": "Partial MemoryScoreWeights object for score_set." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+    });
+    object.extend(extra.as_object().expect("extra properties").clone());
+    for (name, _) in MemoryScoreWeights::default().fields() {
+        object.insert(name.to_string(), json!({ "type": "number", "minimum": 0 }));
+    }
+    for name in [
+        "max_creations_per_hour",
+        "max_proposals_per_hour",
+        "max_open_working_sessions",
+        "max_reflection_proposals",
+    ] {
+        object.insert(name.to_string(), json!({ "type": "integer", "minimum": 0 }));
+    }
+    object.insert(
+        "max_events_per_run".to_string(),
+        json!({ "type": "integer", "minimum": 1 }),
+    );
+    object.insert(
+        "max_auto_importance".to_string(),
+        json!({ "type": "number", "minimum": 0, "maximum": 1 }),
+    );
+    object.insert(
+        "protected_kinds".to_string(),
+        json!({ "type": "array", "items": { "type": "string", "enum": ["working", "episodic", "semantic", "procedural"] } }),
+    );
+    json!({
+        "name": tool_name::MEMORY_POLICY,
+        "description": "Get, list, set or delete autonomy policies, read or set scoring weights, and get, list, set or delete memory limits. All actions are administrative.",
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": ["action"]
+        }
+    })
 }
 
 // -------------------------------------------------------------- argument parsing
@@ -1793,6 +2723,17 @@ fn optional_usize(args: &Value, key: &str) -> ArgumentResult<Option<usize>> {
             Ok(Some(value))
         }
         Some(_) => Err(format!("`{key}` must be a non-negative integer")),
+    }
+}
+
+fn optional_i64(args: &Value, key: &str) -> ArgumentResult<Option<i64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be an integer")),
+        Some(_) => Err(format!("`{key}` must be an integer")),
     }
 }
 
@@ -1829,6 +2770,55 @@ fn optional_string_array(args: &Value, key: &str) -> ArgumentResult<Option<Vec<S
             Ok(Some(values))
         }
         Some(_) => Err(format!("`{key}` must be an array of strings")),
+    }
+}
+
+/// Parse a string array into typed values, reporting the offending element.
+fn optional_parsed_array<T>(args: &Value, key: &str) -> ArgumentResult<Option<Vec<T>>>
+where
+    T: std::str::FromStr<Err = KhemnoraError>,
+{
+    optional_string_array(args, key)?
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| value.parse::<T>().map_err(tool_error))
+                .collect()
+        })
+        .transpose()
+}
+
+/// Policy scope from `scope_kind` / `scope_id`. Global ignores the id.
+fn policy_scope(args: &Value) -> ArgumentResult<PolicyScope> {
+    let kind = match optional_str(args, "scope_kind")? {
+        Some(value) => value.parse::<PolicyScopeKind>().map_err(tool_error)?,
+        None => PolicyScopeKind::Global,
+    };
+    let id = optional_str(args, "scope_id")?.unwrap_or_default();
+    match kind {
+        PolicyScopeKind::Global => Ok(PolicyScope::global()),
+        _ if id.trim().is_empty() => Err(format!(
+            "`{}` policy scope requires `scope_id`",
+            kind.as_str()
+        )),
+        _ => Ok(PolicyScope { kind, id }),
+    }
+}
+
+/// Limit scope from `scope_kind` / `scope_id`, shared with policy scopes.
+fn limit_scope(args: &Value) -> ArgumentResult<LimitScope> {
+    let kind = match optional_str(args, "scope_kind")? {
+        Some(value) => value.parse::<LimitScopeKind>().map_err(tool_error)?,
+        None => LimitScopeKind::Global,
+    };
+    let id = optional_str(args, "scope_id")?.unwrap_or_default();
+    match kind {
+        LimitScopeKind::Global => Ok(LimitScope::global()),
+        _ if id.trim().is_empty() => Err(format!(
+            "`{}` limit scope requires `scope_id`",
+            kind.as_str()
+        )),
+        _ => Ok(LimitScope { kind, id }),
     }
 }
 
@@ -1985,5 +2975,29 @@ mod tests {
         let value: Value = serde_json::from_str(&response).expect("json");
         assert_eq!(value["error"]["code"], PARSE_ERROR);
         assert_eq!(value["id"], Value::Null);
+    }
+
+    #[test]
+    fn operational_tools_are_capability_mapped() {
+        for (name, capability) in [
+            (tool_name::MEMORY_CONTEXT_PACKAGE, Capability::Search),
+            (tool_name::MEMORY_DECISION, Capability::Read),
+            (tool_name::MEMORY_FEEDBACK, Capability::Update),
+            (tool_name::MEMORY_MAINTENANCE, Capability::Admin),
+        ] {
+            assert_eq!(required_capability(name), Some(capability), "{name}");
+        }
+        assert!(tools_without_capability().is_empty());
+    }
+
+    #[test]
+    fn limit_scope_defaults_to_global_and_requires_ids() {
+        assert_eq!(limit_scope(&json!({})).unwrap(), LimitScope::global());
+        let error = limit_scope(&json!({ "scope_kind": "agent" })).unwrap_err();
+        assert!(error.contains("scope_id"), "{error}");
+        assert_eq!(
+            limit_scope(&json!({ "scope_kind": "project", "scope_id": "p1" })).unwrap(),
+            LimitScope::project("p1")
+        );
     }
 }

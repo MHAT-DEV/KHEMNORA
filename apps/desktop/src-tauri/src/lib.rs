@@ -7,6 +7,7 @@
 //! and are never stored by the backend.
 
 pub mod cli;
+pub mod cognitive;
 pub mod diagnostics;
 pub mod mcp;
 pub mod snap_layout;
@@ -779,6 +780,37 @@ pub fn run() {
             mcp_service_status,
             mcp_diagnostics,
             system_diagnostics,
+            cognitive::cognitive_overview,
+            cognitive::working_sessions,
+            cognitive::working_session_create,
+            cognitive::working_session_close,
+            cognitive::working_items,
+            cognitive::working_context,
+            cognitive::memory_proposals,
+            cognitive::proposal_review,
+            cognitive::proposal_apply,
+            cognitive::proposal_revert,
+            cognitive::proposal_history,
+            cognitive::autonomy_policies,
+            cognitive::autonomy_policy_set,
+            cognitive::cognitive_reflect,
+            cognitive::cognitive_observe,
+            cognitive::memory_feedback,
+            cognitive::memory_inspect,
+            cognitive::cognitive_decisions,
+            cognitive::cognitive_score_weights,
+            cognitive::cognitive_score_weights_set,
+            cognitive::cognitive_limits,
+            cognitive::cognitive_limit_set,
+            cognitive::cognitive_limit_delete,
+            cognitive::cognitive_feedback_record,
+            cognitive::cognitive_feedback_list,
+            cognitive::cognitive_feedback_revert,
+            cognitive::cognitive_maintenance_create,
+            cognitive::cognitive_maintenance_run,
+            cognitive::cognitive_maintenance_list,
+            cognitive::cognitive_maintenance_cancel,
+            cognitive::cognitive_context_package,
             updater::app_version,
             updater::check_update,
             updater::install_update,

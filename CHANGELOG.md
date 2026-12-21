@@ -4,6 +4,140 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.3.1] - 2026-12-22
+
+Real-time agentic memory engine. Additive schema v10 on top of the 0.3.0
+cognitive layer.
+
+### Added
+
+- Operational memory decision engine: remember, enrich, associate, conflict
+  and ignore decisions with layer choice, duplicate/conflict evidence,
+  importance delta, lifecycle recommendation, policy reasons and a persisted
+  decision record.
+- Configurable memory score model over novelty, goal relevance, long-term
+  usefulness, recurrence, user importance, source reliability, confidence,
+  temporal freshness, retrieval frequency, relationship density and
+  contradiction risk. Every score returns per-signal values and reasons.
+- Enrichment and supersession through reviewed proposals, preserving revision
+  history and provenance instead of silently rewriting content.
+- Per-agent and per-project protection limits for creation rate, proposals,
+  open working sessions, reflection output and event batches, with protected
+  and sensitive content escalation.
+- Adaptive context package combining working memory, semantic/episodic/
+  procedural retrieval, entity and project context, graph associations,
+  temporal validity, source confidence and a token budget. Omissions and
+  expansion options are reported; compression keeps memory ids.
+- Task feedback capture for useful/irrelevant/outdated memories, missing
+  information, successful/failed procedures and new knowledge, with
+  inspectable and reversible utility adjustments. Agent self-evaluation is
+  stored as opinion, never as verified truth.
+- Durable maintenance tasks with kinds for embeddings, graph associations,
+  duplicate scans, episodic consolidation, stale knowledge, contradictions,
+  importance recalculation and archive recommendations. Tasks are incremental,
+  idempotent, cancellable, retryable and bounded.
+- CLI, MCP and desktop memory-activity surfaces for decisions, maintenance,
+  feedback, protection policy and pending approvals.
+
+### Changed
+
+- Schema version 10. Migration is additive; v9 vaults migrate forward and a
+  v9 binary refuses a v10 vault.
+
+### Tests
+
+- Core: 437 passed, 0 failed, 8 ignored across 34 targets, including 24
+  cognitive integration tests and 20 real-time memory integration tests
+  (migration v9 -> v10, decisions, scoring, limits, enrichment, conflicts,
+  context packages, feedback, maintenance recovery, provenance, Thai/English,
+  1500-memory performance smoke).
+- Workspace Rust: 569 passed, 0 failed, 8 ignored across 51 targets.
+- CLI: 20 passed (15 CLI integration, 2 MCP client, 3 security).
+- Desktop frontend: 140 passed across 31 Vitest files; TypeScript and Vite
+  production build pass.
+- MCP: 32 integration tests and 4 unit tests, including cognitive tool
+  capability and policy coverage.
+- Verified with `cargo test --workspace`, `cargo check --workspace
+  --all-targets`, `npm test`, `npm run build` and `cargo fmt --all`.
+
+### Known limitations
+
+- Language-model refinement is optional and outside the deterministic path.
+- Maintenance runs in-process through a CLI, MCP or desktop worker.
+- Feedback is an opinion with a neutral prior; it never promotes a memory to
+  verified.
+- Thai and English remain the prioritized languages.
+
+## [0.3.0] - 2026-12-22
+
+Multi-layered cognitive and agentic memory. Additive schema v9; v8 vaults
+migrate forward and existing memories, documents, graph rows, claims,
+proposals, organization data and audit history are preserved.
+
+### Added
+
+- Cognitive memory layers over the existing store: working, episodic,
+  semantic and procedural. `MemoryKind` remains authoritative; the layer view
+  is computed and project/strategic memories stay semantic.
+- Working memory sessions and items with goals, tasks, observations,
+  hypotheses, retrieved evidence, decisions and questions; per-item and
+  per-session expiry, pinning, importance ranking and budgeted context
+  assembly for agents.
+- Deterministic candidate extraction, multilingual layer classification,
+  explainable attention scoring, content normalization and encoding plans.
+  Thai and English cues are covered; no model is required.
+- Agentic observation pipeline: source persistence, classification, attention,
+  full-vault exact duplicate detection, association, entity resolution,
+  policy decision, encode or proposal, then durable events.
+- Scoped autonomy policies (`global`, `agent`, `project`, `memory`) with
+  Observe, Assisted, Autonomous and Restricted levels. Destructive,
+  non-reversible, protected and sensitive operations escalate to review.
+- Reviewable memory proposals for encode, update, archive, link,
+  consolidation and supersession, with idempotency keys, before/after
+  history, revision guards and reversible apply.
+- Durable cognitive event outbox with unique event keys, compare-and-set
+  claims, leases, bounded retries, dead-letter parking and idempotent handlers
+  for indexing, usage initialization and association.
+- Episodic consolidation: related-episode clustering, extractive synthesis,
+  inference-only verification, `derived_from` links to every source episode
+  and reversible apply that archives only the synthesized memory.
+- Reflection engine: recurring patterns, unresolved questions, knowledge
+  gaps, procedure reviews, duplicate concepts, contradictions, stale knowledge
+  and organization suggestions, recorded as runs and optional proposals.
+- Explainable cognitive retrieval on top of hybrid search with goal, working
+  context, dense, temporal, graph, entity, source reliability, usage,
+  contradiction and freshness signals; lexical fallback for empty semantic
+  queries; explicit retrieval counters and feedback.
+- CLI `khem cognitive` command group, MCP cognitive tools, and a desktop
+  Cognitive hub for overview, working memory, proposals, autonomy, reflection,
+  observation and inspection.
+- Documentation: `docs/COGNITIVE_MEMORY.md`.
+
+### Changed
+
+- `update_memory` and `create_memory` now share transaction-aware write
+  helpers (`insert_memory_row`, `update_memory_row`) with proposal execution,
+  so reviewed changes keep the same validation, revisions and audit behavior.
+- Attention and retrieval reasons are stored/returned with results instead of
+  being recomputed by each interface.
+
+### Tests
+
+- Core: 390 passed, 0 failed, 8 ignored at the time of the cognitive-layer
+  verification, including the 24-test cognitive suite.
+- Desktop frontend: 135 passed across 31 Vitest files.
+- CLI: 13 passed (10 CLI integration, 2 MCP client, 1 security) at the time of
+  the cognitive-layer verification.
+
+### Known limitations
+
+- Association scoring in one observation examines a bounded recent window;
+  exact duplicates are checked across the whole active vault.
+- The event outbox is processed in-process; there is no distributed queue.
+- Consolidation and reflection are deterministic extractive summaries and
+  produce proposals, not autonomous truth.
+- Thai and English are the prioritized languages.
+
 ## [0.2.2] - 2026-12-21
 
 Neural embeddings and semantic retrieval. No database schema change; existing

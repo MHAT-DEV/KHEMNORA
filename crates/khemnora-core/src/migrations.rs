@@ -52,6 +52,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "evolution_organization",
         sql: include_str!("../migrations/0008_organization.sql"),
     },
+    Migration {
+        version: 9,
+        name: "cognitive_memory",
+        sql: include_str!("../migrations/0009_cognitive_memory.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "realtime_memory",
+        sql: include_str!("../migrations/0010_realtime_memory.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.

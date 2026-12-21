@@ -528,3 +528,298 @@ fn embeddings_prune_requires_confirmation() {
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("--yes"), "{}", stderr(&refused));
 }
+
+#[test]
+fn cognitive_status_working_and_context_round_trip() {
+    use serde_json::Value;
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let status = run(&vault, &["--json", "cognitive", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let text = stdout(&status);
+    assert!(text.contains("\"memories_by_layer\""), "{text}");
+    assert!(text.contains("\"working_sessions_active\": 0"), "{text}");
+
+    let created = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "working",
+            "create",
+            "--goal",
+            "test the cognitive CLI",
+            "--agent",
+            "test-agent",
+            "--ttl-minutes",
+            "30",
+        ],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    let session: Value = serde_json::from_str(&stdout(&created)).expect("session json");
+    let session_id = session["id"].as_str().expect("session id").to_string();
+    assert_eq!(session["status"], "active");
+
+    let listed = run(&vault, &["--json", "cognitive", "working", "list"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains(&session_id), "{}", stdout(&listed));
+
+    let added = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "working",
+            "add",
+            &session_id,
+            "--role",
+            "goal",
+            "--content",
+            "finish the cognitive CLI",
+            "--importance",
+            "0.9",
+            "--pinned",
+        ],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let context = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "working",
+            "context",
+            &session_id,
+            "--budget",
+            "200",
+        ],
+    );
+    assert!(context.status.success(), "{}", stderr(&context));
+    let context: Value = serde_json::from_str(&stdout(&context)).expect("context json");
+    assert_eq!(context["items"][0]["role"], "goal");
+    assert!(context["tokens_used"].as_u64().expect("tokens") <= 200);
+
+    let closed = run(&vault, &["cognitive", "working", "close", &session_id]);
+    assert!(closed.status.success(), "{}", stderr(&closed));
+}
+
+#[test]
+fn cognitive_score_get_and_set_round_trip() {
+    use serde_json::Value;
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let get = run(&vault, &["--json", "cognitive", "score", "get"]);
+    assert!(get.status.success(), "{}", stderr(&get));
+    let original: Value = serde_json::from_str(&stdout(&get)).expect("weights json");
+    assert!(original["novelty"].as_f64().expect("novelty") > 0.0);
+
+    let set = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "score",
+            "set",
+            "--goal",
+            "0.33",
+            "--contradiction",
+            "0.04",
+        ],
+    );
+    assert!(set.status.success(), "{}", stderr(&set));
+    let updated: Value = serde_json::from_str(&stdout(&set)).expect("updated json");
+    assert_eq!(updated["goal_relevance"].as_f64(), Some(0.33));
+    assert_eq!(updated["contradiction_risk"].as_f64(), Some(0.04));
+
+    let get = run(&vault, &["--json", "cognitive", "score", "get"]);
+    assert!(get.status.success(), "{}", stderr(&get));
+    let stored: Value = serde_json::from_str(&stdout(&get)).expect("stored json");
+    assert_eq!(stored["goal_relevance"].as_f64(), Some(0.33));
+    assert_eq!(stored["novelty"], original["novelty"]);
+
+    let from_json = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "score",
+            "set",
+            "--json-weights",
+            "{\"long_term_usefulness\":0.2}",
+        ],
+    );
+    assert!(from_json.status.success(), "{}", stderr(&from_json));
+    let get = run(&vault, &["--json", "cognitive", "score", "get"]);
+    let stored: Value = serde_json::from_str(&stdout(&get)).expect("json weights");
+    assert_eq!(stored["long_term_usefulness"].as_f64(), Some(0.2));
+
+    let invalid = run(&vault, &["cognitive", "score", "set", "--novelty=-1"]);
+    assert!(!invalid.status.success());
+}
+
+#[test]
+fn cognitive_limits_and_maintenance_round_trip() {
+    use serde_json::Value;
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let set = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "limits",
+            "set",
+            "--scope-kind",
+            "agent",
+            "--scope-id",
+            "agent-a",
+            "--creations-per-hour",
+            "5",
+            "--proposals-per-hour",
+            "7",
+            "--working-sessions",
+            "2",
+            "--reflection-proposals",
+            "3",
+            "--events-per-run",
+            "9",
+            "--max-auto-importance",
+            "0.6",
+            "--protect-layer",
+            "semantic",
+            "--protect-layer",
+            "procedural",
+        ],
+    );
+    assert!(set.status.success(), "{}", stderr(&set));
+    let set: Value = serde_json::from_str(&stdout(&set)).expect("limits json");
+    assert_eq!(set["max_creations_per_hour"].as_i64(), Some(5));
+    let kinds = set["protected_kinds"].as_array().expect("protected kinds");
+    assert!(kinds.contains(&Value::from("semantic")), "{kinds:?}");
+    assert!(kinds.contains(&Value::from("procedural")), "{kinds:?}");
+
+    let get = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "limits",
+            "get",
+            "--scope-kind",
+            "agent",
+            "--scope-id",
+            "agent-a",
+        ],
+    );
+    assert!(get.status.success(), "{}", stderr(&get));
+    let get: Value = serde_json::from_str(&stdout(&get)).expect("limits get json");
+    assert_eq!(get["scope"]["id"], "agent-a");
+    assert_eq!(get["max_proposals_per_hour"].as_i64(), Some(7));
+
+    let list = run(&vault, &["--json", "cognitive", "limits", "list"]);
+    assert!(list.status.success(), "{}", stderr(&list));
+    let list: Value = serde_json::from_str(&stdout(&list)).expect("limits list json");
+    assert!(
+        list.as_array()
+            .expect("array")
+            .iter()
+            .any(|entry| entry["scope"]["id"] == "agent-a"),
+        "{list}"
+    );
+
+    let created = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "maintenance",
+            "create",
+            "--kind",
+            "duplicate_scan",
+            "--batch-size",
+            "10",
+            "--max-batches",
+            "1",
+            "--payload",
+            "{}",
+            "--agent",
+            "test-agent",
+        ],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    let created: Value = serde_json::from_str(&stdout(&created)).expect("task json");
+    let task_id = created["id"].as_str().expect("task id").to_string();
+    assert_eq!(created["kind"], "duplicate_scan");
+    assert_eq!(created["status"], "pending");
+
+    let listed = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "maintenance",
+            "list",
+            "--status",
+            "pending",
+        ],
+    );
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let listed: Value = serde_json::from_str(&stdout(&listed)).expect("tasks json");
+    assert!(
+        listed
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|task| task["id"] == task_id.as_str()),
+        "{listed}"
+    );
+
+    let ran = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "maintenance",
+            "run",
+            task_id.as_str(),
+            "--worker",
+            "test-worker",
+        ],
+    );
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let ran: Value = serde_json::from_str(&stdout(&ran)).expect("run json");
+    assert_eq!(ran["task_id"], task_id.as_str());
+
+    let cancelled = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "maintenance",
+            "cancel",
+            task_id.as_str(),
+            "--agent",
+            "test-agent",
+        ],
+    );
+    assert!(
+        !cancelled.status.success(),
+        "completed task cannot be cancelled"
+    );
+}

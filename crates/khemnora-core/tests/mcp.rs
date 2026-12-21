@@ -3,7 +3,10 @@
 //! Every test drives `McpServer::handle_message` with raw JSON, exactly as a
 //! stdio client would.
 
-use khemnora_core::{McpServer, NewDocument, NewEntity, NewRelationship, Store};
+use khemnora_core::{
+    Capability, McpServer, MemoryDecisionKind, NewDocument, NewEntity, NewMemoryDecision,
+    NewRelationship, PermissionPolicy, Store,
+};
 use serde_json::{json, Value};
 
 fn setup() -> McpServer {
@@ -687,6 +690,448 @@ fn every_advertised_tool_has_an_enforced_capability() {
     for tool in catalog {
         assert!(tool.capability.is_some(), "{} has no capability", tool.name);
     }
+}
+
+#[test]
+fn cognitive_tools_are_advertised_and_capability_mapped() {
+    let catalog = khemnora_core::tool_catalog();
+    let names: Vec<&str> = catalog.iter().map(|tool| tool.name.as_str()).collect();
+    for expected in [
+        "memory_observe",
+        "memory_context",
+        "memory_associate",
+        "memory_consolidate",
+        "memory_reflect",
+        "memory_inspect",
+        "memory_policy",
+        "memory_proposal",
+        "memory_context_package",
+        "memory_decision",
+        "memory_feedback",
+        "memory_maintenance",
+    ] {
+        assert!(names.contains(&expected), "missing tool `{expected}`");
+    }
+    assert_eq!(
+        khemnora_core::tools_without_capability(),
+        Vec::<String>::new()
+    );
+    let capability = |name: &str| {
+        catalog
+            .iter()
+            .find(|tool| tool.name == name)
+            .and_then(|tool| tool.capability)
+    };
+    assert_eq!(capability("memory_observe"), Some(Capability::Create));
+    assert_eq!(capability("memory_context"), Some(Capability::Search));
+    assert_eq!(capability("memory_associate"), Some(Capability::Update));
+    assert_eq!(capability("memory_consolidate"), Some(Capability::Update));
+    assert_eq!(capability("memory_reflect"), Some(Capability::Update));
+    assert_eq!(capability("memory_inspect"), Some(Capability::Read));
+    assert_eq!(capability("memory_policy"), Some(Capability::Admin));
+    assert_eq!(capability("memory_proposal"), Some(Capability::Update));
+    assert_eq!(
+        capability("memory_context_package"),
+        Some(Capability::Search)
+    );
+    assert_eq!(capability("memory_decision"), Some(Capability::Read));
+    assert_eq!(capability("memory_feedback"), Some(Capability::Update));
+    assert_eq!(capability("memory_maintenance"), Some(Capability::Admin));
+}
+
+#[test]
+fn read_only_policy_denies_memory_observe_but_allows_memory_inspect() {
+    let mut store = Store::open_in_memory().expect("open store");
+    store.migrate().expect("migrate");
+    let mut server = McpServer::with_permissions(store, PermissionPolicy::read_only());
+
+    let denied = call(
+        &mut server,
+        "memory_observe",
+        json!({ "content": "Should not be observed" }),
+    );
+    let error = tool_err(&denied);
+    assert!(error.contains("permission denied"), "{error}");
+    assert!(error.contains("create"), "{error}");
+
+    let overview = tool_ok(&call(&mut server, "memory_inspect", json!({})));
+    assert!(overview["memories_by_layer"].is_object());
+    assert_eq!(overview["autonomy"]["autonomy"], "assisted");
+}
+
+#[test]
+fn memory_policy_set_get_list_delete_round_trip_under_admin() {
+    let mut server = setup();
+    let set = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({
+            "action": "set",
+            "scope_kind": "agent",
+            "scope_id": "agent-a",
+            "autonomy": "autonomous",
+            "allow_operations": ["create_memory"],
+            "allow_kinds": ["episodic"],
+            "require_approval": ["delete_memory"],
+            "max_importance": 0.5,
+            "allow_sensitive": true
+        }),
+    ));
+    assert_eq!(set["scope"]["kind"], "agent");
+    assert_eq!(set["scope"]["id"], "agent-a");
+    assert_eq!(set["autonomy"], "autonomous");
+    assert_eq!(set["allowed_operations"], json!(["create_memory"]));
+    assert_eq!(set["allowed_kinds"], json!(["episodic"]));
+    assert_eq!(set["require_approval"], json!(["delete_memory"]));
+    assert_eq!(set["max_auto_importance"], 0.5);
+    assert_eq!(set["allow_sensitive"], true);
+
+    let get = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "get", "scope_kind": "agent", "scope_id": "agent-a" }),
+    ));
+    assert_eq!(get["policy"]["autonomy"], "autonomous");
+    assert_eq!(get["policy"]["max_auto_importance"], 0.5);
+
+    let list = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "list" }),
+    ));
+    assert_eq!(list["count"], 2, "policies: {}", list["policies"]);
+    assert!(list["policies"]
+        .as_array()
+        .expect("policies")
+        .iter()
+        .any(|policy| policy["scope"]["id"] == "agent-a"));
+
+    let deleted = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "delete", "scope_kind": "agent", "scope_id": "agent-a" }),
+    ));
+    assert_eq!(deleted["deleted"], true);
+
+    let after = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "get", "scope_kind": "agent", "scope_id": "agent-a" }),
+    ));
+    assert!(after["policy"].is_null());
+}
+
+#[test]
+fn read_only_policy_denies_memory_maintenance_but_allows_memory_decision() {
+    let mut store = Store::open_in_memory().expect("open store");
+    store.migrate().expect("migrate");
+    let mut server = McpServer::with_permissions(store, PermissionPolicy::read_only());
+
+    let denied = call(
+        &mut server,
+        "memory_maintenance",
+        json!({ "action": "list" }),
+    );
+    let error = tool_err(&denied);
+    assert!(error.contains("permission denied"), "{error}");
+    assert!(error.contains("admin"), "{error}");
+
+    let decisions = tool_ok(&call(&mut server, "memory_decision", json!({ "limit": 5 })));
+    assert_eq!(decisions["count"], 0);
+    assert_eq!(decisions["decisions"], json!([]));
+}
+
+#[test]
+fn memory_context_package_is_budgeted_and_identifiable() {
+    let mut server = setup();
+    for index in 0..5 {
+        create(
+            &mut server,
+            &format!(
+                "Rust ownership note {index}: ownership prevents data races and memory safety bugs"
+            ),
+        );
+    }
+
+    let package = tool_ok(&call(
+        &mut server,
+        "memory_context_package",
+        json!({
+            "task": "Rust ownership memory safety",
+            "goal": "explain ownership",
+            "token_budget": 120,
+            "max_items": 2,
+        }),
+    ));
+    assert!(package["tokens_used"].as_u64().unwrap() <= 120);
+    let items = package["items"].as_array().expect("items");
+    assert!(!items.is_empty(), "{package}");
+    assert!(items.len() <= 2);
+    for item in items {
+        assert!(!item["memory_id"].as_str().expect("memory id").is_empty());
+    }
+    assert!(package["render"].is_null());
+
+    let rendered = tool_ok(&call(
+        &mut server,
+        "memory_context_package",
+        json!({ "task": "Rust ownership memory safety", "render": true }),
+    ));
+    let first_id = rendered["items"][0]["memory_id"]
+        .as_str()
+        .expect("rendered memory id");
+    assert!(rendered["render"]
+        .as_str()
+        .expect("rendered markdown")
+        .contains(first_id));
+}
+
+#[test]
+fn memory_policy_score_and_limits_round_trip() {
+    let mut server = setup();
+
+    let default = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "score_get" }),
+    ));
+    assert_eq!(default["weights"]["goal_relevance"], 0.14);
+
+    let set = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "score_set", "novelty": 0.2, "contradiction_risk": 0.05 }),
+    ));
+    assert_eq!(set["weights"]["novelty"], 0.2);
+    assert_eq!(set["weights"]["contradiction_risk"], 0.05);
+    assert_eq!(
+        set["weights"]["confidence"], 0.08,
+        "untouched weight keeps its value"
+    );
+
+    let json_set = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "score_set", "json_weights": { "recurrence": 0.1 } }),
+    ));
+    assert_eq!(json_set["weights"]["recurrence"], 0.1);
+    assert_eq!(json_set["weights"]["novelty"], 0.2);
+
+    let unknown = tool_err(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "score_set", "json_weights": { "bogus": 1 } }),
+    ));
+    assert!(unknown.contains("unknown score weight"), "{unknown}");
+
+    let limits = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({
+            "action": "limits_set",
+            "scope_kind": "agent",
+            "scope_id": "agent-a",
+            "max_creations_per_hour": 5,
+            "protected_kinds": ["episodic"]
+        }),
+    ));
+    assert_eq!(limits["scope"]["id"], "agent-a");
+    assert_eq!(limits["max_creations_per_hour"], 5);
+    assert_eq!(limits["protected_kinds"], json!(["episodic"]));
+
+    let got = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "limits_get", "scope_kind": "agent", "scope_id": "agent-a" }),
+    ));
+    assert_eq!(got["limits"]["max_creations_per_hour"], 5);
+
+    let list = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "limits_list" }),
+    ));
+    // The migration seeds one global default; the agent row is added above.
+    assert_eq!(list["count"], 2);
+    assert!(list["limits"]
+        .as_array()
+        .expect("limits")
+        .iter()
+        .any(|limits| limits["scope"]["id"] == "agent-a"));
+
+    let deleted = tool_ok(&call(
+        &mut server,
+        "memory_policy",
+        json!({ "action": "limits_delete", "scope_kind": "agent", "scope_id": "agent-a" }),
+    ));
+    assert_eq!(deleted["deleted"], true);
+}
+
+#[test]
+fn memory_feedback_records_and_reverts_adjustments() {
+    let mut server = setup();
+    let memory_id = created_id(&create(&mut server, "Feedback target memory"));
+
+    let recorded = tool_ok(&call(
+        &mut server,
+        "memory_feedback",
+        json!({
+            "action": "record",
+            "task": "answer the question",
+            "useful": [memory_id],
+            "self_evaluation": "the answer was grounded"
+        }),
+    ));
+    let feedback_id = recorded["feedback"]["id"]
+        .as_str()
+        .expect("feedback id")
+        .to_string();
+    assert_eq!(recorded["feedback"]["applied"], true);
+    assert_eq!(
+        recorded["adjustments"]
+            .as_array()
+            .expect("adjustments")
+            .len(),
+        1
+    );
+    assert_eq!(recorded["adjustments"][0]["signal"], "useful");
+
+    let shown = tool_ok(&call(
+        &mut server,
+        "memory_feedback",
+        json!({ "action": "show", "id": feedback_id }),
+    ));
+    assert_eq!(shown["count"], 1);
+
+    let listed = tool_ok(&call(
+        &mut server,
+        "memory_feedback",
+        json!({ "action": "list", "limit": 5 }),
+    ));
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["feedback"][0]["id"], feedback_id);
+
+    let reverted = tool_ok(&call(
+        &mut server,
+        "memory_feedback",
+        json!({ "action": "revert", "id": feedback_id }),
+    ));
+    assert_eq!(reverted["reverted"], 1);
+}
+
+#[test]
+fn memory_maintenance_embedding_task_runs_to_completion() {
+    let mut server = setup();
+    create(&mut server, "Maintenance embedding memory");
+
+    let created = tool_ok(&call(
+        &mut server,
+        "memory_maintenance",
+        json!({
+            "action": "create",
+            "kind": "embedding",
+            "batch_size": 10,
+            "max_batches": 2,
+            "agent_id": "test-agent"
+        }),
+    ));
+    let task_id = created["id"].as_str().expect("task id").to_string();
+    assert_eq!(created["status"], "pending");
+
+    let run = tool_ok(&call(
+        &mut server,
+        "memory_maintenance",
+        json!({ "action": "run", "id": task_id, "worker": "test-worker" }),
+    ));
+    assert_eq!(run["status"], "completed");
+    assert_eq!(run["kind"], "embedding");
+
+    let shown = tool_ok(&call(
+        &mut server,
+        "memory_maintenance",
+        json!({ "action": "show", "id": task_id }),
+    ));
+    assert_eq!(shown["status"], "completed");
+
+    let listed = tool_ok(&call(
+        &mut server,
+        "memory_maintenance",
+        json!({ "action": "list", "status": "completed" }),
+    ));
+    assert!(listed["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .any(|task| task["id"] == task_id));
+}
+
+#[test]
+fn memory_inspect_can_attach_decisions() {
+    let mut server = setup();
+    let memory_id = created_id(&create(&mut server, "Decision-linked memory"));
+    let mut record = NewMemoryDecision::new(
+        "agent-a",
+        "Decision-linked memory",
+        MemoryDecisionKind::Remember,
+        "stored because it is new",
+    );
+    record.memory_id = Some(memory_id.clone());
+    server
+        .store_mut()
+        .record_memory_decision(&record)
+        .expect("record decision");
+
+    let inspection = tool_ok(&call(
+        &mut server,
+        "memory_inspect",
+        json!({ "id": memory_id, "include_decisions": true }),
+    ));
+    let decisions = inspection["decisions"].as_array().expect("decisions");
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["decision"], "remember");
+    assert_eq!(decisions[0]["memory_id"], memory_id);
+
+    let plain = tool_ok(&call(
+        &mut server,
+        "memory_inspect",
+        json!({ "id": memory_id }),
+    ));
+    assert!(plain["decisions"].is_null());
+
+    let decision_list = tool_ok(&call(
+        &mut server,
+        "memory_decision",
+        json!({ "agent_id": "agent-a", "limit": 5 }),
+    ));
+    assert_eq!(decision_list["count"], 1);
+}
+
+#[test]
+fn memory_observe_returns_a_proposal_under_the_default_assisted_policy() {
+    let mut server = setup();
+    let outcome = tool_ok(&call(
+        &mut server,
+        "memory_observe",
+        json!({
+            "content": "KHEMNORA stores memories locally in SQLite",
+            "tags": ["architecture"]
+        }),
+    ));
+    assert_eq!(outcome["policy"]["autonomy"], "assisted");
+    assert_eq!(outcome["candidates"][0]["decision"], "proposed");
+    assert!(outcome["created"].as_array().expect("created").is_empty());
+    let proposal_id = outcome["proposals"][0]
+        .as_str()
+        .expect("proposal id")
+        .to_string();
+
+    let shown = tool_ok(&call(
+        &mut server,
+        "memory_proposal",
+        json!({ "action": "show", "id": proposal_id }),
+    ));
+    assert_eq!(shown["status"], "proposed");
+    assert_eq!(shown["kind"], "encode");
 }
 
 #[test]

@@ -1,8 +1,8 @@
-# KHEMNORA 0.2.2 - Known Limitations
+# KHEMNORA 0.3.1 - Known Limitations
 
-Honest limits of the 0.2.2 release (schema version 8; the embedding work adds
-no schema migration), observed or documented in this repository as of
-2026-12-21. The desktop application is release-verified on Windows x64 only;
+Honest limits of the 0.3.1 release (schema version 10; the real-time memory
+migration is additive), observed or documented in this repository as of
+2026-12-22. The desktop application is release-verified on Windows x64 only;
 Linux x64 ships the CLI.
 
 ## Encryption and keys
@@ -188,6 +188,37 @@ Linux x64 ships the CLI.
   (`CN=KHEMNORA`); the chain is untrusted and the signatures are
   untimestamped. Updater `.sig` files and `latest.json` were generated, but
   the in-app updater flow was not exercised end to end.
+
+## Cognitive and agentic memory
+
+- Autonomy policy governs the cognitive engine only. Existing explicit
+  CLI/MCP/desktop commands keep their own capability checks and can still
+  perform an operation the policy would escalate.
+- The default global policy is Assisted, so an agent observation creates a
+  proposal until the user configures a broader scope.
+- Association scoring in one observation examines a bounded recent window of
+  active memories. Exact duplicate detection streams the whole active vault.
+- The event outbox is processed in-process by a CLI, MCP or desktop worker.
+  There is no distributed queue and no background daemon.
+- Consolidation and reflection are deterministic extractive summaries. Their
+  output is a proposal, not established truth; synthesized memories are
+  always `inference`.
+- Reflection does not modify executable code, policies, tools or other agents.
+- Working memory is scratch state: expired items can be pruned and are not
+  evidence for a durable claim.
+- Optional language-provider refinement is not part of the deterministic core;
+  model failures cannot corrupt a stored memory because proposals are separate
+  rows.
+- Protection limits are counted from recorded memory decisions and proposals.
+  Direct writes made outside the cognitive engine are not retroactively counted.
+- Maintenance tasks run when a CLI, MCP or desktop worker executes them. A task
+  left pending has no daemon to pick it up.
+- Importance recalculation and archive recommendations create reviewed
+  proposals; they do not silently rewrite memories.
+- Feedback adjusts relevance utility only. Agent self-evaluation never changes
+  verification or claims knowledge as verified.
+- Score weights are global cognitive settings, not per-agent weights; autonomy
+  policy and protection limits remain the per-agent controls.
 
 ## Organization (KHEMNORA Evolution)
 

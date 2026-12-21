@@ -9,6 +9,7 @@ pub mod ann;
 pub mod audit;
 pub mod auth;
 pub mod backup;
+pub mod cognitive;
 pub mod config;
 pub mod context;
 pub mod db;
@@ -52,6 +53,28 @@ pub use auth::{
     authenticate, create_client, list_clients, revalidate, revoke_client, rotate_token,
     set_capabilities, AuthLimiter, ClientRecord, IssuedClient, McpPrincipal, MCP_TASK_ENV,
     MCP_TOKEN_ENV, MCP_TOKEN_FILE_ENV,
+};
+pub use cognitive::{
+    assemble_context_package, score_signals, ContextExpansionRequest, ContextPackage,
+    ContextPackageItem, ContextPackageRequest, FeedbackAdjustment, FeedbackOutcome,
+    LifecycleRecommendation, LimitDecision, LimitScope, LimitScopeKind, MaintenanceKind,
+    MaintenanceRunReport, MaintenanceStatus, MaintenanceTask, MemoryDecisionKind,
+    MemoryDecisionPlan, MemoryLimits, MemoryLimitsInput, MemoryMetrics, NewMaintenanceTask,
+    NewMemoryDecision, OmittedContextItem, TaskFeedback, TaskFeedbackInput,
+};
+pub use cognitive::{
+    cognitive_retrieve, decide_policy, default_cognitive_policy, inspect_memory_cognition, observe,
+    process_memory_events, reflect, AttentionContext, AttentionScore, AutonomyLevel,
+    AutonomyPolicy, AutonomyPolicyInput, CandidateSource, Classification, CognitiveHit,
+    CognitiveOverview, CognitiveProposalStatus, CognitiveRetrievalRequest,
+    CognitiveRetrievalResult, ConsolidationCandidate, EncodePlan, EpisodicSynthesisOutcome,
+    EventProcessReport, MemoryCandidate, MemoryEvent, MemoryEventKind, MemoryEventStatus,
+    MemoryLayer, MemoryOperation, MemoryProposal, MemoryProposalKind, MemoryScoreBreakdown,
+    MemoryScoreSignals, MemoryScoreWeights, NewMemoryProposal, NewWorkingItem, NewWorkingSession,
+    ObserveOutcome, ObserveRequest, PolicyAction, PolicyDecision, PolicyScope, PolicyScopeKind,
+    ReflectionFinding, ReflectionFindingKind, ReflectionReport, RetrievalSignals, ScoreContext,
+    SignalContribution, WorkingContext, WorkingContextItem, WorkingItem, WorkingItemRole,
+    WorkingSession, WorkingSessionStatus,
 };
 pub use config::{AiConfig, Config};
 pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSection};

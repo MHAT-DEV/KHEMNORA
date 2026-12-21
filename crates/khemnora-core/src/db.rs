@@ -175,45 +175,9 @@ impl Store {
 
     /// Create a memory record, its tags and its first revision.
     pub fn create_memory(&mut self, new: &NewMemory, actor: &str) -> Result<Memory> {
-        validate_new_memory(new)?;
-        let now = now_rfc3339();
         let id = Uuid::new_v4().to_string();
-        let cue_anchors = serde_json::to_string(&new.cue_anchors)?;
-        let metadata = serde_json::to_string(&new.metadata)?;
-
         let tx = self.transaction()?;
-        tx.execute(
-            "INSERT INTO memories (id, kind, content, abstraction, cue_anchors_json, confidence, \
-             verification, importance, valid_from, valid_to, created_at, updated_at, revision, \
-             metadata_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 1, ?12)",
-            params![
-                id,
-                new.kind.as_str(),
-                new.content,
-                new.abstraction,
-                cue_anchors,
-                new.confidence,
-                new.verification.as_str(),
-                new.importance,
-                new.valid_from,
-                new.valid_to,
-                now,
-                metadata,
-            ],
-        )?;
-        write_tags(&tx, &id, &new.tags)?;
-        let memory = read_memory(&tx, &id)?
-            .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id} after insert")))?;
-        insert_revision(&tx, &memory, "create", None)?;
-        audit(
-            &tx,
-            actor,
-            "memory.create",
-            "memory",
-            Some(&id),
-            serde_json::json!({ "kind": memory.kind.as_str() }),
-        )?;
+        let memory = insert_memory_row(&tx, &id, new, actor)?;
         tx.commit()?;
         Ok(memory)
     }
@@ -288,113 +252,8 @@ impl Store {
 
     /// Apply a partial update, bumping the revision and storing a snapshot.
     pub fn update_memory(&mut self, id: &str, patch: &MemoryPatch, actor: &str) -> Result<Memory> {
-        if patch.archive && patch.restore {
-            return Err(KhemnoraError::Invalid(
-                "cannot archive and restore in the same update".to_string(),
-            ));
-        }
-        if patch.is_empty() {
-            return self
-                .get_memory(id)?
-                .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")));
-        }
-
         let tx = self.transaction()?;
-        let mut memory =
-            read_memory(&tx, id)?.ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
-        let now = now_rfc3339();
-
-        if let Some(content) = &patch.content {
-            if content.trim().is_empty() {
-                return Err(KhemnoraError::Invalid(
-                    "memory content cannot be empty".to_string(),
-                ));
-            }
-            memory.content = content.clone();
-        }
-        if let Some(abstraction) = &patch.abstraction {
-            memory.abstraction = Some(abstraction.clone());
-        }
-        if let Some(anchors) = &patch.cue_anchors {
-            memory.cue_anchors = normalize_tags(anchors);
-        }
-        if let Some(confidence) = patch.confidence {
-            validate_unit("confidence", confidence)?;
-            memory.confidence = confidence;
-        }
-        if let Some(verification) = patch.verification {
-            memory.verification = verification;
-        }
-        if let Some(importance) = patch.importance {
-            validate_unit("importance", importance)?;
-            memory.importance = importance;
-        }
-        if let Some(valid_from) = &patch.valid_from {
-            memory.valid_from = Some(valid_from.clone());
-        }
-        if let Some(valid_to) = &patch.valid_to {
-            memory.valid_to = Some(valid_to.clone());
-        }
-        if let Some(metadata) = &patch.metadata {
-            memory.metadata = metadata.clone();
-        }
-        validate_validity(&memory.valid_from, &memory.valid_to)?;
-
-        if patch.archive {
-            memory.archived_at = Some(now.clone());
-        }
-        if patch.restore {
-            memory.archived_at = None;
-        }
-        memory.updated_at = now;
-        memory.revision += 1;
-
-        let cue_anchors = serde_json::to_string(&memory.cue_anchors)?;
-        let metadata = serde_json::to_string(&memory.metadata)?;
-        tx.execute(
-            "UPDATE memories SET content = ?1, abstraction = ?2, cue_anchors_json = ?3, \
-             confidence = ?4, verification = ?5, importance = ?6, valid_from = ?7, \
-             valid_to = ?8, updated_at = ?9, archived_at = ?10, revision = ?11, \
-             metadata_json = ?12 WHERE id = ?13",
-            params![
-                memory.content,
-                memory.abstraction,
-                cue_anchors,
-                memory.confidence,
-                memory.verification.as_str(),
-                memory.importance,
-                memory.valid_from,
-                memory.valid_to,
-                memory.updated_at,
-                memory.archived_at,
-                memory.revision,
-                metadata,
-                id,
-            ],
-        )?;
-
-        if let Some(tags) = &patch.tags {
-            write_tags(&tx, id, tags)?;
-        }
-
-        let updated = read_memory(&tx, id)?
-            .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id} after update")))?;
-        let change_kind = if patch.archive {
-            "archive"
-        } else if patch.restore {
-            "restore"
-        } else {
-            "update"
-        };
-        insert_revision(&tx, &updated, change_kind, patch.change_note.as_deref())?;
-        audit(
-            &tx,
-            actor,
-            "memory.update",
-            "memory",
-            Some(id),
-            serde_json::json!({ "revision": updated.revision, "change": change_kind }),
-        )?;
+        let updated = update_memory_row(&tx, id, patch, actor)?;
         tx.commit()?;
         Ok(updated)
     }
@@ -1057,4 +916,173 @@ pub(crate) fn validate_validity(
         }
     }
     Ok(())
+}
+
+// ------------------------------------------------------- reusable write steps
+// These helpers own the authoritative insert/update SQL so a caller that
+// already holds a transaction (agent proposals, consolidation) composes the
+// same invariants instead of duplicating them.
+
+/// Insert one memory (with tags, first revision and audit) on `conn`.
+pub(crate) fn insert_memory_row(
+    conn: &Connection,
+    id: &str,
+    new: &NewMemory,
+    actor: &str,
+) -> Result<Memory> {
+    validate_new_memory(new)?;
+    if id.trim().is_empty() {
+        return Err(KhemnoraError::Invalid(
+            "memory id cannot be empty".to_string(),
+        ));
+    }
+    let now = now_rfc3339();
+    let cue_anchors = serde_json::to_string(&new.cue_anchors)?;
+    let metadata = serde_json::to_string(&new.metadata)?;
+    conn.execute(
+        "INSERT INTO memories (id, kind, content, abstraction, cue_anchors_json, confidence, \
+         verification, importance, valid_from, valid_to, created_at, updated_at, revision, \
+         metadata_json) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 1, ?12)",
+        params![
+            id,
+            new.kind.as_str(),
+            new.content,
+            new.abstraction,
+            cue_anchors,
+            new.confidence,
+            new.verification.as_str(),
+            new.importance,
+            new.valid_from,
+            new.valid_to,
+            now,
+            metadata,
+        ],
+    )?;
+    write_tags(conn, id, &new.tags)?;
+    let memory = read_memory(conn, id)?
+        .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id} after insert")))?;
+    insert_revision(conn, &memory, "create", None)?;
+    audit(
+        conn,
+        actor,
+        "memory.create",
+        "memory",
+        Some(id),
+        serde_json::json!({ "kind": memory.kind.as_str() }),
+    )?;
+    Ok(memory)
+}
+
+/// Apply one partial update on `conn`, keeping every existing invariant.
+pub(crate) fn update_memory_row(
+    conn: &Connection,
+    id: &str,
+    patch: &MemoryPatch,
+    actor: &str,
+) -> Result<Memory> {
+    if patch.archive && patch.restore {
+        return Err(KhemnoraError::Invalid(
+            "cannot archive and restore in the same update".to_string(),
+        ));
+    }
+    let mut memory =
+        read_memory(conn, id)?.ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
+    if patch.is_empty() {
+        return Ok(memory);
+    }
+    let now = now_rfc3339();
+
+    if let Some(content) = &patch.content {
+        if content.trim().is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "memory content cannot be empty".to_string(),
+            ));
+        }
+        memory.content = content.clone();
+    }
+    if let Some(abstraction) = &patch.abstraction {
+        memory.abstraction = Some(abstraction.clone());
+    }
+    if let Some(anchors) = &patch.cue_anchors {
+        memory.cue_anchors = normalize_tags(anchors);
+    }
+    if let Some(confidence) = patch.confidence {
+        validate_unit("confidence", confidence)?;
+        memory.confidence = confidence;
+    }
+    if let Some(verification) = patch.verification {
+        memory.verification = verification;
+    }
+    if let Some(importance) = patch.importance {
+        validate_unit("importance", importance)?;
+        memory.importance = importance;
+    }
+    if let Some(valid_from) = &patch.valid_from {
+        memory.valid_from = Some(valid_from.clone());
+    }
+    if let Some(valid_to) = &patch.valid_to {
+        memory.valid_to = Some(valid_to.clone());
+    }
+    if let Some(metadata) = &patch.metadata {
+        memory.metadata = metadata.clone();
+    }
+    validate_validity(&memory.valid_from, &memory.valid_to)?;
+
+    if patch.archive {
+        memory.archived_at = Some(now.clone());
+    }
+    if patch.restore {
+        memory.archived_at = None;
+    }
+    memory.updated_at = now;
+    memory.revision += 1;
+
+    let cue_anchors = serde_json::to_string(&memory.cue_anchors)?;
+    let metadata = serde_json::to_string(&memory.metadata)?;
+    conn.execute(
+        "UPDATE memories SET content = ?1, abstraction = ?2, cue_anchors_json = ?3, \
+         confidence = ?4, verification = ?5, importance = ?6, valid_from = ?7, \
+         valid_to = ?8, updated_at = ?9, archived_at = ?10, revision = ?11, \
+         metadata_json = ?12 WHERE id = ?13",
+        params![
+            memory.content,
+            memory.abstraction,
+            cue_anchors,
+            memory.confidence,
+            memory.verification.as_str(),
+            memory.importance,
+            memory.valid_from,
+            memory.valid_to,
+            memory.updated_at,
+            memory.archived_at,
+            memory.revision,
+            metadata,
+            id,
+        ],
+    )?;
+
+    if let Some(tags) = &patch.tags {
+        write_tags(conn, id, tags)?;
+    }
+
+    let updated = read_memory(conn, id)?
+        .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id} after update")))?;
+    let change_kind = if patch.archive {
+        "archive"
+    } else if patch.restore {
+        "restore"
+    } else {
+        "update"
+    };
+    insert_revision(conn, &updated, change_kind, patch.change_note.as_deref())?;
+    audit(
+        conn,
+        actor,
+        "memory.update",
+        "memory",
+        Some(id),
+        serde_json::json!({ "revision": updated.revision, "change": change_kind }),
+    )?;
+    Ok(updated)
 }

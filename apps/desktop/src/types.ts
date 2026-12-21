@@ -655,3 +655,554 @@ export interface SystemDiagnostics {
   cli: CliStatus;
   vaultError: string | null;
 }
+
+// ---------------------------------------------------------------- cognitive
+// Mirrors khemnora_core::cognitive payloads (snake_case fields). Command
+// arguments are camelCase and stay in api.ts.
+
+export type CognitiveLayer = "working" | "episodic" | "semantic" | "procedural";
+export type WorkingSessionStatus = "active" | "closed" | "expired";
+export type AutonomyLevel = "observe" | "assisted" | "autonomous" | "restricted";
+export type PolicyScopeKind = "global" | "agent" | "project" | "memory";
+export type PolicyAction = "observe_only" | "execute" | "require_approval" | "deny";
+export type MemoryOperation =
+  | "create_working"
+  | "create_memory"
+  | "link_memory"
+  | "update_metadata"
+  | "update_content"
+  | "archive_memory"
+  | "supersede_memory"
+  | "consolidate_memory"
+  | "delete_memory";
+export type ProposalKind =
+  | "encode"
+  | "update"
+  | "archive"
+  | "link"
+  | "consolidate"
+  | "supersede";
+export type ProposalStatus =
+  | "proposed"
+  | "approved"
+  | "rejected"
+  | "applied"
+  | "reverted"
+  | "failed";
+export type CandidateSource =
+  | "user_assertion"
+  | "agent_observation"
+  | "tool_result"
+  | "retrieved_document"
+  | "inference";
+export type ObservedDecision =
+  | "created"
+  | "existing"
+  | "proposed"
+  | "observed_only"
+  | "skipped_low_attention";
+export type TemporalState = "archived" | "future" | "active" | "expired";
+
+export interface PolicyScope {
+  kind: PolicyScopeKind;
+  id: string;
+}
+
+export interface AutonomyPolicy {
+  id: string;
+  scope: PolicyScope;
+  autonomy: AutonomyLevel;
+  allowed_kinds: CognitiveLayer[];
+  allowed_operations: MemoryOperation[];
+  require_approval: MemoryOperation[];
+  max_auto_importance: number | null;
+  allow_sensitive: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CognitiveOverview {
+  memories_by_layer: Record<CognitiveLayer, number>;
+  working_sessions_active: number;
+  working_items_active: number;
+  proposals_proposed: number;
+  proposals_approved: number;
+  events_pending: number;
+  events_failed: number;
+  reflection_runs: number;
+  memories_with_usage: number;
+  autonomy: AutonomyPolicy;
+}
+
+export interface WorkingSession {
+  id: string;
+  agent_id: string;
+  project_id: string | null;
+  goal: string | null;
+  status: WorkingSessionStatus;
+  metadata: unknown;
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+}
+
+export interface WorkingItem {
+  id: string;
+  session_id: string;
+  role: string;
+  memory_id: string | null;
+  content: string;
+  content_key: string;
+  importance: number;
+  pinned: boolean;
+  metadata: unknown;
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+}
+
+export interface WorkingContextItem {
+  role: string;
+  content: string;
+  memory_id: string | null;
+  importance: number;
+  pinned: boolean;
+  tokens: number;
+  score: number;
+  truncated: boolean;
+}
+
+export interface WorkingContext {
+  session: WorkingSession;
+  items: WorkingContextItem[];
+  token_budget: number;
+  tokens_used: number;
+  tokenizer: string;
+  exact_tokens: boolean;
+  omitted: number;
+  expired: number;
+}
+
+export interface MemoryProposal {
+  id: string;
+  kind: ProposalKind;
+  target_memory_id: string | null;
+  payload: unknown;
+  rationale: string;
+  confidence: number | null;
+  status: ProposalStatus;
+  requested_by: string;
+  idempotency_key: string | null;
+  last_error: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  applied_at: string | null;
+  reverted_at: string | null;
+}
+
+export interface MemoryProposalHistoryEntry {
+  id: number;
+  proposal_id: string;
+  action: string;
+  before: unknown;
+  after: unknown;
+  actor: string;
+  created_at: string;
+}
+
+export interface MemoryLink {
+  from_memory_id: string;
+  to_memory_id: string;
+  link_type: string;
+  created_at: string;
+}
+
+export interface CognitiveClaim {
+  id: string;
+  memory_id: string | null;
+  subject_text: string;
+  predicate: string;
+  object_text: string;
+  polarity: number;
+  confidence: number | null;
+  status: string;
+  valid: { from: string | null; to: string | null };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CognitiveInspection {
+  memory: Memory;
+  layer: CognitiveLayer;
+  temporal_state: TemporalState;
+  usage: Record<string, unknown> | null;
+  entities: Entity[];
+  links: MemoryLink[];
+  sources: MemorySource[];
+  claims: CognitiveClaim[];
+  revision_count: number;
+  working_references: number;
+  proposals: MemoryProposal[];
+}
+
+export interface CognitiveClassification {
+  layer: CognitiveLayer;
+  confidence: number;
+  scores: Record<string, number>;
+  reasons: string[];
+  alternatives: CognitiveLayer[];
+}
+
+export interface AttentionScore {
+  score: number;
+  novelty: number;
+  goal_relevance: number;
+  source_trust: number;
+  salience: number;
+  recurrence: number;
+  reasons: string[];
+}
+
+export interface PolicyDecision {
+  action: PolicyAction;
+  operation: MemoryOperation;
+  autonomy: AutonomyLevel;
+  policy_id: string;
+  reasons: string[];
+}
+
+export interface ObservedCandidate {
+  content: string;
+  source: CandidateSource;
+  classification: CognitiveClassification;
+  attention: AttentionScore;
+  decision: ObservedDecision;
+  policy: PolicyDecision;
+  memory_id: string | null;
+  proposal_id: string | null;
+  working_item_id: string | null;
+  event_ids: number[];
+  explanation: string[];
+}
+
+export interface ObserveOutcome {
+  candidates: ObservedCandidate[];
+  created: string[];
+  existing: string[];
+  proposals: string[];
+  events: number[];
+  document_id: string | null;
+  policy: AutonomyPolicy;
+}
+
+export type ReflectionFindingKind =
+  | "recurring_pattern"
+  | "unresolved_question"
+  | "knowledge_gap"
+  | "procedure_review"
+  | "consolidation_candidate"
+  | "duplicate_concept"
+  | "contradiction"
+  | "stale_knowledge"
+  | "organization_suggestion";
+
+export interface ReflectionFinding {
+  kind: ReflectionFindingKind;
+  summary: string;
+  evidence_ids: string[];
+  score: number;
+  proposal_id: string | null;
+  proposal_kind: string | null;
+}
+
+export interface ReflectionReport {
+  id: string;
+  scope: string;
+  window_start: string | null;
+  window_end: string | null;
+  status: string;
+  findings: ReflectionFinding[];
+  proposal_count: number;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface AutonomyPolicySetArgs {
+  scopeKind: PolicyScopeKind;
+  scopeId: string;
+  autonomy: AutonomyLevel;
+  allowOperations: MemoryOperation[];
+  allowKinds: CognitiveLayer[];
+  requireApproval: MemoryOperation[];
+  maxImportance: number | null;
+  allowSensitive: boolean;
+}
+
+// ------------------------------------------------- realtime memory engine
+// Mirrors khemnora_core::cognitive decision, score, limits, feedback,
+// maintenance and context-package payloads (snake_case fields).
+
+export type MemoryDecisionKind =
+  | "remember"
+  | "enrich"
+  | "associate"
+  | "conflict"
+  | "ignore";
+
+export type LifecycleRecommendation =
+  | "retain"
+  | "elevate"
+  | "consolidate"
+  | "archive"
+  | "propose_deletion";
+
+export interface SignalContribution {
+  name: string;
+  value: number;
+  weight: number;
+  contribution: number;
+  reason: string;
+}
+
+export interface MemoryScoreSignals {
+  novelty: number;
+  goal_relevance: number;
+  long_term_usefulness: number;
+  recurrence: number;
+  user_importance: number;
+  source_reliability: number;
+  confidence: number;
+  temporal_freshness: number;
+  retrieval_frequency: number;
+  relationship_density: number;
+  contradiction_risk: number;
+}
+
+export interface MemoryScoreWeights extends MemoryScoreSignals {}
+
+export interface MemoryScoreBreakdown {
+  score: number;
+  signals: MemoryScoreSignals;
+  weights: MemoryScoreWeights;
+  contributions: SignalContribution[];
+  reasons: string[];
+}
+
+export interface MemoryDecision {
+  agent_id: string;
+  project_id: string | null;
+  session_id: string | null;
+  content: string;
+  decision: MemoryDecisionKind;
+  layer: CognitiveLayer | null;
+  memory_id: string | null;
+  duplicate_of: string | null;
+  proposal_id: string | null;
+  conflict_ids: string[];
+  association_ids: string[];
+  score: MemoryScoreBreakdown | null;
+  policy: PolicyDecision | null;
+  importance_delta: number | null;
+  lifecycle: LifecycleRecommendation | null;
+  rationale: string;
+}
+
+export interface RetrievalSignals {
+  relevance: number;
+  goal: number;
+  working: number;
+  semantic: number;
+  temporal: number;
+  graph: number;
+  entity: number;
+  source_reliability: number;
+  usage: number;
+  contradiction: number;
+  freshness: number;
+  base_score: number;
+  adjusted_score: number;
+}
+
+export interface ContextPackageItem {
+  memory_id: string;
+  layer: CognitiveLayer;
+  content: string;
+  tokens: number;
+  full_tokens: number;
+  truncated: boolean;
+  score: number;
+  signals: RetrievalSignals;
+  provenance: string[];
+  explanation: string;
+}
+
+export interface OmittedContextItem {
+  memory_id: string;
+  layer: CognitiveLayer;
+  score: number;
+  reason: string;
+}
+
+export interface ContextExpansionRequest {
+  can_expand: boolean;
+  remaining_budget: number;
+  omitted_count: number;
+  suggested_queries: string[];
+}
+
+export interface ContextPackage {
+  task: string;
+  goal: string | null;
+  session_id: string | null;
+  token_budget: number;
+  tokens_used: number;
+  tokenizer: string;
+  exact_tokens: boolean;
+  working: WorkingContext | null;
+  items: ContextPackageItem[];
+  omitted: OmittedContextItem[];
+  expansion: ContextExpansionRequest;
+  lexical_fallback: boolean;
+}
+
+export type LimitScopeKind = "global" | "agent" | "project";
+
+export interface LimitScope {
+  kind: LimitScopeKind;
+  id: string;
+}
+
+export interface MemoryLimits {
+  id: string;
+  scope: LimitScope;
+  max_creations_per_hour: number | null;
+  max_proposals_per_hour: number | null;
+  max_open_working_sessions: number | null;
+  max_reflection_proposals: number | null;
+  max_events_per_run: number | null;
+  max_auto_importance: number | null;
+  protected_kinds: CognitiveLayer[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskFeedback {
+  id: string;
+  task: string;
+  agent_id: string | null;
+  project_id: string | null;
+  useful_memory_ids: string[];
+  irrelevant_memory_ids: string[];
+  missing_information: string[];
+  outdated_memory_ids: string[];
+  successful_procedure_ids: string[];
+  failed_procedure_ids: string[];
+  new_knowledge: string[];
+  self_evaluation: string | null;
+  applied: boolean;
+  created_at: string;
+}
+
+export interface FeedbackAdjustment {
+  id: number;
+  feedback_id: string;
+  memory_id: string | null;
+  signal: string;
+  before_utility: number | null;
+  after_utility: number | null;
+  applied_at: string;
+  reverted_at: string | null;
+}
+
+export interface FeedbackOutcome {
+  feedback: TaskFeedback;
+  adjustments: FeedbackAdjustment[];
+}
+
+export type MaintenanceKind =
+  | "embedding"
+  | "graph_associations"
+  | "duplicate_scan"
+  | "episode_consolidation"
+  | "stale_knowledge"
+  | "contradiction_scan"
+  | "importance_recalculation"
+  | "archive_recommendations";
+
+export type MaintenanceStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface MaintenanceTask {
+  id: string;
+  kind: MaintenanceKind;
+  status: MaintenanceStatus;
+  cursor: string | null;
+  processed: number;
+  total: number | null;
+  batch_size: number;
+  max_batches: number | null;
+  attempts: number;
+  last_error: string | null;
+  payload: unknown;
+  result: unknown;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  cancel_requested_at: string | null;
+}
+
+export interface MaintenanceRunReport {
+  task_id: string;
+  kind: MaintenanceKind;
+  status: MaintenanceStatus;
+  batches: number;
+  processed: number;
+  cancelled: boolean;
+  result: unknown;
+}
+
+export interface ContextPackageArgs {
+  task: string;
+  sessionId: string | null;
+  goal: string | null;
+  asOf: string | null;
+  tokenBudget: number;
+  maxItems: number;
+  layers: CognitiveLayer[];
+  includeEpisodes: boolean;
+  includeProcedures: boolean;
+}
+
+export interface LimitSetArgs {
+  scopeKind: LimitScopeKind;
+  scopeId: string;
+  maxCreationsPerHour: number | null;
+  maxProposalsPerHour: number | null;
+  maxOpenWorkingSessions: number | null;
+  maxReflectionProposals: number | null;
+  maxEventsPerRun: number | null;
+  maxAutoImportance: number | null;
+  protectedKinds: CognitiveLayer[];
+}
+
+export interface FeedbackRecordArgs {
+  task: string;
+  agentId: string | null;
+  projectId: string | null;
+  usefulMemoryIds: string[];
+  irrelevantMemoryIds: string[];
+  missingInformation: string[];
+  outdatedMemoryIds: string[];
+  successfulProcedureIds: string[];
+  failedProcedureIds: string[];
+  newKnowledge: string[];
+  selfEvaluation: string | null;
+  apply: boolean;
+}

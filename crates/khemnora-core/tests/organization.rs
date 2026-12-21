@@ -440,9 +440,9 @@ fn migration_8_is_additive_and_preserves_existing_rows() {
     let memory_id = add_memory(&mut store, "Written before the organization schema");
     let audit_head_before = store.audit_head().expect("audit");
 
-    // Simulate the v7 shape on this disposable vault: remove the v8 tables and
-    // its migration record, keeping every knowledge row. Re-running migrate
-    // must recreate them without touching the memory.
+    // Simulate the v7 shape on this disposable vault: remove the v8, v9 and
+    // v10 tables and their migration records, keeping every knowledge row.
+    // Re-running migrate must recreate them without touching the memory.
     {
         let conn = rusqlite::Connection::open(dir.path().join("vault").join("khemnora.db"))
             .expect("raw connection");
@@ -451,13 +451,27 @@ fn migration_8_is_additive_and_preserves_existing_rows() {
              DROP TABLE collections;
              DROP TABLE saved_views;
              DROP TABLE spaces;
-             DELETE FROM schema_migrations WHERE version = 8;",
+             DROP TABLE memory_decisions;
+             DROP TABLE memory_proposal_history;
+             DROP TABLE feedback_adjustments;
+             DROP TABLE task_feedback;
+             DROP TABLE working_items;
+             DROP TABLE memory_proposals;
+             DROP TABLE maintenance_tasks;
+             DROP TABLE memory_limits;
+             DROP TABLE cognitive_settings;
+             DROP TABLE memory_usage;
+             DROP TABLE working_sessions;
+             DROP TABLE memory_events;
+             DROP TABLE reflection_runs;
+             DROP TABLE autonomy_policies;
+             DELETE FROM schema_migrations WHERE version IN (8, 9, 10);",
         )
         .expect("downgrade copy");
     }
     let outcome = store.migrate().expect("migrate again");
-    assert_eq!(outcome.applied, vec![8]);
-    assert_eq!(outcome.current_version, 8);
+    assert_eq!(outcome.applied, vec![8, 9, 10]);
+    assert_eq!(outcome.current_version, 10);
 
     let kept = store.get_memory(&memory_id).expect("get").expect("memory");
     assert_eq!(kept.content, "Written before the organization schema");

@@ -203,6 +203,9 @@ enum Command {
     /// Knowledge intelligence: claims, integrity, provenance and consolidation
     #[command(subcommand)]
     Knowledge(KnowledgeCommand),
+    /// Multi-layered cognitive and agentic memory
+    #[command(subcommand)]
+    Cognitive(CognitiveCommand),
 }
 
 #[derive(Subcommand)]
@@ -439,6 +442,604 @@ enum KnowledgeJobCommand {
         status: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveCommand {
+    /// Show cognitive state: layers, working memory, proposals, events and policy
+    Status,
+    /// Working-memory sessions and their items
+    #[command(subcommand)]
+    Working(CognitiveWorkingCommand),
+    /// Observe content and run the cognitive encode pipeline
+    Observe {
+        /// Content to observe
+        content: String,
+        /// Agent id performing the observation
+        #[arg(long, default_value = "cli")]
+        agent: String,
+        /// Project id this observation belongs to
+        #[arg(long)]
+        project: Option<String>,
+        /// Working session to update with the outcome
+        #[arg(long)]
+        session: Option<String>,
+        /// user_assertion, agent_observation, tool_result, retrieved_document or inference
+        #[arg(long, default_value = "agent_observation")]
+        source: String,
+        /// Force a memory layer: working, episodic, semantic or procedural
+        #[arg(long)]
+        layer: Option<String>,
+        /// Tag to attach (repeatable)
+        #[arg(long = "tag")]
+        tag: Vec<String>,
+        /// Entity name to resolve and link (repeatable)
+        #[arg(long = "entity")]
+        entity: Vec<String>,
+        /// RFC 3339 start of validity
+        #[arg(long)]
+        valid_from: Option<String>,
+        /// RFC 3339 end of validity
+        #[arg(long)]
+        valid_to: Option<String>,
+        /// Persist a source document first (requires --document-content)
+        #[arg(long)]
+        document_title: Option<String>,
+        /// Content of the source document persisted before observing
+        #[arg(long)]
+        document_content: Option<String>,
+    },
+    /// Retrieve with contextual re-ranking and per-hit explanations
+    Search {
+        /// Retrieval text
+        query: String,
+        /// Working session whose active context re-ranks hits
+        #[arg(long)]
+        session: Option<String>,
+        /// Current task or goal used by the goal signal
+        #[arg(long)]
+        goal: Option<String>,
+        /// RFC 3339 instant used for temporal validity
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Relevance channels: hybrid, lexical or semantic
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        /// Maximum number of hits
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// Do not record retrieval usage counters
+        #[arg(long)]
+        no_usage: bool,
+        /// Copy hits into the working session as retrieved items
+        #[arg(long)]
+        remember_in_working: bool,
+    },
+    /// Find or propose episodic consolidation
+    Consolidate {
+        /// Maximum candidates or proposals
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        /// Prepare reviewable synthesis proposals instead of listing candidates
+        #[arg(long)]
+        propose: bool,
+        /// Actor recorded on proposals
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Run one bounded reflection pass
+    Reflect {
+        /// Scope label recorded with the run
+        #[arg(long, default_value = "recent")]
+        scope: String,
+        /// Prepare reviewable proposals for the findings
+        #[arg(long)]
+        propose: bool,
+        /// Actor recorded on the run and its proposals
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Reviewable cognitive proposals
+    #[command(subcommand)]
+    Proposal(CognitiveProposalCommand),
+    /// Autonomy policies
+    #[command(subcommand)]
+    Policy(CognitivePolicyCommand),
+    /// Durable cognitive event outbox
+    #[command(subcommand)]
+    Event(CognitiveEventCommand),
+    /// Configurable, explainable memory score weights
+    #[command(subcommand)]
+    Score(CognitiveScoreCommand),
+    /// Protection limits per agent, project or global scope
+    #[command(subcommand)]
+    Limits(CognitiveLimitsCommand),
+    /// Recent operational memory decisions
+    #[command(subcommand)]
+    Decision(CognitiveDecisionCommand),
+    /// Assemble an adaptive, budgeted context package for a task
+    Context {
+        /// Task the package is assembled for
+        task: String,
+        /// Working session whose active context participates
+        #[arg(long)]
+        session: Option<String>,
+        /// Current goal or task text used by the goal signal
+        #[arg(long)]
+        goal: Option<String>,
+        /// RFC 3339 instant used for temporal validity
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Token budget
+        #[arg(long, default_value_t = 2000)]
+        budget: usize,
+        /// Maximum included memories
+        #[arg(long, default_value_t = 12)]
+        max_items: usize,
+        /// Restrict to a layer: working, episodic, semantic or procedural (repeatable)
+        #[arg(long = "layer")]
+        layer: Vec<String>,
+        /// Exclude episodic memories
+        #[arg(long)]
+        no_episodes: bool,
+        /// Exclude procedural memories
+        #[arg(long)]
+        no_procedures: bool,
+        /// Print the deterministic Markdown rendering instead of JSON
+        #[arg(long)]
+        render: bool,
+    },
+    /// Inspect one memory across cognitive layers and provenance
+    Inspect {
+        /// Memory id
+        memory_id: String,
+    },
+    /// Task feedback and reversible relevance learning
+    #[command(subcommand)]
+    Feedback(CognitiveFeedbackCommand),
+    /// Durable, bounded memory maintenance tasks
+    #[command(subcommand)]
+    Maintenance(CognitiveMaintenanceCommand),
+}
+
+#[derive(Subcommand)]
+enum CognitiveWorkingCommand {
+    /// Open a working session
+    Create {
+        /// Goal of the session
+        #[arg(long)]
+        goal: Option<String>,
+        /// Project this session belongs to
+        #[arg(long)]
+        project: Option<String>,
+        /// Agent id owning the session
+        #[arg(long, default_value = "cli")]
+        agent: String,
+        /// Lifetime in minutes (default: the core default)
+        #[arg(long)]
+        ttl_minutes: Option<i64>,
+    },
+    /// List working sessions
+    List {
+        /// Filter by status: active, closed or expired
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum sessions
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one session together with its items
+    Show {
+        /// Session id
+        id: String,
+    },
+    /// Close a session (items stay for inspection)
+    Close {
+        /// Session id
+        id: String,
+    },
+    /// Add or refresh one working item
+    Add {
+        /// Session id
+        session: String,
+        /// goal, task, observation, hypothesis, retrieved, decision, question or note
+        #[arg(long, default_value = "note")]
+        role: String,
+        /// Item text
+        #[arg(long)]
+        content: String,
+        /// Importance in 0.0..=1.0
+        #[arg(long, default_value_t = 0.5)]
+        importance: f64,
+        /// Pin the item so it ranks first
+        #[arg(long)]
+        pinned: bool,
+        /// Link the item to an existing memory
+        #[arg(long)]
+        memory: Option<String>,
+    },
+    /// List items of a session
+    Items {
+        /// Session id
+        session: String,
+        /// Include items past their expiry
+        #[arg(long)]
+        include_expired: bool,
+        /// Maximum items
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Assemble the budgeted context of a session
+    Context {
+        /// Session id
+        session: String,
+        /// Token budget
+        #[arg(long, default_value_t = 800)]
+        budget: usize,
+    },
+    /// Delete expired items, optionally scoped to one session
+    Prune {
+        /// Restrict to one session
+        #[arg(long)]
+        session: Option<String>,
+        /// RFC 3339 instant (default: now)
+        #[arg(long)]
+        at: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveProposalCommand {
+    /// List proposals
+    List {
+        /// proposed, approved, rejected, applied, reverted or failed
+        #[arg(long)]
+        status: Option<String>,
+        /// encode, update, archive, link, consolidate or supersede
+        #[arg(long)]
+        kind: Option<String>,
+        /// Maximum proposals
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one proposal
+    Show {
+        /// Proposal id
+        id: String,
+    },
+    /// Approve or reject a proposal
+    Review {
+        /// Proposal id
+        id: String,
+        /// Approve the proposal
+        #[arg(long, conflicts_with = "reject")]
+        approve: bool,
+        /// Reject the proposal
+        #[arg(long)]
+        reject: bool,
+        /// Who reviewed it
+        #[arg(long, default_value = "cli")]
+        reviewer: String,
+    },
+    /// Apply an approved proposal
+    Apply {
+        /// Proposal id
+        id: String,
+    },
+    /// Revert an applied proposal
+    Revert {
+        /// Proposal id
+        id: String,
+    },
+    /// Show recorded apply/revert steps
+    History {
+        /// Proposal id
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitivePolicyCommand {
+    /// List stored policies
+    List {
+        /// Maximum policies
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show the policy stored for one scope
+    Get {
+        /// global, agent, project or memory
+        #[arg(long, default_value = "global")]
+        scope_kind: String,
+        /// Scope id (empty for global)
+        #[arg(long, default_value = "")]
+        scope_id: String,
+    },
+    /// Create or replace the policy for one scope
+    Set {
+        /// global, agent, project or memory
+        #[arg(long, default_value = "global")]
+        scope_kind: String,
+        /// Scope id (empty for global)
+        #[arg(long, default_value = "")]
+        scope_id: String,
+        /// observe, assisted, autonomous or restricted
+        #[arg(long, default_value = "assisted")]
+        autonomy: String,
+        /// Operation the policy allows (repeatable)
+        #[arg(long = "allow-operation")]
+        allow_operation: Vec<String>,
+        /// Memory layer the policy allows (repeatable)
+        #[arg(long = "allow-kind")]
+        allow_kind: Vec<String>,
+        /// Operation that always needs approval (repeatable)
+        #[arg(long = "require-approval")]
+        require_approval: Vec<String>,
+        /// Escalate autonomous changes above this importance
+        #[arg(long)]
+        max_importance: Option<f64>,
+        /// Allow autonomous changes to sensitive content
+        #[arg(long)]
+        allow_sensitive: bool,
+    },
+    /// Delete the policy of one scope
+    Delete {
+        /// global, agent, project or memory
+        #[arg(long, default_value = "global")]
+        scope_kind: String,
+        /// Scope id (empty for global)
+        #[arg(long, default_value = "")]
+        scope_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveEventCommand {
+    /// List outbox events
+    List {
+        /// pending, processing, done, failed or dead
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum events
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Run one bounded worker pass
+    Process {
+        /// Worker name recorded on claimed events
+        #[arg(long, default_value = "cli")]
+        worker: String,
+        /// Maximum events to process
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveScoreCommand {
+    /// Show the persisted score weights
+    Get,
+    /// Update score weights (absent flags keep the stored values)
+    Set {
+        #[arg(long)]
+        novelty: Option<f64>,
+        /// Weight of goal relevance
+        #[arg(long)]
+        goal: Option<f64>,
+        /// Weight of long-term usefulness
+        #[arg(long)]
+        usefulness: Option<f64>,
+        #[arg(long)]
+        recurrence: Option<f64>,
+        #[arg(long)]
+        user_importance: Option<f64>,
+        /// Weight of source reliability
+        #[arg(long)]
+        source: Option<f64>,
+        #[arg(long)]
+        confidence: Option<f64>,
+        /// Weight of temporal freshness
+        #[arg(long)]
+        freshness: Option<f64>,
+        /// Weight of retrieval frequency
+        #[arg(long)]
+        retrieval: Option<f64>,
+        /// Weight of relationship density
+        #[arg(long)]
+        relationship: Option<f64>,
+        /// Weight subtracted for contradiction risk
+        #[arg(long)]
+        contradiction: Option<f64>,
+        /// Partial JSON object of weights, for example '{"goal_relevance":0.2}'
+        #[arg(long = "json-weights")]
+        json_weights: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveLimitsCommand {
+    /// List stored limit rows
+    List {
+        /// Maximum rows
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show limits stored for one scope
+    Get {
+        /// global, agent or project
+        #[arg(long, default_value = "global")]
+        scope_kind: String,
+        /// Scope id (empty for global)
+        #[arg(long, default_value = "")]
+        scope_id: String,
+    },
+    /// Create or replace limits for one scope
+    Set {
+        /// global, agent or project
+        #[arg(long, default_value = "global")]
+        scope_kind: String,
+        /// Scope id (empty for global)
+        #[arg(long, default_value = "")]
+        scope_id: String,
+        #[arg(long)]
+        creations_per_hour: Option<i64>,
+        #[arg(long)]
+        proposals_per_hour: Option<i64>,
+        #[arg(long)]
+        working_sessions: Option<i64>,
+        #[arg(long)]
+        reflection_proposals: Option<i64>,
+        #[arg(long)]
+        events_per_run: Option<i64>,
+        #[arg(long)]
+        max_auto_importance: Option<f64>,
+        /// Layer whose existing memories need review (repeatable)
+        #[arg(long = "protect-layer")]
+        protect_layer: Vec<String>,
+    },
+    /// Delete limits stored for one scope
+    Delete {
+        /// global, agent or project
+        #[arg(long, default_value = "global")]
+        scope_kind: String,
+        /// Scope id (empty for global)
+        #[arg(long, default_value = "")]
+        scope_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveDecisionCommand {
+    /// List recent decisions, newest first
+    List {
+        /// Restrict to one agent
+        #[arg(long)]
+        agent: Option<String>,
+        /// Maximum decisions
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveFeedbackCommand {
+    /// Record task feedback and optionally apply utility adjustments
+    Record {
+        /// Task the feedback is about
+        #[arg(long)]
+        task: String,
+        /// Memory that helped (repeatable)
+        #[arg(long = "useful")]
+        useful: Vec<String>,
+        /// Memory that was irrelevant (repeatable)
+        #[arg(long = "irrelevant")]
+        irrelevant: Vec<String>,
+        /// Information that was missing (repeatable)
+        #[arg(long = "missing")]
+        missing: Vec<String>,
+        /// Memory that was outdated (repeatable)
+        #[arg(long = "outdated")]
+        outdated: Vec<String>,
+        /// Procedure that worked (repeatable)
+        #[arg(long = "procedure-ok")]
+        procedure_ok: Vec<String>,
+        /// Procedure that failed (repeatable)
+        #[arg(long = "procedure-failed")]
+        procedure_failed: Vec<String>,
+        /// Knowledge worth retaining (repeatable)
+        #[arg(long = "new-knowledge")]
+        new_knowledge: Vec<String>,
+        /// Agent's own assessment, kept as an opinion
+        #[arg(long = "self-evaluation")]
+        self_evaluation: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        /// Store the feedback without applying utility adjustments
+        #[arg(long = "no-apply")]
+        no_apply: bool,
+    },
+    /// List stored task feedback
+    List {
+        /// Restrict to one agent
+        #[arg(long)]
+        agent: Option<String>,
+        /// Maximum entries
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one feedback entry with its adjustments
+    Show {
+        /// Feedback id
+        id: String,
+    },
+    /// Revert one feedback entry's applied adjustments
+    Revert {
+        /// Feedback id
+        id: String,
+    },
+    /// Record explicit positive or negative feedback for a memory
+    Memory {
+        /// Memory id
+        memory_id: String,
+        /// Mark the memory as useful
+        #[arg(long, conflicts_with = "negative")]
+        positive: bool,
+        /// Mark the memory as not useful
+        #[arg(long)]
+        negative: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveMaintenanceCommand {
+    /// Create a durable maintenance task
+    Create {
+        /// embedding, graph_associations, duplicate_scan, episode_consolidation,
+        /// stale_knowledge, contradiction_scan, importance_recalculation or
+        /// archive_recommendations
+        #[arg(long)]
+        kind: String,
+        #[arg(long, default_value_t = 50)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 10)]
+        max_batches: usize,
+        /// JSON object with handler options
+        #[arg(long)]
+        payload: Option<String>,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Run up to max_batches of a task
+    Run {
+        /// Maintenance task id
+        id: String,
+        /// Worker name recorded on the run
+        #[arg(long, default_value = "cli")]
+        worker: String,
+    },
+    /// List maintenance tasks
+    List {
+        /// pending, running, completed, failed or cancelled
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum tasks
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one maintenance task
+    Show {
+        /// Maintenance task id
+        id: String,
+    },
+    /// Request cancellation of a task
+    Cancel {
+        /// Maintenance task id
+        id: String,
+        #[arg(long, default_value = "cli")]
+        agent: String,
     },
 }
 
@@ -1312,6 +1913,21 @@ fn sidecar_size(database: &Path, suffix: &str) -> u64 {
 }
 
 fn main() -> Result<()> {
+    // The clap command tree is large and debug builds need far more stack than
+    // release builds. Windows gives the main thread 1 MiB by default, which is
+    // already marginal for parsing the full tree, so run on a thread with an
+    // explicit, generous stack.
+    const STACK_SIZE: usize = 16 * 1024 * 1024;
+    std::thread::Builder::new()
+        .name("khem".to_string())
+        .stack_size(STACK_SIZE)
+        .spawn(run_cli)
+        .map_err(|error| anyhow::anyhow!("cannot start the CLI worker thread: {error}"))?
+        .join()
+        .map_err(|_| anyhow::anyhow!("the CLI worker thread panicked"))?
+}
+
+fn run_cli() -> Result<()> {
     let cli = Cli::parse();
     let mut config = Config::load(cli.vault.clone())?;
 
@@ -1401,6 +2017,7 @@ fn main() -> Result<()> {
         Command::Ann(cmd) => run_ann(&mut store, cmd, &config, cli.json)?,
         Command::Embeddings(cmd) => run_embeddings(&mut store, cmd, &mut config, cli.json)?,
         Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, cli.json)?,
+        Command::Cognitive(cmd) => run_cognitive(&mut store, cmd, &actor, &config, cli.json)?,
         Command::Config => {
             let embedding = EmbeddingPlan::resolve(&config);
             let info = serde_json::json!({
@@ -3820,6 +4437,985 @@ fn run_knowledge_job(
             print_value(&jobs, json)
         }
     }
+}
+
+fn parse_policy_scope(kind: &str, id: &str) -> Result<khemnora_core::PolicyScope> {
+    use khemnora_core::{PolicyScope, PolicyScopeKind};
+
+    let kind: PolicyScopeKind = kind.parse()?;
+    if kind == PolicyScopeKind::Global && !id.is_empty() {
+        bail!("the global policy scope has no id; omit --scope-id");
+    }
+    if kind != PolicyScopeKind::Global && id.trim().is_empty() {
+        bail!("{} policy scope requires --scope-id", kind.as_str());
+    }
+    Ok(PolicyScope {
+        kind,
+        id: id.to_string(),
+    })
+}
+
+fn parse_limit_scope(kind: &str, id: &str) -> Result<khemnora_core::LimitScope> {
+    use khemnora_core::{LimitScope, LimitScopeKind};
+
+    let kind: LimitScopeKind = kind.parse()?;
+    if kind == LimitScopeKind::Global && !id.is_empty() {
+        bail!("the global limit scope has no id; omit --scope-id");
+    }
+    if kind != LimitScopeKind::Global && id.trim().is_empty() {
+        bail!("{} limit scope requires --scope-id", kind.as_str());
+    }
+    Ok(LimitScope {
+        kind,
+        id: id.to_string(),
+    })
+}
+
+fn print_observed(outcome: &khemnora_core::cognitive::ObserveOutcome) {
+    println!(
+        "autonomy: {} (policy {})",
+        outcome.policy.autonomy, outcome.policy.id
+    );
+    for (index, candidate) in outcome.candidates.iter().enumerate() {
+        println!();
+        println!(
+            "{}. [{} -> {}]  {}",
+            index + 1,
+            candidate.source,
+            candidate.classification.layer,
+            truncate(&candidate.content, 70)
+        );
+        println!(
+            "   decision: {}  policy: {} ({})",
+            candidate.decision.as_str(),
+            candidate.policy.action.as_str(),
+            candidate.policy.autonomy
+        );
+        println!(
+            "   attention: {:.3}  importance: {:.3}  confidence: {:.3}",
+            candidate.attention.score, candidate.plan.importance, candidate.plan.confidence
+        );
+        if let Some(id) = &candidate.memory_id {
+            println!("   memory:   {id}");
+        }
+        if let Some(id) = &candidate.proposal_id {
+            println!("   proposal: {id}");
+        }
+        if let Some(id) = &candidate.working_item_id {
+            println!("   working:  {id}");
+        }
+        for reason in &candidate.explanation {
+            println!("   - {reason}");
+        }
+    }
+    println!();
+    println!(
+        "created: {}  existing: {}  proposals: {}  events: {}",
+        outcome.created.len(),
+        outcome.existing.len(),
+        outcome.proposals.len(),
+        outcome.events.len()
+    );
+}
+
+fn run_cognitive(
+    store: &mut Store,
+    command: CognitiveCommand,
+    actor: &str,
+    config: &Config,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::{
+        assemble_context_package, inspect_memory_cognition, observe, process_memory_events,
+        reflect, AgentIdentity, AutonomyPolicyInput, CandidateSource, CognitiveProposalStatus,
+        CognitiveRetrievalRequest, ContextPackageRequest, MaintenanceKind, MaintenanceStatus,
+        MemoryEventStatus, MemoryLayer, MemoryLimitsInput, MemoryOperation, MemoryProposalKind,
+        MemoryScoreWeights, NewMaintenanceTask, NewWorkingItem, NewWorkingSession,
+        TaskFeedbackInput, WorkingItemRole, WorkingSessionStatus,
+    };
+
+    match command {
+        CognitiveCommand::Status => {
+            let overview = store.cognitive_overview()?;
+            if json {
+                print_json(&overview)?;
+            } else {
+                println!("memories by layer:");
+                for (layer, count) in &overview.memories_by_layer {
+                    println!("  {:<11} {count}", layer.as_str());
+                }
+                println!(
+                    "working:    {} sessions, {} items",
+                    overview.working_sessions_active, overview.working_items_active
+                );
+                println!(
+                    "proposals:  {} proposed, {} approved",
+                    overview.proposals_proposed, overview.proposals_approved
+                );
+                println!(
+                    "events:     {} pending, {} dead",
+                    overview.events_pending, overview.events_failed
+                );
+                println!("reflection: {} runs", overview.reflection_runs);
+                println!("usage:      {} memories", overview.memories_with_usage);
+                println!(
+                    "autonomy:   {} (scope {}:{})",
+                    overview.autonomy.autonomy,
+                    overview.autonomy.scope.kind.as_str(),
+                    overview.autonomy.scope.id
+                );
+            }
+        }
+        CognitiveCommand::Working(action) => match action {
+            CognitiveWorkingCommand::Create {
+                goal,
+                project,
+                agent,
+                ttl_minutes,
+            } => {
+                let mut new = NewWorkingSession::new(agent);
+                if let Some(goal) = goal {
+                    new = new.with_goal(goal);
+                }
+                if let Some(project) = project {
+                    new = new.with_project(project);
+                }
+                if let Some(ttl) = ttl_minutes {
+                    new = new.with_ttl_minutes(ttl);
+                }
+                let session = store.create_working_session(&new)?;
+                print_value(&session, json)?;
+            }
+            CognitiveWorkingCommand::List { status, limit } => {
+                let status = status
+                    .map(|raw| raw.parse::<WorkingSessionStatus>())
+                    .transpose()?;
+                let sessions = store.list_working_sessions(status, limit)?;
+                print_value(&sessions, json)?;
+            }
+            CognitiveWorkingCommand::Show { id } => {
+                let session = store
+                    .get_working_session(&id)?
+                    .with_context(|| format!("working session {id} not found"))?;
+                let items = store.list_working_items(
+                    &id,
+                    true,
+                    khemnora_core::cognitive::MAX_WORKING_ITEMS,
+                )?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "session": session,
+                        "items": items,
+                    }))?;
+                } else {
+                    println!("session:  {}  [{}]", session.id, session.status.as_str());
+                    println!("agent:    {}", session.agent_id);
+                    if let Some(project) = &session.project_id {
+                        println!("project:  {project}");
+                    }
+                    if let Some(goal) = &session.goal {
+                        println!("goal:     {goal}");
+                    }
+                    println!("created:  {}", session.created_at);
+                    println!("updated:  {}", session.updated_at);
+                    println!("expires:  {}", session.expires_at.as_deref().unwrap_or("-"));
+                    println!("items:    {}", items.len());
+                    for item in items {
+                        println!(
+                            "  {}  [{}{}]  {:.2}  {}",
+                            item.id,
+                            item.role,
+                            if item.pinned { ", pinned" } else { "" },
+                            item.importance,
+                            truncate(&item.content, 60)
+                        );
+                    }
+                }
+            }
+            CognitiveWorkingCommand::Close { id } => {
+                let session = store.close_working_session(&id)?;
+                print_value(&session, json)?;
+            }
+            CognitiveWorkingCommand::Add {
+                session,
+                role,
+                content,
+                importance,
+                pinned,
+                memory,
+            } => {
+                let role: WorkingItemRole = role.parse()?;
+                let mut item = NewWorkingItem::new(role, content)
+                    .with_importance(importance)
+                    .pinned(pinned);
+                if let Some(memory) = memory {
+                    item = item.with_memory(memory);
+                }
+                let item = store.add_working_item(&session, &item)?;
+                print_value(&item, json)?;
+            }
+            CognitiveWorkingCommand::Items {
+                session,
+                include_expired,
+                limit,
+            } => {
+                let items = store.list_working_items(&session, include_expired, limit)?;
+                print_value(&items, json)?;
+            }
+            CognitiveWorkingCommand::Context { session, budget } => {
+                let context =
+                    store.assemble_working_context(&session, budget, &HeuristicTokenizer)?;
+                if json {
+                    print_json(&context)?;
+                } else {
+                    print!("{}", context.render());
+                    println!(
+                        "tokens: {}/{}  omitted: {}  expired: {}",
+                        context.tokens_used, context.token_budget, context.omitted, context.expired
+                    );
+                }
+            }
+            CognitiveWorkingCommand::Prune { session, at } => {
+                let at = at.unwrap_or_else(khemnora_core::now_rfc3339);
+                let removed = store.prune_working_items(session.as_deref(), &at)?;
+                if json {
+                    print_json(&serde_json::json!({ "removed": removed, "at": at }))?;
+                } else {
+                    println!("pruned {removed} expired working item(s) at {at}");
+                }
+            }
+        },
+        CognitiveCommand::Observe {
+            content,
+            agent,
+            project,
+            session,
+            source,
+            layer,
+            tag,
+            entity,
+            valid_from,
+            valid_to,
+            document_title,
+            document_content,
+        } => {
+            let document = match (document_title, document_content) {
+                (Some(title), Some(content)) => {
+                    Some(store.add_document(&NewDocument::new(title, content), &agent)?)
+                }
+                (None, None) => None,
+                _ => bail!("pass both --document-title and --document-content, or neither"),
+            };
+            let source: CandidateSource = source.parse()?;
+            let mut request = khemnora_core::cognitive::ObserveRequest::new(
+                AgentIdentity::with_id(agent.clone(), agent),
+                content,
+                source,
+            );
+            if let Some(project) = project {
+                request = request.with_project(project);
+            }
+            if let Some(session) = session {
+                request = request.with_session(session);
+            }
+            if let Some(layer) = layer {
+                let layer: MemoryLayer = layer.parse()?;
+                request = request.with_layer(layer);
+            }
+            request = request
+                .with_tags(tag)
+                .with_entities(entity)
+                .with_validity(valid_from, valid_to);
+            let outcome = observe(store, &request)?;
+            if json {
+                match &document {
+                    Some(document) => print_json(&serde_json::json!({
+                        "document": document,
+                        "outcome": outcome,
+                    }))?,
+                    None => print_json(&outcome)?,
+                }
+            } else {
+                if let Some(document) = &document {
+                    println!("document: {}  {}", document.id, document.title);
+                    println!();
+                }
+                print_observed(&outcome);
+            }
+        }
+        CognitiveCommand::Search {
+            query,
+            session,
+            goal,
+            as_of,
+            mode,
+            limit,
+            no_usage,
+            remember_in_working,
+        } => {
+            let loaded = load_embedder(config);
+            let embedder = loaded.as_ref();
+            store.reindex(embedder)?;
+            let mut request = CognitiveRetrievalRequest::for_text(query);
+            request.query.mode = SearchMode::parse(&mode)
+                .ok_or_else(|| anyhow::anyhow!("unknown search mode `{mode}`"))?;
+            request.query.limit = limit;
+            request.goal = goal;
+            request.working_session_id = session;
+            request.as_of = as_of;
+            request.record_usage = !no_usage;
+            request.remember_in_working = remember_in_working;
+            let result = khemnora_core::cognitive_retrieve(store, &request, embedder)?;
+            if json {
+                print_json(&result)?;
+            } else if result.hits.is_empty() {
+                println!("no matches");
+            } else {
+                for (rank, hit) in result.hits.iter().enumerate() {
+                    println!(
+                        "{}. score {:.3} (base {:.3})  {}",
+                        rank + 1,
+                        hit.signals.adjusted_score,
+                        hit.signals.base_score,
+                        truncate(&hit.hit.memory.content, 70)
+                    );
+                    println!(
+                        "   {}  [{}]  r{}",
+                        hit.hit.memory.id, hit.hit.memory.kind, hit.hit.memory.revision
+                    );
+                    println!(
+                        "   signals: relevance {:.2} goal {:.2} working {:.2} semantic {:.2} \
+                         temporal {:.2} graph {:.2} entity {:.2} source {:.2} usage {:.2} \
+                         contradiction {:.2} freshness {:.2}",
+                        hit.signals.relevance,
+                        hit.signals.goal,
+                        hit.signals.working,
+                        hit.signals.semantic,
+                        hit.signals.temporal,
+                        hit.signals.graph,
+                        hit.signals.entity,
+                        hit.signals.source_reliability,
+                        hit.signals.usage,
+                        hit.signals.contradiction,
+                        hit.signals.freshness
+                    );
+                    println!("   why: {}", hit.explanation);
+                }
+                println!(
+                    "candidates: {}  usage recorded: {}{}",
+                    result.candidate_count,
+                    result.usage_recorded,
+                    if result.lexical_fallback {
+                        "  (lexical fallback)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        CognitiveCommand::Consolidate {
+            limit,
+            propose,
+            agent,
+        } => {
+            if propose {
+                let outcomes = store.propose_episodic_consolidation(limit, &agent)?;
+                if json {
+                    print_json(&outcomes)?;
+                } else if outcomes.is_empty() {
+                    println!("no episodic candidates to propose");
+                } else {
+                    for outcome in &outcomes {
+                        println!(
+                            "proposal {}  score {:.2}  members {}",
+                            outcome.proposal.id,
+                            outcome.candidate.score,
+                            outcome.candidate.member_ids.len()
+                        );
+                    }
+                }
+            } else {
+                let candidates = store.find_episodic_candidates(limit)?;
+                if json {
+                    print_json(&candidates)?;
+                } else if candidates.is_empty() {
+                    println!("no episodic candidates");
+                } else {
+                    for candidate in &candidates {
+                        println!(
+                            "score {:.2}  members {}  {}",
+                            candidate.score,
+                            candidate.member_ids.len(),
+                            candidate.reasons.join("; ")
+                        );
+                        for id in &candidate.member_ids {
+                            println!("  {id}");
+                        }
+                    }
+                }
+            }
+        }
+        CognitiveCommand::Reflect {
+            scope,
+            propose,
+            agent,
+        } => {
+            let report = reflect(store, &scope, propose, &agent)?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!("reflection: {}  [{}]", report.id, report.status);
+                println!(
+                    "window:     {} .. {}",
+                    report.window_start.as_deref().unwrap_or("unknown"),
+                    report.window_end.as_deref().unwrap_or("unknown")
+                );
+                println!("findings:   {}", report.findings.len());
+                println!("proposals:  {}", report.proposal_count);
+                for finding in &report.findings {
+                    println!(
+                        "  [{}] {:.2}  {}{}",
+                        finding.kind.as_str(),
+                        finding.score,
+                        finding.summary,
+                        finding
+                            .proposal_id
+                            .as_ref()
+                            .map(|id| format!("  -> {id}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        CognitiveCommand::Proposal(action) => match action {
+            CognitiveProposalCommand::List {
+                status,
+                kind,
+                limit,
+            } => {
+                let status = status
+                    .map(|raw| raw.parse::<CognitiveProposalStatus>())
+                    .transpose()?;
+                let kind = kind
+                    .map(|raw| raw.parse::<MemoryProposalKind>())
+                    .transpose()?;
+                let proposals = store.list_memory_proposals(status, kind, limit)?;
+                print_value(&proposals, json)?;
+            }
+            CognitiveProposalCommand::Show { id } => {
+                let proposal = store
+                    .get_memory_proposal(&id)?
+                    .with_context(|| format!("proposal {id} not found"))?;
+                print_value(&proposal, json)?;
+            }
+            CognitiveProposalCommand::Review {
+                id,
+                approve,
+                reject,
+                reviewer,
+            } => {
+                let approve = match (approve, reject) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => bail!("pass exactly one of --approve or --reject"),
+                };
+                let proposal = store.review_memory_proposal(&id, approve, &reviewer)?;
+                print_value(&proposal, json)?;
+            }
+            CognitiveProposalCommand::Apply { id } => {
+                let proposal = store.apply_memory_proposal(&id, actor)?;
+                print_value(&proposal, json)?;
+            }
+            CognitiveProposalCommand::Revert { id } => {
+                let proposal = store.revert_memory_proposal(&id, actor)?;
+                print_value(&proposal, json)?;
+            }
+            CognitiveProposalCommand::History { id } => {
+                let history = store.memory_proposal_history(&id)?;
+                print_value(&history, json)?;
+            }
+        },
+        CognitiveCommand::Policy(action) => match action {
+            CognitivePolicyCommand::List { limit } => {
+                let policies = store.list_autonomy_policies(limit)?;
+                print_value(&policies, json)?;
+            }
+            CognitivePolicyCommand::Get {
+                scope_kind,
+                scope_id,
+            } => {
+                let scope = parse_policy_scope(&scope_kind, &scope_id)?;
+                match store.get_autonomy_policy(&scope)? {
+                    Some(policy) => print_value(&policy, json)?,
+                    None => {
+                        if json {
+                            print_json(&serde_json::json!({
+                                "scope": scope,
+                                "policy": null,
+                            }))?;
+                        } else {
+                            println!("no policy set for {}:{}", scope.kind.as_str(), scope.id);
+                            println!(
+                                "effective default: {}",
+                                khemnora_core::default_cognitive_policy().autonomy
+                            );
+                        }
+                    }
+                }
+            }
+            CognitivePolicyCommand::Set {
+                scope_kind,
+                scope_id,
+                autonomy,
+                allow_operation,
+                allow_kind,
+                require_approval,
+                max_importance,
+                allow_sensitive,
+            } => {
+                let scope = parse_policy_scope(&scope_kind, &scope_id)?;
+                let operations = allow_operation
+                    .iter()
+                    .map(|raw| raw.parse::<MemoryOperation>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let kinds = allow_kind
+                    .iter()
+                    .map(|raw| raw.parse::<MemoryLayer>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let approvals = require_approval
+                    .iter()
+                    .map(|raw| raw.parse::<MemoryOperation>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let mut input = AutonomyPolicyInput::new(scope, autonomy.parse()?)
+                    .allowing(operations)
+                    .for_kinds(kinds)
+                    .requiring_approval(approvals);
+                if let Some(max) = max_importance {
+                    if !(0.0..=1.0).contains(&max) {
+                        bail!("--max-importance must be between 0 and 1");
+                    }
+                    input = input.with_max_importance(max);
+                }
+                input.allow_sensitive = allow_sensitive;
+                let policy = store.set_autonomy_policy(&input)?;
+                print_value(&policy, json)?;
+            }
+            CognitivePolicyCommand::Delete {
+                scope_kind,
+                scope_id,
+            } => {
+                let scope = parse_policy_scope(&scope_kind, &scope_id)?;
+                let deleted = store.delete_autonomy_policy(&scope)?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "scope": scope,
+                        "deleted": deleted,
+                    }))?;
+                } else if deleted {
+                    println!("deleted policy for {}:{}", scope.kind.as_str(), scope.id);
+                } else {
+                    println!("no policy set for {}:{}", scope.kind.as_str(), scope.id);
+                }
+            }
+        },
+        CognitiveCommand::Event(action) => match action {
+            CognitiveEventCommand::List { status, limit } => {
+                let status = status
+                    .map(|raw| raw.parse::<MemoryEventStatus>())
+                    .transpose()?;
+                let events = store.list_memory_events(status, limit)?;
+                print_value(&events, json)?;
+            }
+            CognitiveEventCommand::Process { worker, limit } => {
+                let loaded = load_embedder(config);
+                let report = process_memory_events(store, &worker, limit, loaded.as_ref())?;
+                if json {
+                    print_json(&report)?;
+                } else {
+                    println!(
+                        "claimed: {}  completed: {}  failed: {}  dead: {}{}",
+                        report.claimed,
+                        report.completed,
+                        report.failed,
+                        report.dead,
+                        if report.indexed {
+                            "  (index updated)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+        },
+        CognitiveCommand::Score(action) => match action {
+            CognitiveScoreCommand::Get => {
+                let weights = store.memory_score_weights()?;
+                print_value(&weights, json)?;
+            }
+            CognitiveScoreCommand::Set {
+                novelty,
+                goal,
+                usefulness,
+                recurrence,
+                user_importance,
+                source,
+                confidence,
+                freshness,
+                retrieval,
+                relationship,
+                contradiction,
+                json_weights,
+            } => {
+                let mut weights = match json_weights {
+                    Some(raw) => {
+                        let value: serde_json::Value = serde_json::from_str(&raw)
+                            .with_context(|| "--json-weights must be a JSON object")?;
+                        MemoryScoreWeights::from_json(&value)?
+                    }
+                    None => store.memory_score_weights()?,
+                };
+                if let Some(value) = novelty {
+                    weights.novelty = value;
+                }
+                if let Some(value) = goal {
+                    weights.goal_relevance = value;
+                }
+                if let Some(value) = usefulness {
+                    weights.long_term_usefulness = value;
+                }
+                if let Some(value) = recurrence {
+                    weights.recurrence = value;
+                }
+                if let Some(value) = user_importance {
+                    weights.user_importance = value;
+                }
+                if let Some(value) = source {
+                    weights.source_reliability = value;
+                }
+                if let Some(value) = confidence {
+                    weights.confidence = value;
+                }
+                if let Some(value) = freshness {
+                    weights.temporal_freshness = value;
+                }
+                if let Some(value) = retrieval {
+                    weights.retrieval_frequency = value;
+                }
+                if let Some(value) = relationship {
+                    weights.relationship_density = value;
+                }
+                if let Some(value) = contradiction {
+                    weights.contradiction_risk = value;
+                }
+                weights.validate()?;
+                store.set_memory_score_weights(&weights, actor)?;
+                print_value(&weights, json)?;
+            }
+        },
+        CognitiveCommand::Limits(action) => match action {
+            CognitiveLimitsCommand::List { limit } => {
+                let limits = store.list_memory_limits(limit)?;
+                print_value(&limits, json)?;
+            }
+            CognitiveLimitsCommand::Get {
+                scope_kind,
+                scope_id,
+            } => {
+                let scope = parse_limit_scope(&scope_kind, &scope_id)?;
+                match store.get_memory_limits(&scope)? {
+                    Some(limits) => print_value(&limits, json)?,
+                    None => {
+                        if json {
+                            print_json(&serde_json::json!({
+                                "scope": scope,
+                                "limits": null,
+                            }))?;
+                        } else {
+                            println!("no limits set for {}:{}", scope.kind.as_str(), scope.id);
+                        }
+                    }
+                }
+            }
+            CognitiveLimitsCommand::Set {
+                scope_kind,
+                scope_id,
+                creations_per_hour,
+                proposals_per_hour,
+                working_sessions,
+                reflection_proposals,
+                events_per_run,
+                max_auto_importance,
+                protect_layer,
+            } => {
+                let scope = parse_limit_scope(&scope_kind, &scope_id)?;
+                let mut input = MemoryLimitsInput::new(scope);
+                input.max_creations_per_hour = creations_per_hour;
+                input.max_proposals_per_hour = proposals_per_hour;
+                input.max_open_working_sessions = working_sessions;
+                input.max_reflection_proposals = reflection_proposals;
+                input.max_events_per_run = events_per_run;
+                input.max_auto_importance = max_auto_importance;
+                input.protected_kinds = protect_layer
+                    .iter()
+                    .map(|raw| raw.parse::<MemoryLayer>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let limits = store.set_memory_limits(&input)?;
+                print_value(&limits, json)?;
+            }
+            CognitiveLimitsCommand::Delete {
+                scope_kind,
+                scope_id,
+            } => {
+                let scope = parse_limit_scope(&scope_kind, &scope_id)?;
+                let deleted = store.delete_memory_limits(&scope)?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "scope": scope,
+                        "deleted": deleted,
+                    }))?;
+                } else if deleted {
+                    println!("deleted limits for {}:{}", scope.kind.as_str(), scope.id);
+                } else {
+                    println!("no limits set for {}:{}", scope.kind.as_str(), scope.id);
+                }
+            }
+        },
+        CognitiveCommand::Decision(action) => match action {
+            CognitiveDecisionCommand::List { agent, limit } => {
+                let decisions = store.list_memory_decisions(agent.as_deref(), limit)?;
+                print_value(&decisions, json)?;
+            }
+        },
+        CognitiveCommand::Context {
+            task,
+            session,
+            goal,
+            as_of,
+            budget,
+            max_items,
+            layer,
+            no_episodes,
+            no_procedures,
+            render,
+        } => {
+            let loaded = load_embedder(config);
+            let embedder = loaded.as_ref();
+            store.reindex(embedder)?;
+            let mut request = ContextPackageRequest::new(task);
+            if let Some(session) = session {
+                request = request.with_session(session);
+            }
+            if let Some(goal) = goal {
+                request = request.with_goal(goal);
+            }
+            if let Some(as_of) = as_of {
+                request = request.as_of(as_of);
+            }
+            request.token_budget = budget;
+            request.max_items = max_items;
+            request.layers = layer
+                .iter()
+                .map(|raw| raw.parse::<MemoryLayer>())
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            request.include_episodes = !no_episodes;
+            request.include_procedures = !no_procedures;
+            let package = assemble_context_package(store, &request, embedder)?;
+            if json {
+                print_json(&package)?;
+            } else if render {
+                print!("{}", package.render());
+            } else {
+                print_value(&package, false)?;
+            }
+        }
+        CognitiveCommand::Inspect { memory_id } => {
+            let inspection = inspect_memory_cognition(store, &memory_id)?;
+            let decisions: Vec<_> = store
+                .list_memory_decisions(None, khemnora_core::cognitive::MAX_COGNITIVE_PAGE)?
+                .into_iter()
+                .filter(|decision| decision.memory_id.as_deref() == Some(memory_id.as_str()))
+                .take(5)
+                .collect();
+            if json {
+                let mut value = serde_json::to_value(&inspection)?;
+                if let Some(object) = value.as_object_mut() {
+                    object.insert(
+                        "recent_decisions".to_string(),
+                        serde_json::to_value(&decisions)?,
+                    );
+                }
+                print_json(&value)?;
+            } else {
+                print_value(&inspection, false)?;
+                if !decisions.is_empty() {
+                    println!();
+                    println!("recent decisions:");
+                    for decision in decisions {
+                        println!(
+                            "  {}  {}  {}",
+                            decision.decision.as_str(),
+                            decision.agent_id,
+                            truncate(&decision.content, 60)
+                        );
+                    }
+                }
+            }
+        }
+        CognitiveCommand::Feedback(action) => match action {
+            CognitiveFeedbackCommand::Record {
+                task,
+                useful,
+                irrelevant,
+                missing,
+                outdated,
+                procedure_ok,
+                procedure_failed,
+                new_knowledge,
+                self_evaluation,
+                agent,
+                project,
+                no_apply,
+            } => {
+                let mut input = TaskFeedbackInput::new(task);
+                input.useful_memory_ids = useful;
+                input.irrelevant_memory_ids = irrelevant;
+                input.missing_information = missing;
+                input.outdated_memory_ids = outdated;
+                input.successful_procedure_ids = procedure_ok;
+                input.failed_procedure_ids = procedure_failed;
+                input.new_knowledge = new_knowledge;
+                input.self_evaluation = self_evaluation;
+                input.agent_id = agent;
+                input.project_id = project;
+                let outcome = store.record_task_feedback(&input, !no_apply, actor)?;
+                print_value(&outcome, json)?;
+            }
+            CognitiveFeedbackCommand::List { agent, limit } => {
+                let feedback = store.list_task_feedback(agent.as_deref(), limit)?;
+                print_value(&feedback, json)?;
+            }
+            CognitiveFeedbackCommand::Show { id } => {
+                let feedback = store
+                    .list_task_feedback(None, khemnora_core::cognitive::MAX_COGNITIVE_PAGE)?
+                    .into_iter()
+                    .find(|feedback| feedback.id == id)
+                    .with_context(|| format!("feedback {id} not found"))?;
+                let adjustments = store.feedback_adjustments(&id)?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "feedback": feedback,
+                        "adjustments": adjustments,
+                    }))?;
+                } else {
+                    println!("feedback: {}", feedback.id);
+                    println!("task:     {}", feedback.task);
+                    println!("agent:    {}", feedback.agent_id.as_deref().unwrap_or("-"));
+                    println!("applied:  {}", feedback.applied);
+                    println!("created:  {}", feedback.created_at);
+                    if let Some(evaluation) = &feedback.self_evaluation {
+                        println!("self:     {evaluation}");
+                    }
+                    println!("adjustments: {}", adjustments.len());
+                    for adjustment in adjustments {
+                        println!(
+                            "  {}  {}  {:?} -> {:?}{}",
+                            adjustment.memory_id.as_deref().unwrap_or("-"),
+                            adjustment.signal,
+                            adjustment.before_utility,
+                            adjustment.after_utility,
+                            if adjustment.reverted_at.is_some() {
+                                "  (reverted)"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
+            CognitiveFeedbackCommand::Revert { id } => {
+                let reverted = store.revert_task_feedback(&id, actor)?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "feedback_id": id,
+                        "reverted": reverted,
+                    }))?;
+                } else {
+                    println!("reverted {reverted} adjustment(s) for {id}");
+                }
+            }
+            CognitiveFeedbackCommand::Memory {
+                memory_id,
+                positive,
+                negative,
+            } => {
+                let positive = match (positive, negative) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => bail!("pass exactly one of --positive or --negative"),
+                };
+                let utility = store.record_memory_feedback(&memory_id, positive, actor)?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "memory_id": memory_id,
+                        "positive": positive,
+                        "utility": utility,
+                    }))?;
+                } else {
+                    println!(
+                        "{} {}: utility {:.3}",
+                        memory_id,
+                        if positive { "positive" } else { "negative" },
+                        utility
+                    );
+                }
+            }
+        },
+        CognitiveCommand::Maintenance(action) => match action {
+            CognitiveMaintenanceCommand::Create {
+                kind,
+                batch_size,
+                max_batches,
+                payload,
+                agent,
+            } => {
+                let kind: MaintenanceKind = kind.parse()?;
+                let payload = match payload {
+                    Some(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+                        .with_context(|| "--payload must be valid JSON")?,
+                    None => serde_json::json!({}),
+                };
+                let new = NewMaintenanceTask::new(kind, agent)
+                    .with_batch_size(batch_size)
+                    .with_max_batches(max_batches)
+                    .with_payload(payload);
+                let task = store.create_maintenance_task(&new)?;
+                print_value(&task, json)?;
+            }
+            CognitiveMaintenanceCommand::Run { id, worker } => {
+                let loaded = load_embedder(config);
+                let report = store.run_maintenance_task(&id, &worker, loaded.as_ref())?;
+                print_value(&report, json)?;
+            }
+            CognitiveMaintenanceCommand::List { status, limit } => {
+                let status = status
+                    .map(|raw| raw.parse::<MaintenanceStatus>())
+                    .transpose()?;
+                let tasks = store.list_maintenance_tasks(status, limit)?;
+                print_value(&tasks, json)?;
+            }
+            CognitiveMaintenanceCommand::Show { id } => {
+                let task = store
+                    .get_maintenance_task(&id)?
+                    .with_context(|| format!("maintenance task {id} not found"))?;
+                print_value(&task, json)?;
+            }
+            CognitiveMaintenanceCommand::Cancel { id, agent } => {
+                let task = store.request_maintenance_cancel(&id, &agent)?;
+                print_value(&task, json)?;
+            }
+        },
+    }
+    Ok(())
 }
 
 fn print_claim(claim: &khemnora_core::Claim, json: bool) -> Result<()> {
