@@ -66,6 +66,14 @@ jobs:
         working-directory: apps/desktop
         run: npm test
 
+      - name: Build CLI sidecar
+        shell: pwsh
+        run: |
+          cargo build --release -p khemnora-cli
+          $dir = "apps/desktop/src-tauri/binaries"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "target/release/khem.exe" (Join-Path $dir "khem.exe") -Force
+
       - name: Run workspace tests
         run: cargo test --workspace
 
