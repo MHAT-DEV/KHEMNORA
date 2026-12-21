@@ -4,6 +4,7 @@
 //! proposal; every apply writes a history row with before/after snapshots, and
 //! a revert refuses to overwrite a memory that changed since the apply.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -373,6 +374,29 @@ fn canonical_link(from: &str, to: &str, link_type: &str) -> (String, String) {
     }
 }
 
+/// Collect every embedded memory snapshot by `(id, revision)`.
+fn collect_memory_versions(value: &serde_json::Value, out: &mut BTreeSet<(String, i64)>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let (Some(id), Some(revision)) = (
+                map.get("id").and_then(serde_json::Value::as_str),
+                map.get("revision").and_then(serde_json::Value::as_i64),
+            ) {
+                out.insert((id.to_string(), revision));
+            }
+            for child in map.values() {
+                collect_memory_versions(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                collect_memory_versions(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Store {
     /// Prepare a proposal. Reusing an idempotency key returns the stored row.
     pub fn create_memory_proposal(&mut self, new: &NewMemoryProposal) -> Result<MemoryProposal> {
@@ -731,6 +755,11 @@ impl Store {
         };
 
         let now = now_rfc3339();
+        let mut versions = BTreeSet::new();
+        collect_memory_versions(&after, &mut versions);
+        for (memory_id, revision) in versions {
+            super::events::enqueue_memory_lifecycle_in_tx(&tx, &memory_id, revision, &now)?;
+        }
         tx.execute(
             "UPDATE memory_proposals SET status = 'applied', applied_at = ?1 WHERE id = ?2",
             params![now, id],
@@ -923,6 +952,11 @@ impl Store {
         };
 
         let now = now_rfc3339();
+        let mut versions = BTreeSet::new();
+        collect_memory_versions(&revert_after, &mut versions);
+        for (memory_id, revision) in versions {
+            super::events::enqueue_memory_lifecycle_in_tx(&tx, &memory_id, revision, &now)?;
+        }
         tx.execute(
             "UPDATE memory_proposals SET status = 'reverted', reverted_at = ?1 WHERE id = ?2",
             params![now, id],
@@ -1037,6 +1071,12 @@ mod tests {
         let created: Memory =
             serde_json::from_value(history[0].after.clone().unwrap()["memory"].clone()).unwrap();
         assert_eq!(created.content, "KHEMNORA runs locally");
+        // Apply commits the memory and its outbox events together.
+        let events = store.list_memory_events(None, 50).unwrap();
+        assert!(events.iter().any(|event| {
+            event.kind == super::super::MemoryEventKind::IndexRequested
+                && event.payload["memory_id"].as_str() == Some(created.id.as_str())
+        }));
 
         let reverted = store.revert_memory_proposal(&proposal.id, "user").unwrap();
         assert_eq!(reverted.status, CognitiveProposalStatus::Reverted);

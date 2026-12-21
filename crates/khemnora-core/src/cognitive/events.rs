@@ -10,7 +10,7 @@
 use std::str::FromStr;
 use std::time::Duration;
 
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -197,6 +197,51 @@ fn shift_minutes(instant: &str, minutes: i64) -> String {
         .unwrap_or_else(|_| instant.to_string())
 }
 
+/// Insert one event idempotently on an existing connection or transaction.
+pub(crate) fn enqueue_event_in_tx(
+    conn: &Connection,
+    event_key: &str,
+    kind: MemoryEventKind,
+    payload: &Value,
+    now: &str,
+) -> Result<()> {
+    let payload_json = serde_json::to_string(payload)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO memory_events \
+         (event_key, kind, payload_json, status, attempts, available_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?4, ?4)",
+        params![event_key, kind.as_str(), payload_json, now],
+    )?;
+    Ok(())
+}
+
+/// Enqueue the lifecycle events for one committed memory revision.
+///
+/// The keys include the revision, so a replay for an older revision cannot
+/// suppress the event for a newer one, and an asynchronous handler always
+/// reads current authoritative data.
+pub(crate) fn enqueue_memory_lifecycle_in_tx(
+    conn: &Connection,
+    memory_id: &str,
+    revision: i64,
+    now: &str,
+) -> Result<()> {
+    for (prefix, kind) in [
+        ("memory", MemoryEventKind::MemoryEncoded),
+        ("index", MemoryEventKind::IndexRequested),
+        ("cache", MemoryEventKind::RetrievalCacheInvalidated),
+    ] {
+        enqueue_event_in_tx(
+            conn,
+            &format!("{prefix}:{memory_id}:{revision}"),
+            kind,
+            &serde_json::json!({ "memory_id": memory_id, "revision": revision }),
+            now,
+        )?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Enqueue one event idempotently by `event_key`.
     ///
@@ -215,13 +260,7 @@ impl Store {
             ));
         }
         let now = now_rfc3339();
-        let payload_json = serde_json::to_string(payload)?;
-        self.conn.execute(
-            "INSERT OR IGNORE INTO memory_events \
-             (event_key, kind, payload_json, status, attempts, available_at, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?4, ?4)",
-            params![event_key, kind.as_str(), payload_json, now],
-        )?;
+        enqueue_event_in_tx(&self.conn, event_key, kind, payload, &now)?;
         self.conn
             .query_row(
                 &format!("SELECT {EVENT_COLUMNS} FROM memory_events WHERE event_key = ?1"),
