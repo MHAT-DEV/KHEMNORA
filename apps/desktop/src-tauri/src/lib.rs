@@ -1,23 +1,102 @@
 //! KHEMNORA desktop backend: Tauri commands over the shared Rust core.
 //!
-//! Commands are thin wrappers around [`vault::VaultState`]; the vault logic
-//! lives in `vault.rs` so it can be tested without Tauri. Every command takes
-//! the shared [`vault::AppState`], locks it once and returns
-//! `Result<T, String>` with the core error rendered as text.
+//! Commands are thin wrappers around testable modules: [`vault::VaultState`],
+//! [`mcp`], [`cli`] and [`diagnostics`]. Every command takes managed state,
+//! locks it once and returns `Result<T, String>` with the error rendered as
+//! text. Secrets cross this boundary exactly once (client creation/rotation)
+//! and are never stored by the backend.
 
+pub mod cli;
+pub mod diagnostics;
+pub mod mcp;
+pub mod snap_layout;
 pub mod updater;
 pub mod vault;
+pub mod window_state;
 
-use khemnora_core::{
-    AssembledContext, AuditEntry, Document, Entity, GraphNeighborhood, HandoffPackage, IndexReport,
-    Memory, Relationship, RetrievalResult, Stats,
+use std::path::PathBuf;
+
+use khemnora_core::organization::{
+    Collection, CollectionDeletion, CollectionItems, CollectionMember, CollectionMove,
+    CollectionPatch, MembershipView, SavedView, Space, SpaceDeletion, SpacePatch, TagUsage,
 };
-use tauri::State;
+use khemnora_core::{
+    AssembledContext, AuditEntry, DiagnosticCheck, Document, Entity, GraphNeighborhood,
+    HandoffPackage, IndexReport, Memory, Relationship, RetrievalResult, Stats,
+};
+use tauri::{AppHandle, Manager, State};
 
+use cli::CliPaths;
+use mcp::McpService;
 use vault::{
     AppConfig, AppState, ContextArgs, HandoffArgs, MemoryDetail, MemoryListFilterArgs,
     MemoryPatchArgs, NewMemoryArgs, SearchArgs, TimelineArgs, VaultInfo,
 };
+
+// ------------------------------------------------------------------- helpers
+
+/// Where the CLI may be found and installed for this application instance.
+fn cli_paths(app: &AppHandle, state: &AppState) -> CliPaths {
+    let app_data_dir = state
+        .vault_dir()
+        .or_else(|| {
+            khemnora_core::Config::load(None)
+                .ok()
+                .map(|config| config.vault_dir)
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut paths = CliPaths::new(app_data_dir);
+    paths.bundled_cli = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("binaries").join(cli::CLI_FILE_NAME))
+        .filter(|path| path.is_file());
+    paths.dev_dirs = development_cli_dirs();
+    paths
+}
+
+/// Development builds are not installed next to the CLI, so look in the
+/// usual Cargo/Tauri output directories. Release builds rely on the bundled
+/// resource or the managed install instead.
+fn development_cli_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(parent) = executable.parent() {
+            dirs.push(parent.to_path_buf());
+            if let Some(target) = parent.parent() {
+                dirs.push(target.join("release"));
+                dirs.push(target.join("debug"));
+            }
+        }
+    }
+    if let Ok(current) = std::env::current_dir() {
+        for ancestor in current.ancestors().take(4) {
+            dirs.push(ancestor.join("target").join("debug"));
+            dirs.push(ancestor.join("target").join("release"));
+            dirs.push(ancestor.join("dist").join("release"));
+        }
+    }
+    dirs
+}
+
+fn app_info(app: &AppHandle, paths: &CliPaths) -> diagnostics::AppInfo {
+    diagnostics::AppInfo::new(
+        app.package_info().version.to_string(),
+        std::env::current_exe()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "unknown".to_string()),
+        paths.app_data_dir.to_string_lossy().into_owned(),
+    )
+}
+
+fn first_cli(paths: &CliPaths) -> Result<cli::CliCandidate, String> {
+    cli::discover(paths).into_iter().next().ok_or_else(|| {
+        "no `khem` executable was found. Install the CLI first (Integrations → CLI).".to_string()
+    })
+}
+
+// -------------------------------------------------------------------- vault
 
 #[tauri::command]
 fn open_vault(state: State<'_, AppState>, vault_path: Option<String>) -> Result<VaultInfo, String> {
@@ -27,6 +106,11 @@ fn open_vault(state: State<'_, AppState>, vault_path: Option<String>) -> Result<
 #[tauri::command]
 fn vault_info(state: State<'_, AppState>) -> Result<VaultInfo, String> {
     state.with_vault(|vault| vault.info())
+}
+
+#[tauri::command]
+fn vault_revision(state: State<'_, AppState>) -> Result<vault::VaultRevision, String> {
+    state.with_vault(|vault| vault.revision())
 }
 
 #[tauri::command]
@@ -136,6 +220,11 @@ fn relationships(
 }
 
 #[tauri::command]
+fn relationship_delete(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    state.with_vault(|vault| vault.delete_relationship(&id))
+}
+
+#[tauri::command]
 fn timeline(state: State<'_, AppState>, args: TimelineArgs) -> Result<Vec<Memory>, String> {
     state.with_vault(|vault| vault.timeline(args))
 }
@@ -163,9 +252,203 @@ fn reindex(state: State<'_, AppState>, rebuild: bool) -> Result<IndexReport, Str
     state.with_vault(|vault| vault.reindex(rebuild))
 }
 
+// --------------------------------------------------------------- organization
+
+#[tauri::command]
+fn spaces(state: State<'_, AppState>, include_archived: bool) -> Result<Vec<Space>, String> {
+    state.with_vault(|vault| vault.spaces(include_archived))
+}
+
+#[tauri::command]
+fn space_create(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+) -> Result<Space, String> {
+    state.with_vault(|vault| vault.space_create(name, description))
+}
+
+#[tauri::command]
+fn space_update(
+    state: State<'_, AppState>,
+    id: String,
+    patch: SpacePatch,
+) -> Result<Space, String> {
+    state.with_vault(|vault| vault.space_update(&id, patch))
+}
+
+#[tauri::command]
+fn space_delete(
+    state: State<'_, AppState>,
+    id: String,
+    confirm: bool,
+) -> Result<SpaceDeletion, String> {
+    state.with_vault(|vault| vault.space_delete(&id, confirm))
+}
+
+#[tauri::command]
+fn collections(
+    state: State<'_, AppState>,
+    space_id: Option<String>,
+    include_archived: bool,
+) -> Result<Vec<Collection>, String> {
+    state.with_vault(|vault| vault.collections(space_id, include_archived))
+}
+
+#[tauri::command]
+fn collection_create(
+    state: State<'_, AppState>,
+    space_id: String,
+    parent_id: Option<String>,
+    name: String,
+    description: Option<String>,
+) -> Result<Collection, String> {
+    state.with_vault(|vault| vault.collection_create(space_id, parent_id, name, description))
+}
+
+#[tauri::command]
+fn collection_update(
+    state: State<'_, AppState>,
+    id: String,
+    patch: CollectionPatch,
+) -> Result<Collection, String> {
+    state.with_vault(|vault| vault.collection_update(&id, patch))
+}
+
+#[tauri::command]
+fn collection_move(
+    state: State<'_, AppState>,
+    id: String,
+    change: CollectionMove,
+) -> Result<Collection, String> {
+    state.with_vault(|vault| vault.collection_move(&id, change))
+}
+
+#[tauri::command]
+fn collection_delete(
+    state: State<'_, AppState>,
+    id: String,
+    confirm: bool,
+) -> Result<CollectionDeletion, String> {
+    state.with_vault(|vault| vault.collection_delete(&id, confirm))
+}
+
+#[tauri::command]
+fn collection_member_add(
+    state: State<'_, AppState>,
+    collection_id: String,
+    item_kind: String,
+    item_id: String,
+    primary: bool,
+) -> Result<CollectionMember, String> {
+    state.with_vault(|vault| {
+        vault.collection_member_add(&collection_id, &item_kind, &item_id, primary)
+    })
+}
+
+#[tauri::command]
+fn collection_member_remove(
+    state: State<'_, AppState>,
+    collection_id: String,
+    item_kind: String,
+    item_id: String,
+) -> Result<bool, String> {
+    state.with_vault(|vault| vault.collection_member_remove(&collection_id, &item_kind, &item_id))
+}
+
+#[tauri::command]
+fn collection_primary_set(
+    state: State<'_, AppState>,
+    item_kind: String,
+    item_id: String,
+    collection_id: Option<String>,
+) -> Result<(), String> {
+    state.with_vault(|vault| vault.collection_primary_set(&item_kind, &item_id, collection_id))
+}
+
+#[tauri::command]
+fn item_memberships(
+    state: State<'_, AppState>,
+    item_kind: String,
+    item_id: String,
+) -> Result<Vec<MembershipView>, String> {
+    state.with_vault(|vault| vault.item_memberships(&item_kind, &item_id))
+}
+
+#[tauri::command]
+fn collection_items(
+    state: State<'_, AppState>,
+    collection_id: String,
+    limit: usize,
+    offset: usize,
+) -> Result<CollectionItems, String> {
+    state.with_vault(|vault| vault.collection_items(&collection_id, limit, offset))
+}
+
+#[tauri::command]
+fn tags_usage(state: State<'_, AppState>) -> Result<Vec<TagUsage>, String> {
+    state.with_vault(|vault| vault.tags_usage())
+}
+
+#[tauri::command]
+fn tag_rename(state: State<'_, AppState>, from: String, to: String) -> Result<TagUsage, String> {
+    state.with_vault(|vault| vault.tag_rename(from, to))
+}
+
+#[tauri::command]
+fn tag_merge(state: State<'_, AppState>, from: String, into: String) -> Result<TagUsage, String> {
+    state.with_vault(|vault| vault.tag_merge(from, into))
+}
+
+#[tauri::command]
+fn tag_delete(state: State<'_, AppState>, name: String) -> Result<bool, String> {
+    state.with_vault(|vault| vault.tag_delete(name))
+}
+
+#[tauri::command]
+fn saved_views(
+    state: State<'_, AppState>,
+    scope: Option<String>,
+) -> Result<Vec<SavedView>, String> {
+    state.with_vault(|vault| vault.saved_views(scope))
+}
+
+#[tauri::command]
+fn saved_view_create(
+    state: State<'_, AppState>,
+    name: String,
+    scope: String,
+    config: serde_json::Value,
+) -> Result<SavedView, String> {
+    state.with_vault(|vault| vault.saved_view_create(name, scope, config))
+}
+
+#[tauri::command]
+fn saved_view_update(
+    state: State<'_, AppState>,
+    id: String,
+    name: Option<String>,
+    config: Option<serde_json::Value>,
+) -> Result<SavedView, String> {
+    state.with_vault(|vault| vault.saved_view_update(&id, name, config))
+}
+
+#[tauri::command]
+fn saved_view_delete(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    state.with_vault(|vault| vault.saved_view_delete(&id))
+}
+
 #[tauri::command]
 fn app_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
     state.with_vault(|vault| Ok(vault.app_config()))
+}
+
+/// The webview reports the maximize button in CSS pixels; the native
+/// hit-test works in physical client pixels.
+#[tauri::command]
+fn set_maximize_button_rect(rect: Option<snap_layout::ButtonRect>) -> Result<(), String> {
+    snap_layout::set_button_rect(rect.and_then(snap_layout::to_physical));
+    Ok(())
 }
 
 #[tauri::command]
@@ -178,20 +461,241 @@ fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> 
     window.set_theme(theme).map_err(|error| error.to_string())
 }
 
+// ----------------------------------------------------------------------- cli
+
+#[tauri::command]
+fn cli_status(app: AppHandle, state: State<'_, AppState>) -> Result<cli::CliStatus, String> {
+    Ok(cli::status(&cli_paths(&app, &state)))
+}
+
+#[tauri::command]
+fn cli_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source: Option<String>,
+    force: bool,
+) -> Result<cli::CliStatus, String> {
+    let paths = cli_paths(&app, &state);
+    cli::install(&paths, source.as_deref().map(std::path::Path::new), force)
+}
+
+#[tauri::command]
+fn cli_add_to_path(app: AppHandle, state: State<'_, AppState>) -> Result<cli::CliStatus, String> {
+    cli::add_to_path(&cli_paths(&app, &state))
+}
+
+#[tauri::command]
+fn cli_remove_from_path(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<cli::CliStatus, String> {
+    cli::remove_from_path(&cli_paths(&app, &state))
+}
+
+#[tauri::command]
+fn cli_verify(app: AppHandle, state: State<'_, AppState>) -> Result<cli::CliVerification, String> {
+    Ok(cli::verify(&cli_paths(&app, &state)))
+}
+
+// ----------------------------------------------------------------------- mcp
+
+#[tauri::command]
+fn mcp_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, McpService>,
+) -> Result<mcp::McpStatus, String> {
+    let paths = cli_paths(&app, &state);
+    state.with_vault(|vault| mcp::status(vault, &paths, service.inner()))
+}
+
+#[tauri::command]
+fn mcp_clients(state: State<'_, AppState>) -> Result<Vec<mcp::McpClientView>, String> {
+    state.with_vault(|vault| mcp::list_clients(&vault.store))
+}
+
+#[tauri::command]
+fn mcp_client_create(
+    state: State<'_, AppState>,
+    name: String,
+    capabilities: Vec<String>,
+    expires_at: Option<String>,
+    task_scope: Option<String>,
+) -> Result<mcp::IssuedMcpClient, String> {
+    state.with_vault(|vault| {
+        mcp::create_client(
+            &mut vault.store,
+            &name,
+            &capabilities,
+            expires_at,
+            task_scope,
+            vault::DESKTOP_ACTOR,
+        )
+    })
+}
+
+#[tauri::command]
+fn mcp_client_rotate(
+    state: State<'_, AppState>,
+    client: String,
+) -> Result<mcp::IssuedMcpClient, String> {
+    state.with_vault(|vault| mcp::rotate_client(&mut vault.store, &client, vault::DESKTOP_ACTOR))
+}
+
+#[tauri::command]
+fn mcp_client_revoke(
+    state: State<'_, AppState>,
+    client: String,
+) -> Result<mcp::McpClientView, String> {
+    state.with_vault(|vault| mcp::revoke_client(&mut vault.store, &client, vault::DESKTOP_ACTOR))
+}
+
+#[tauri::command]
+fn mcp_client_set_capabilities(
+    state: State<'_, AppState>,
+    client: String,
+    capabilities: Vec<String>,
+) -> Result<mcp::McpClientView, String> {
+    state.with_vault(|vault| {
+        mcp::set_client_capabilities(
+            &mut vault.store,
+            &client,
+            &capabilities,
+            vault::DESKTOP_ACTOR,
+        )
+    })
+}
+
+#[tauri::command]
+fn mcp_settings_get(state: State<'_, AppState>) -> Result<mcp::McpSettingsView, String> {
+    state.with_vault(|vault| {
+        let (settings, error) = mcp::load_settings(&vault.config.vault_dir);
+        Ok(mcp::McpSettingsView { settings, error })
+    })
+}
+
+#[tauri::command]
+fn mcp_settings_save(
+    state: State<'_, AppState>,
+    settings: mcp::McpSettings,
+) -> Result<mcp::McpSettings, String> {
+    state.with_vault(|vault| {
+        mcp::save_settings(&vault.config.vault_dir, &settings)?;
+        Ok(settings)
+    })
+}
+
+#[tauri::command]
+fn mcp_client_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preset: String,
+    token: String,
+) -> Result<mcp::GeneratedConfig, String> {
+    let preset = mcp::ConfigPreset::parse(&preset)
+        .ok_or_else(|| format!("unknown configuration preset `{preset}`"))?;
+    let paths = cli_paths(&app, &state);
+    let cli = first_cli(&paths)?;
+    mcp::client_config(preset, std::path::Path::new(&cli.path), &token)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn mcp_service_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, McpService>,
+    token: String,
+) -> Result<mcp::McpServiceView, String> {
+    let paths = cli_paths(&app, &state);
+    let cli = first_cli(&paths)?;
+    let vault_dir = state
+        .vault_dir()
+        .ok_or_else(|| "no vault is open; call open_vault first".to_string())?;
+    service.start(std::path::Path::new(&cli.path), &vault_dir, &token)
+}
+
+#[tauri::command]
+fn mcp_service_stop(service: State<'_, McpService>) -> Result<mcp::McpServiceView, String> {
+    service.stop()
+}
+
+#[tauri::command]
+fn mcp_service_status(service: State<'_, McpService>) -> Result<mcp::McpServiceView, String> {
+    Ok(service.status())
+}
+
+#[tauri::command]
+fn mcp_diagnostics(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, McpService>,
+) -> Result<Vec<DiagnosticCheck>, String> {
+    let paths = cli_paths(&app, &state);
+    state.with_vault(|vault| Ok(mcp::diagnostics(vault, &paths, service.inner())))
+}
+
+// --------------------------------------------------------------- diagnostics
+
+#[tauri::command]
+fn system_diagnostics(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service: State<'_, McpService>,
+) -> Result<diagnostics::SystemDiagnostics, String> {
+    let paths = cli_paths(&app, &state);
+    let info = app_info(&app, &paths);
+    state.with_optional_vault(|vault| {
+        let vault: Result<&vault::VaultState, String> = match vault {
+            Some(vault) => Ok(vault),
+            None => Err("no vault is open".to_string()),
+        };
+        diagnostics::system_diagnostics(info, vault, &paths, service.inner())
+    })
+}
+
 pub fn run() {
     let app_state = AppState::from_default_vault();
     let vault_open = app_state.is_open();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
+        .manage(McpService::default())
         .manage(updater::UpdateState::default())
-        .setup(move |_app| {
+        .setup(move |app| {
             updater::record_startup_health(vault_open);
+            // Geometry lives beside the other per-user application config,
+            // not inside the vault: it is machine/display specific.
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("khemnora-desktop"));
+            app.manage(window_state::WindowStateStore::new(
+                config_dir.join(window_state::STATE_FILE),
+            ));
+            if let Some(window) = app.get_webview_window("main") {
+                let maximize =
+                    if let Some(store) = app.try_state::<window_state::WindowStateStore>() {
+                        window_state::restore(&window, store.inner())
+                    } else {
+                        false
+                    };
+                snap_layout::install(&window);
+                // The window starts hidden so the restored geometry is the
+                // first thing painted; it must always be shown, even if a
+                // restore step failed.
+                if let Err(error) = window.show() {
+                    eprintln!("window: could not show the main window: {error}");
+                } else if maximize {
+                    window_state::maximize(&window);
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             open_vault,
             vault_info,
+            vault_revision,
             stats,
             list_memories,
             get_memory,
@@ -207,13 +711,56 @@ pub fn run() {
             resolve_entity,
             graph,
             relationships,
+            relationship_delete,
             timeline,
             list_audit,
             assemble_context,
             build_handoff,
             reindex,
+            spaces,
+            space_create,
+            space_update,
+            space_delete,
+            collections,
+            collection_create,
+            collection_update,
+            collection_move,
+            collection_delete,
+            collection_member_add,
+            collection_member_remove,
+            collection_primary_set,
+            item_memberships,
+            collection_items,
+            tags_usage,
+            tag_rename,
+            tag_merge,
+            tag_delete,
+            saved_views,
+            saved_view_create,
+            saved_view_update,
+            saved_view_delete,
             app_config,
+            set_maximize_button_rect,
             set_window_theme,
+            cli_status,
+            cli_install,
+            cli_add_to_path,
+            cli_remove_from_path,
+            cli_verify,
+            mcp_status,
+            mcp_clients,
+            mcp_client_create,
+            mcp_client_rotate,
+            mcp_client_revoke,
+            mcp_client_set_capabilities,
+            mcp_settings_get,
+            mcp_settings_save,
+            mcp_client_config,
+            mcp_service_start,
+            mcp_service_stop,
+            mcp_service_status,
+            mcp_diagnostics,
+            system_diagnostics,
             updater::app_version,
             updater::check_update,
             updater::install_update,
@@ -221,11 +768,25 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building KHEMNORA");
-    app.run(|_app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: window_event,
+            ..
+        } => window_state::track(app_handle, &label, &window_event),
+        tauri::RunEvent::ExitRequested { .. } => {
+            if let Some(store) = app_handle.try_state::<window_state::WindowStateStore>() {
+                store.flush();
+            }
+        }
+        tauri::RunEvent::Exit => {
             // A deliberate quit during the post-update stabilization window
             // must not be mistaken for a crash.
             updater::record_clean_exit();
+            if let Some(store) = app_handle.try_state::<window_state::WindowStateStore>() {
+                store.flush();
+            }
         }
+        _ => {}
     });
 }

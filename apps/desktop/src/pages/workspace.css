@@ -378,3 +378,58 @@
   font-weight: 700;
   letter-spacing: 0.14em;
 }
+
+/* ------------------------------------------------ MCP & integrations */
+
+.check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.check-item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong, var(--border));
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--surface-2, transparent);
+}
+
+.check-item.check-healthy {
+  border-left-color: var(--good, #3fae7a);
+}
+
+.check-item.check-warning {
+  border-left-color: var(--warn, #c9922e);
+}
+
+.check-item.check-failed {
+  border-left-color: var(--bad, #cf5b5b);
+}
+
+.check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.check-id {
+  color: var(--muted);
+}
+
+.token-value {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--code-bg, var(--surface-2, transparent));
+}
+
+.tone-bad {
+  color: var(--bad, #cf5b5b);
+}

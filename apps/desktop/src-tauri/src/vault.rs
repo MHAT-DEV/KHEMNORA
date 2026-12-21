@@ -11,6 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use khemnora_core::organization::{
+    Collection, CollectionDeletion, CollectionItems, CollectionMember, CollectionMove,
+    CollectionPatch, MembershipView, SavedView, Space, SpaceDeletion, SpacePatch, TagUsage,
+};
 use khemnora_core::{
     AssembledContext, AuditEntry, Config, ContextProfile, ContextRequest, Document, Entity,
     GraphNeighborhood, HandoffPackage, HandoffRequest, HashingEmbedder, HeuristicTokenizer,
@@ -35,6 +39,7 @@ pub struct VaultInfo {
     pub vault_dir: String,
     pub database_path: String,
     pub schema_version: i64,
+    pub encrypted: bool,
     pub stats: Stats,
 }
 
@@ -53,6 +58,20 @@ pub struct MemoryDetail {
     pub memory: Memory,
     pub sources: Vec<MemorySource>,
     pub revisions: Vec<MemoryRevision>,
+}
+
+/// Cross-process change token for the open vault.
+///
+/// `digest` is opaque: the frontend compares it for equality to detect changes
+/// made by the CLI, MCP clients, indexing or maintenance. `sequence` is the
+/// audit chain head for diagnostics and event ordering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultRevision {
+    pub vault: String,
+    pub schema_version: i64,
+    pub sequence: i64,
+    pub digest: String,
 }
 
 // -------------------------------------------------------------- command args
@@ -118,6 +137,10 @@ pub struct ContextArgs {
     pub budget: Option<usize>,
     #[serde(default)]
     pub max_memories: Option<usize>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub entity_id: Option<String>,
     pub include_sources: bool,
 }
 
@@ -169,6 +192,10 @@ pub struct MemoryPatchArgs {
     pub restore: bool,
     #[serde(default)]
     pub note: Option<String>,
+    /// Revision the edit started from. When set, the update is rejected if
+    /// the memory changed in the meantime instead of overwriting newer data.
+    #[serde(default)]
+    pub expected_revision: Option<i64>,
 }
 
 // ------------------------------------------------------------ shared state
@@ -214,6 +241,26 @@ impl AppState {
         f(vault).map_err(|error| error.to_string())
     }
 
+    /// Run `f` with the active vault when one is open, or with `None`.
+    ///
+    /// Used by screens such as system health that must still render an
+    /// actionable state when the vault cannot be opened.
+    pub fn with_optional_vault<T>(
+        &self,
+        f: impl FnOnce(Option<&mut VaultState>) -> T,
+    ) -> Result<T, String> {
+        let mut guard = self.lock()?;
+        Ok(f(guard.as_mut()))
+    }
+
+    /// Directory of the open vault, if any.
+    pub fn vault_dir(&self) -> Option<PathBuf> {
+        self.vault
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|vault| vault.config.vault_dir.clone()))
+    }
+
     /// Open (or create), persist and activate a vault. `None` uses the default.
     pub fn open_vault(&self, vault_path: Option<String>) -> Result<VaultInfo, String> {
         let vault = VaultState::open(normalize_vault_path(vault_path))
@@ -229,6 +276,18 @@ impl AppState {
         self.vault
             .lock()
             .map_err(|_| "vault state lock poisoned; restart KHEMNORA".to_string())
+    }
+
+    /// Non-blocking vault lock for shutdown coordination. `Ok(None)` means a
+    /// command is still using the vault, so a restart must wait.
+    pub fn try_lock_vault(&self) -> Result<Option<MutexGuard<'_, Option<VaultState>>>, String> {
+        match self.vault.try_lock() {
+            Ok(guard) => Ok(Some(guard)),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                Err("vault state lock poisoned; restart KHEMNORA".to_string())
+            }
+        }
     }
 }
 
@@ -252,6 +311,9 @@ fn path_string(path: &Path) -> String {
 pub struct VaultState {
     pub config: Config,
     pub store: Store,
+    /// Unlocked key material when the vault is encrypted. Never exposed across
+    /// the Tauri boundary; used for audit verification and vault diagnostics.
+    pub vault: Option<khemnora_core::vault::Vault>,
 }
 
 impl VaultState {
@@ -261,9 +323,25 @@ impl VaultState {
         fs::create_dir_all(&config.vault_dir)?;
         // Unlocks an encrypted vault through the OS credential store or
         // KHEMNORA_MASTER_KEY; plaintext vaults keep opening unchanged.
-        let (mut store, _vault) = khemnora_core::vault::open_session(&config)?;
+        let (mut store, vault) = khemnora_core::vault::open_session(&config)?;
         store.migrate()?;
-        Ok(Self { config, store })
+        Ok(Self {
+            config,
+            store,
+            vault,
+        })
+    }
+
+    /// Vault diagnostics from live data. The audit key stays in this process.
+    pub fn diagnostics(&self) -> Result<khemnora_core::VaultDiagnostics, KhemnoraError> {
+        let audit_key = self.vault.as_ref().map(|vault| vault.audit_key());
+        let checkpoint = khemnora_core::audit::checkpoint_path(&self.config.vault_dir);
+        khemnora_core::diagnostics::vault_diagnostics(
+            &self.store,
+            &self.config.vault_dir,
+            audit_key.as_deref(),
+            Some(&checkpoint),
+        )
     }
 
     pub fn info(&self) -> Result<VaultInfo, KhemnoraError> {
@@ -271,7 +349,19 @@ impl VaultState {
             vault_dir: path_string(&self.config.vault_dir),
             database_path: path_string(&self.config.database_path()),
             schema_version: self.store.schema_version()?,
+            encrypted: self.store.is_encrypted(),
             stats: self.store.stats()?,
+        })
+    }
+
+    /// Durable change token used by the Desktop to reconcile after missed
+    /// events. Cheap enough for a bounded background check.
+    pub fn revision(&self) -> Result<VaultRevision, KhemnoraError> {
+        Ok(VaultRevision {
+            vault: path_string(&self.config.vault_dir),
+            schema_version: self.store.schema_version()?,
+            sequence: self.store.audit_head()?,
+            digest: self.store.change_token()?,
         })
     }
 
@@ -358,6 +448,19 @@ impl VaultState {
         id: &str,
         patch: MemoryPatchArgs,
     ) -> Result<Memory, KhemnoraError> {
+        if let Some(expected) = patch.expected_revision {
+            let current = self
+                .store
+                .get_memory(id)?
+                .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
+            if current.revision != expected {
+                return Err(KhemnoraError::Conflict(format!(
+                    "memory {id} changed since it was opened (expected revision {expected}, \
+                     current revision {}); reload it and apply the edit again",
+                    current.revision
+                )));
+            }
+        }
         self.store.update_memory(
             id,
             &MemoryPatch {
@@ -450,6 +553,10 @@ impl VaultState {
         self.store.relationships_for(entity_id)
     }
 
+    pub fn delete_relationship(&mut self, id: &str) -> Result<bool, KhemnoraError> {
+        self.store.delete_relationship(id, DESKTOP_ACTOR)
+    }
+
     // ------------------------------------------------------- audit & context
 
     pub fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>, KhemnoraError> {
@@ -474,6 +581,8 @@ impl VaultState {
         if let Some(max_memories) = args.max_memories {
             request.max_memories = max_memories;
         }
+        request.query.tag = args.tag;
+        request.query.entity_id = args.entity_id;
         request.include_sources = args.include_sources;
         self.store
             .assemble_context(&request, &HeuristicTokenizer, &HashingEmbedder::default())
@@ -497,6 +606,178 @@ impl VaultState {
         } else {
             self.store.reindex(&embedder)
         }
+    }
+
+    // ---------------------------------------------------- organization
+
+    pub fn spaces(&self, include_archived: bool) -> Result<Vec<Space>, KhemnoraError> {
+        self.store.list_spaces(include_archived)
+    }
+
+    pub fn space_create(
+        &mut self,
+        name: String,
+        description: Option<String>,
+    ) -> Result<Space, KhemnoraError> {
+        self.store
+            .create_space(&name, description.as_deref(), DESKTOP_ACTOR)
+    }
+
+    pub fn space_update(&mut self, id: &str, patch: SpacePatch) -> Result<Space, KhemnoraError> {
+        self.store.update_space(id, patch, DESKTOP_ACTOR)
+    }
+
+    pub fn space_delete(
+        &mut self,
+        id: &str,
+        confirm: bool,
+    ) -> Result<SpaceDeletion, KhemnoraError> {
+        self.store.delete_space(id, confirm, DESKTOP_ACTOR)
+    }
+
+    pub fn collections(
+        &self,
+        space_id: Option<String>,
+        include_archived: bool,
+    ) -> Result<Vec<Collection>, KhemnoraError> {
+        self.store
+            .list_collections(space_id.as_deref(), include_archived)
+    }
+
+    pub fn collection_create(
+        &mut self,
+        space_id: String,
+        parent_id: Option<String>,
+        name: String,
+        description: Option<String>,
+    ) -> Result<Collection, KhemnoraError> {
+        self.store.create_collection(
+            &space_id,
+            parent_id.as_deref(),
+            &name,
+            description.as_deref(),
+            DESKTOP_ACTOR,
+        )
+    }
+
+    pub fn collection_update(
+        &mut self,
+        id: &str,
+        patch: CollectionPatch,
+    ) -> Result<Collection, KhemnoraError> {
+        self.store.update_collection(id, patch, DESKTOP_ACTOR)
+    }
+
+    pub fn collection_move(
+        &mut self,
+        id: &str,
+        change: CollectionMove,
+    ) -> Result<Collection, KhemnoraError> {
+        self.store.move_collection(id, change, DESKTOP_ACTOR)
+    }
+
+    pub fn collection_delete(
+        &mut self,
+        id: &str,
+        confirm: bool,
+    ) -> Result<CollectionDeletion, KhemnoraError> {
+        self.store.delete_collection(id, confirm, DESKTOP_ACTOR)
+    }
+
+    pub fn collection_member_add(
+        &mut self,
+        collection_id: &str,
+        item_kind: &str,
+        item_id: &str,
+        primary: bool,
+    ) -> Result<CollectionMember, KhemnoraError> {
+        self.store
+            .add_to_collection(collection_id, item_kind, item_id, primary, DESKTOP_ACTOR)
+    }
+
+    pub fn collection_member_remove(
+        &mut self,
+        collection_id: &str,
+        item_kind: &str,
+        item_id: &str,
+    ) -> Result<bool, KhemnoraError> {
+        self.store
+            .remove_from_collection(collection_id, item_kind, item_id, DESKTOP_ACTOR)
+    }
+
+    pub fn collection_primary_set(
+        &mut self,
+        item_kind: &str,
+        item_id: &str,
+        collection_id: Option<String>,
+    ) -> Result<(), KhemnoraError> {
+        self.store.set_primary_collection(
+            item_kind,
+            item_id,
+            collection_id.as_deref(),
+            DESKTOP_ACTOR,
+        )
+    }
+
+    pub fn item_memberships(
+        &self,
+        item_kind: &str,
+        item_id: &str,
+    ) -> Result<Vec<MembershipView>, KhemnoraError> {
+        self.store.item_memberships(item_kind, item_id)
+    }
+
+    pub fn collection_items(
+        &self,
+        collection_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<CollectionItems, KhemnoraError> {
+        self.store.collection_items(collection_id, limit, offset)
+    }
+
+    pub fn tags_usage(&self) -> Result<Vec<TagUsage>, KhemnoraError> {
+        self.store.tags_usage()
+    }
+
+    pub fn tag_rename(&mut self, from: String, to: String) -> Result<TagUsage, KhemnoraError> {
+        self.store.tag_rename(&from, &to, DESKTOP_ACTOR)
+    }
+
+    pub fn tag_merge(&mut self, from: String, into: String) -> Result<TagUsage, KhemnoraError> {
+        self.store.tag_merge(&from, &into, DESKTOP_ACTOR)
+    }
+
+    pub fn tag_delete(&mut self, name: String) -> Result<bool, KhemnoraError> {
+        self.store.tag_delete(&name, DESKTOP_ACTOR)
+    }
+
+    pub fn saved_views(&self, scope: Option<String>) -> Result<Vec<SavedView>, KhemnoraError> {
+        self.store.list_saved_views(scope.as_deref())
+    }
+
+    pub fn saved_view_create(
+        &mut self,
+        name: String,
+        scope: String,
+        config: serde_json::Value,
+    ) -> Result<SavedView, KhemnoraError> {
+        self.store
+            .create_saved_view(&name, &scope, config, DESKTOP_ACTOR)
+    }
+
+    pub fn saved_view_update(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        config: Option<serde_json::Value>,
+    ) -> Result<SavedView, KhemnoraError> {
+        self.store
+            .update_saved_view(id, name.as_deref(), config, DESKTOP_ACTOR)
+    }
+
+    pub fn saved_view_delete(&mut self, id: &str) -> Result<bool, KhemnoraError> {
+        self.store.delete_saved_view(id, DESKTOP_ACTOR)
     }
 }
 
@@ -605,11 +886,34 @@ mod tests {
                 profile: Some("minimal".to_string()),
                 budget: Some(800),
                 max_memories: Some(4),
+                tag: None,
+                entity_id: None,
                 include_sources: false,
             })
             .expect("assemble context");
         assert_eq!(context.token_budget, 800);
         assert!(context.memories_considered >= 1);
+
+        // Project scope must constrain context assembly, not only the list.
+        let out_of_scope = vault
+            .create_memory(memory_input(
+                "Rust borrowing rules keep references valid",
+                &["borrowing"],
+            ))
+            .expect("create out-of-scope memory");
+        let scoped = vault
+            .assemble_context(ContextArgs {
+                task: "Explain Rust ownership".to_string(),
+                profile: Some("minimal".to_string()),
+                budget: Some(800),
+                max_memories: Some(4),
+                tag: Some("rust".to_string()),
+                entity_id: None,
+                include_sources: false,
+            })
+            .expect("assemble scoped context");
+        assert!(scoped.memory_ids().contains(&created.id));
+        assert!(!scoped.memory_ids().contains(&out_of_scope.id));
 
         let handoff = vault
             .build_handoff(HandoffArgs {
@@ -637,6 +941,7 @@ mod tests {
                     archive: false,
                     restore: false,
                     note: Some("tightened wording".to_string()),
+                    expected_revision: None,
                 },
             )
             .expect("update memory");
@@ -650,6 +955,128 @@ mod tests {
         assert!(vault.get_memory(&created.id).is_err());
     }
 
+    fn content_patch(content: &str, expected_revision: Option<i64>) -> MemoryPatchArgs {
+        MemoryPatchArgs {
+            content: Some(content.to_string()),
+            abstraction: None,
+            tags: None,
+            cue_anchors: None,
+            confidence: None,
+            verification: None,
+            importance: None,
+            archive: false,
+            restore: false,
+            note: None,
+            expected_revision,
+        }
+    }
+
+    #[test]
+    fn revision_is_stable_between_writes_and_changes_after_each_one() {
+        let (_dir, mut vault) = test_vault();
+        let first = vault.revision().expect("revision");
+        assert_eq!(first, vault.revision().expect("revision again"));
+
+        let memory = vault
+            .create_memory(memory_input("Revision tracking", &["sync"]))
+            .expect("create");
+        let after_create = vault.revision().expect("revision");
+        assert_ne!(first.digest, after_create.digest);
+        assert!(after_create.sequence > first.sequence);
+
+        vault
+            .update_memory(&memory.id, content_patch("Revision tracking, edited", None))
+            .expect("update");
+        let after_update = vault.revision().expect("revision");
+        assert_ne!(after_create.digest, after_update.digest);
+
+        vault.delete_memory(&memory.id, true).expect("delete");
+        let after_delete = vault.revision().expect("revision");
+        assert_ne!(after_update.digest, after_delete.digest);
+    }
+
+    #[test]
+    fn revision_sees_writes_from_another_connection() {
+        let (_dir, desktop) = test_vault();
+        let before = desktop.revision().expect("revision");
+
+        // A second connection stands in for the CLI or an MCP server.
+        let mut external =
+            VaultState::open(Some(desktop.config.vault_dir.clone())).expect("second connection");
+        external
+            .create_memory(memory_input("Written outside the desktop", &["cli"]))
+            .expect("create");
+
+        let after = desktop.revision().expect("revision");
+        assert_ne!(before.digest, after.digest);
+        assert!(after.sequence > before.sequence);
+        assert_eq!(desktop.stats().expect("stats").memories_total, 1);
+    }
+
+    #[test]
+    fn stale_edits_are_rejected_instead_of_overwriting_newer_data() {
+        let (_dir, mut vault) = test_vault();
+        let memory = vault
+            .create_memory(memory_input("Original", &[]))
+            .expect("create");
+        let newer = vault
+            .update_memory(&memory.id, content_patch("Newer", None))
+            .expect("first update");
+        assert_eq!(newer.revision, 2);
+
+        let stale = vault.update_memory(&memory.id, content_patch("Stale overwrite", Some(1)));
+        assert!(matches!(stale, Err(KhemnoraError::Conflict(_))));
+        assert_eq!(
+            vault.get_memory(&memory.id).expect("get").memory.content,
+            "Newer"
+        );
+
+        let applied = vault
+            .update_memory(&memory.id, content_patch("Fresh", Some(2)))
+            .expect("fresh update");
+        assert_eq!(applied.revision, 3);
+        assert_eq!(applied.content, "Fresh");
+    }
+
+    #[test]
+    fn organization_commands_round_trip_through_the_vault() {
+        let (_dir, mut vault) = test_vault();
+        let memory = vault
+            .create_memory(memory_input("Organized knowledge", &[]))
+            .expect("memory");
+        let space = vault.space_create("Work".to_string(), None).expect("space");
+        let collection = vault
+            .collection_create(space.id.clone(), None, "Inbox".to_string(), None)
+            .expect("collection");
+
+        vault
+            .collection_member_add(&collection.id, "memory", &memory.id, true)
+            .expect("add member");
+        let memberships = vault
+            .item_memberships("memory", &memory.id)
+            .expect("memberships");
+        assert_eq!(memberships.len(), 1);
+        assert!(memberships[0].is_primary);
+
+        let page = vault
+            .collection_items(&collection.id, 10, 0)
+            .expect("collection items");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].item_id, memory.id);
+
+        let deletion = vault.space_delete(&space.id, true).expect("delete space");
+        assert_eq!(deletion.memberships_removed, 1);
+        // Organization is gone; the knowledge remains.
+        assert_eq!(
+            vault.get_memory(&memory.id).expect("get").memory.id,
+            memory.id
+        );
+        assert!(vault
+            .item_memberships("memory", &memory.id)
+            .expect("memberships")
+            .is_empty());
+    }
+
     #[test]
     fn vault_info_serializes_camel_case() {
         let (_dir, vault) = test_vault();
@@ -657,6 +1084,7 @@ mod tests {
         assert!(value.get("vaultDir").is_some());
         assert!(value.get("databasePath").is_some());
         assert!(value.get("schemaVersion").is_some());
+        assert!(value.get("encrypted").is_some());
         assert!(value.get("stats").is_some());
         assert!(value.get("vault_dir").is_none());
     }
@@ -705,5 +1133,19 @@ mod tests {
 
         let reloaded = state.with_vault(|vault| vault.info()).expect("vault info");
         assert_eq!(reloaded.vault_dir, path.display().to_string());
+    }
+
+    #[test]
+    fn try_lock_vault_reports_a_running_command() {
+        let state = AppState {
+            vault: Mutex::new(None),
+        };
+        let held = state
+            .try_lock_vault()
+            .expect("try lock")
+            .expect("vault is free");
+        assert!(state.try_lock_vault().expect("try lock").is_none());
+        drop(held);
+        assert!(state.try_lock_vault().expect("try lock").is_some());
     }
 }

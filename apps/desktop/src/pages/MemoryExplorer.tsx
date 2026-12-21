@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
+import { mutations } from "../mutations";
+import { useEventVersion } from "../events";
 import type {
   Memory,
   MemoryDetail,
@@ -18,16 +20,22 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
-import { ConfirmButton } from "../components/ConfirmButton";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ContextMenu, type ContextMenuEntry, type ContextMenuEvent } from "../components/ContextMenu";
 import { DetailList, DetailRow } from "../components/DetailRow";
+import { Dialog } from "../components/Dialog";
 import { parseScore, shortId } from "../components/format";
 import { JsonBlock } from "../components/JsonBlock";
-import { Notice } from "../components/Notice";
+import { MemoryOrganization } from "../components/MemoryOrganization";
 import { Pagination } from "../components/Pagination";
+import { SavedViews } from "../components/SavedViews";
 import { ScoreBar } from "../components/ScoreBar";
+import { SidePanel } from "../components/SidePanel";
 import { TagInput, TagList } from "../components/TagInput";
+import { useToast } from "../components/Toast";
 import { kindTone, verificationTone } from "../components/tone";
 import { useI18n } from "../i18n";
+import { useUnsavedChanges } from "../window";
 
 const PAGE_SIZE = 20;
 
@@ -50,18 +58,8 @@ const VERIFICATIONS: VerificationStatus[] = [
   "outdated",
 ];
 
-interface CreateDraft {
+interface MemoryDraft {
   kind: MemoryKind;
-  content: string;
-  abstraction: string;
-  tags: string[];
-  cueAnchors: string[];
-  confidence: string;
-  verification: VerificationStatus;
-  importance: string;
-}
-
-interface EditDraft {
   content: string;
   abstraction: string;
   tags: string[];
@@ -72,7 +70,7 @@ interface EditDraft {
   note: string;
 }
 
-const EMPTY_CREATE: CreateDraft = {
+const EMPTY_DRAFT: MemoryDraft = {
   kind: "semantic",
   content: "",
   abstraction: "",
@@ -81,39 +79,224 @@ const EMPTY_CREATE: CreateDraft = {
   confidence: "0.7",
   verification: "unverified",
   importance: "0.5",
+  note: "",
 };
 
-type Feedback = { tone: "good" | "bad"; message: string };
-type Busy = "create" | "update" | "archive" | "restore" | null;
+type Busy = "create" | "update" | "archive" | "restore" | "delete" | null;
+type PendingConfirm = "archive" | "delete" | null;
+
+/**
+ * Shared fields for capture and edit. `kind` is immutable after creation and
+ * the change note only exists on edits, so each mode hides what it cannot set.
+ */
+function MemoryFields({
+  idPrefix,
+  draft,
+  onChange,
+  mode,
+  disabled,
+}: {
+  idPrefix: string;
+  draft: MemoryDraft;
+  onChange: (draft: MemoryDraft) => void;
+  mode: "create" | "edit";
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="form-stack">
+      <Field label={t("common.content")}>
+        <textarea
+          id={`${idPrefix}-content`}
+          required
+          autoFocus
+          rows={5}
+          value={draft.content}
+          placeholder={t("memories.contentPlaceholder")}
+          onChange={(event) => onChange({ ...draft, content: event.target.value })}
+        />
+      </Field>
+
+      {mode === "create" ? (
+        <div className="form-row">
+          <Field label={t("common.kind")}>
+            <select
+              value={draft.kind}
+              disabled={disabled}
+              onChange={(event) =>
+                onChange({ ...draft, kind: event.target.value as MemoryKind })
+              }
+            >
+              {KINDS.map((item) => (
+                <option key={item} value={item}>
+                  {t(`memoryKind.${item}`)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={t("common.verification")}>
+            <select
+              value={draft.verification}
+              disabled={disabled}
+              onChange={(event) =>
+                onChange({
+                  ...draft,
+                  verification: event.target.value as VerificationStatus,
+                })
+              }
+            >
+              {VERIFICATIONS.map((item) => (
+                <option key={item} value={item}>
+                  {t(`verification.${item}`)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      ) : (
+        <Field label={t("common.verification")}>
+          <select
+            value={draft.verification}
+            disabled={disabled}
+            onChange={(event) =>
+              onChange({
+                ...draft,
+                verification: event.target.value as VerificationStatus,
+              })
+            }
+          >
+            {VERIFICATIONS.map((item) => (
+              <option key={item} value={item}>
+                {t(`verification.${item}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+
+      <details className="disclosure">
+        <summary>{t("memories.moreOptions")}</summary>
+        <div className="form-stack">
+          <Field label={t("common.tags")}>
+            <TagInput
+              value={draft.tags}
+              onChange={(tags) => onChange({ ...draft, tags })}
+            />
+          </Field>
+          <Field label={t("common.cueAnchors")}>
+            <TagInput
+              value={draft.cueAnchors}
+              onChange={(cueAnchors) => onChange({ ...draft, cueAnchors })}
+            />
+          </Field>
+          <Field label={t("common.abstraction")}>
+            <input
+              value={draft.abstraction}
+              disabled={disabled}
+              onChange={(event) =>
+                onChange({ ...draft, abstraction: event.target.value })
+              }
+            />
+          </Field>
+          <div className="form-row">
+            <Field label={t("common.confidence")}>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                value={draft.confidence}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange({ ...draft, confidence: event.target.value })
+                }
+              />
+            </Field>
+            <Field label={t("common.importance")}>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                value={draft.importance}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange({ ...draft, importance: event.target.value })
+                }
+              />
+            </Field>
+          </div>
+          {mode === "edit" ? (
+            <Field label={t("common.changeNote")} hint={t("common.changeNoteHint")}>
+              <input
+                value={draft.note}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange({ ...draft, note: event.target.value })
+                }
+              />
+            </Field>
+          ) : null}
+        </div>
+      </details>
+    </div>
+  );
+}
 
 export default function MemoryExplorer() {
   const { t, date } = useI18n();
+  const toast = useToast();
+
+  // Filters.
   const [kind, setKind] = useState<MemoryKind | "">("");
   const [verification, setVerification] = useState<VerificationStatus | "">("");
   const [tagInput, setTagInput] = useState("");
   const [tag, setTag] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
   const [offset, setOffset] = useState(0);
-  const [reloadToken, setReloadToken] = useState(0);
 
+  // Lists and details.
   const [memories, setMemories] = useState<Memory[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const listRequest = useRef(0);
-
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const detailRequest = useRef(0);
 
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  // Dialogs and feedback.
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createDraft, setCreateDraft] = useState<MemoryDraft>(EMPTY_DRAFT);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editDraft, setEditDraft] = useState<MemoryDraft>(EMPTY_DRAFT);
+  const [editBaseRevision, setEditBaseRevision] = useState(0);
+  const [hasConflict, setHasConflict] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
-  const [showCreate, setShowCreate] = useState(false);
-  const [createDraft, setCreateDraft] = useState<CreateDraft>(EMPTY_CREATE);
-  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const [confirm, setConfirm] = useState<PendingConfirm>(null);
+  const editState = useRef({ open: false, baseRevision: 0 });
+  editState.current = { open: editOpen, baseRevision: editBaseRevision };
 
-  // Debounce the tag filter so typing does not hammer the backend.
+  // The titlebar close button, Alt+F4 and the updater restart consult this.
+  useUnsavedChanges(
+    createOpen && createDraft.content.trim().length > 0,
+    t("memories.captureTitle"),
+    persistCreate,
+  );
+  useUnsavedChanges(
+    editOpen && editDraft.content.trim().length > 0,
+    t("memories.editTitle"),
+    persistUpdate,
+  );
+
+  // Live updates from this window and from other processes.
+  const version = useEventVersion({
+    resources: ["vault", "memory", "document", "index"],
+  });
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setTag(tagInput.trim());
@@ -147,9 +330,10 @@ export default function MemoryExplorer() {
     }
   }, [kind, verification, tag, includeArchived, offset]);
 
+  // Reloads on filter changes, after local edits, and on live events.
   useEffect(() => {
     void loadMemories();
-  }, [loadMemories, reloadToken]);
+  }, [loadMemories, version]);
 
   const openMemory = useCallback(async (id: string) => {
     const request = detailRequest.current + 1;
@@ -168,13 +352,40 @@ export default function MemoryExplorer() {
     }
   }, []);
 
+  // Refresh the open detail silently after a live change. An edit in progress
+  // is never overwritten: it is flagged as stale instead.
   useEffect(() => {
-    if (!detail) {
-      setEditDraft(null);
-      return;
-    }
+    if (version === 0 || !selectedId) return;
+    let cancelled = false;
+    api
+      .getMemory(selectedId)
+      .then((fresh) => {
+        if (cancelled) return;
+        setDetail(fresh);
+        const editing = editState.current;
+        if (editing.open && fresh.memory.revision !== editing.baseRevision) {
+          setHasConflict(true);
+        }
+      })
+      .catch(() => {
+        // A deletion from another process is reported by the next list load.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [version, selectedId]);
+
+  function openCreate() {
+    setCreateDraft(EMPTY_DRAFT);
+    setFormError(null);
+    setCreateOpen(true);
+  }
+
+  function openEdit() {
+    if (!detail) return;
     const memory = detail.memory;
     setEditDraft({
+      kind: memory.kind,
       content: memory.content,
       abstraction: memory.abstraction ?? "",
       tags: memory.tags,
@@ -184,16 +395,14 @@ export default function MemoryExplorer() {
       importance: String(memory.importance),
       note: "",
     });
-  }, [detail]);
+    setEditBaseRevision(memory.revision);
+    setHasConflict(false);
+    setFormError(null);
+    setEditOpen(true);
+  }
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!createDraft.content.trim()) {
-      setFeedback({ tone: "bad", message: t("memories.contentRequired") });
-      return;
-    }
-    setBusy("create");
-    setFeedback(null);
+  /** Shared by the form and the restart guard: persists the open draft. */
+  async function persistCreate(): Promise<void> {
     const input: NewMemoryArgs = {
       kind: createDraft.kind,
       content: createDraft.content.trim(),
@@ -204,33 +413,38 @@ export default function MemoryExplorer() {
       verification: createDraft.verification,
       importance: parseScore(createDraft.importance, 0.5),
     };
+    const created = await mutations.createMemory(input);
+    setCreateOpen(false);
+    setCreateDraft(EMPTY_DRAFT);
+    setOffset(0);
+    toast.notify({
+      tone: "success",
+      message: t("memories.created", { id: shortId(created.id) }),
+    });
+    await openMemory(created.id);
+  }
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!createDraft.content.trim()) {
+      setFormError(t("memories.contentRequired"));
+      return;
+    }
+    setBusy("create");
+    setFormError(null);
     try {
-      const created = await api.createMemory(input);
-      setFeedback({
-        tone: "good",
-        message: t("memories.created", { id: shortId(created.id) }),
-      });
-      setCreateDraft(EMPTY_CREATE);
-      setShowCreate(false);
-      setOffset(0);
-      setReloadToken((token) => token + 1);
-      await openMemory(created.id);
+      await persistCreate();
     } catch (error) {
-      setFeedback({ tone: "bad", message: String(error) });
+      // The dialog stays open with every entered value.
+      setFormError(String(error));
     } finally {
       setBusy(null);
     }
   }
 
-  async function handleUpdate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedId || !editDraft) return;
-    if (!editDraft.content.trim()) {
-      setFeedback({ tone: "bad", message: t("memories.contentRequired") });
-      return;
-    }
-    setBusy("update");
-    setFeedback(null);
+  /** Shared by the form and the restart guard: persists the edited draft. */
+  async function persistUpdate(): Promise<void> {
+    if (!selectedId) throw new Error(t("memories.noSelectionTitle"));
     const patch: MemoryPatchArgs = {
       content: editDraft.content.trim(),
       abstraction: editDraft.abstraction.trim() || null,
@@ -242,50 +456,167 @@ export default function MemoryExplorer() {
       archive: false,
       restore: false,
       note: editDraft.note.trim() || null,
+      expectedRevision: editBaseRevision,
     };
+    const updated = await mutations.updateMemory(selectedId, patch);
+    setEditBaseRevision(updated.revision);
+    setEditOpen(false);
+    setHasConflict(false);
+    toast.notify({ tone: "success", message: t("memories.saved") });
+    await openMemory(selectedId);
+  }
+
+  async function handleUpdate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedId) return;
+    if (!editDraft.content.trim()) {
+      setFormError(t("memories.contentRequired"));
+      return;
+    }
+    setBusy("update");
+    setFormError(null);
     try {
-      await api.updateMemory(selectedId, patch);
-      setFeedback({ tone: "good", message: t("memories.updated") });
-      setReloadToken((token) => token + 1);
-      await openMemory(selectedId);
+      await persistUpdate();
     } catch (error) {
-      setFeedback({ tone: "bad", message: String(error) });
+      const message = String(error);
+      if (/changed since/i.test(message)) setHasConflict(true);
+      setFormError(message);
     } finally {
       setBusy(null);
+    }
+  }
+
+  /** Discard this draft and continue from the newest stored revision. */
+  async function reloadConflict() {
+    if (!selectedId) return;
+    try {
+      const fresh = await api.getMemory(selectedId);
+      setDetail(fresh);
+      setEditDraft({
+        kind: fresh.memory.kind,
+        content: fresh.memory.content,
+        abstraction: fresh.memory.abstraction ?? "",
+        tags: fresh.memory.tags,
+        cueAnchors: fresh.memory.cue_anchors,
+        confidence: String(fresh.memory.confidence),
+        verification: fresh.memory.verification,
+        importance: String(fresh.memory.importance),
+        note: "",
+      });
+      setEditBaseRevision(fresh.memory.revision);
+      setHasConflict(false);
+      setFormError(null);
+    } catch (error) {
+      setFormError(String(error));
     }
   }
 
   async function archiveSelected() {
     if (!selectedId) return;
     setBusy("archive");
-    setFeedback(null);
+    const previous = memories;
+    // Optimistic update; rolled back if the backend rejects the write.
+    setMemories((current) =>
+      current.map((item) =>
+        item.id === selectedId
+          ? { ...item, archived_at: new Date().toISOString() }
+          : item,
+      ),
+    );
     try {
-      await api.archiveMemory(selectedId);
-      setFeedback({ tone: "good", message: t("memories.archived") });
-      setReloadToken((token) => token + 1);
+      await mutations.archiveMemory(selectedId);
+      setConfirm(null);
+      toast.notify({ tone: "success", message: t("memories.archived") });
+      await loadMemories();
       await openMemory(selectedId);
     } catch (error) {
-      setFeedback({ tone: "bad", message: String(error) });
+      setMemories(previous);
+      toast.notify({ tone: "error", message: String(error) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function restoreMemory(id: string) {
+    setBusy("restore");
+    try {
+      await mutations.restoreMemory(id, t("memories.restoreNote"));
+      toast.notify({ tone: "success", message: t("memories.restored") });
+      await loadMemories();
+      await openMemory(id);
+    } catch (error) {
+      toast.notify({ tone: "error", message: String(error) });
     } finally {
       setBusy(null);
     }
   }
 
   async function restoreSelected() {
+    if (selectedId) await restoreMemory(selectedId);
+  }
+
+  /** Row actions for the shared context menu; the list stays a plain list. */
+  function memoryContextEntries(event: ContextMenuEvent): ContextMenuEntry[] {
+    const target =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-memory-id]")
+        : null;
+    const id = target?.dataset.memoryId;
+    const item = id ? memories.find((memory) => memory.id === id) : undefined;
+    const refresh: ContextMenuEntry = {
+      id: "refresh",
+      label: t("common.refresh"),
+      onSelect: () => void loadMemories(),
+    };
+    if (!id || !item) return [refresh];
+    return [
+      {
+        id: "open",
+        label: t("memories.openDetails"),
+        onSelect: () => void openMemory(id),
+      },
+      item.archived_at
+        ? {
+            id: "restore",
+            label: t("memories.restore"),
+            onSelect: () => void restoreMemory(id),
+          }
+        : {
+            id: "archive",
+            label: t("memories.archive"),
+            onSelect: () => {
+              // The confirmation dialog renders after this state update and
+              // therefore acts on the row that was right-clicked.
+              setSelectedId(id);
+              setConfirm("archive");
+            },
+          },
+      {
+        id: "delete",
+        label: t("memories.delete"),
+        danger: true,
+        separatorBefore: true,
+        onSelect: () => {
+          setSelectedId(id);
+          setConfirm("delete");
+        },
+      },
+      { ...refresh, separatorBefore: true },
+    ];
+  }
+
+  async function deleteSelected() {
     if (!selectedId) return;
-    setBusy("restore");
-    setFeedback(null);
+    setBusy("delete");
     try {
-      await api.updateMemory(selectedId, {
-        archive: false,
-        restore: true,
-        note: t("memories.restoreNote"),
-      });
-      setFeedback({ tone: "good", message: t("memories.restored") });
-      setReloadToken((token) => token + 1);
-      await openMemory(selectedId);
+      await mutations.deleteMemory(selectedId);
+      setConfirm(null);
+      setSelectedId(null);
+      setDetail(null);
+      toast.notify({ tone: "success", message: t("memories.deleted") });
+      await loadMemories();
     } catch (error) {
-      setFeedback({ tone: "bad", message: String(error) });
+      toast.notify({ tone: "error", message: String(error) });
     } finally {
       setBusy(null);
     }
@@ -298,129 +629,61 @@ export default function MemoryExplorer() {
       <PageHeader
         title={t("memories.title")}
         subtitle={t("memories.subtitle")}
-        actions={
-          <Button
-            variant={showCreate ? "ghost" : "primary"}
-            onClick={() => setShowCreate((value) => !value)}
-          >
-            {showCreate ? t("memories.closeForm") : t("memories.newMemory")}
-          </Button>
-        }
+        actions={<Button onClick={openCreate}>{t("memories.capture")}</Button>}
       />
 
-      {feedback ? <Notice tone={feedback.tone}>{feedback.message}</Notice> : null}
-
-      {showCreate ? (
-        <Card title={t("memories.newMemory")}>
-          <form className="form-grid" onSubmit={handleCreate}>
-            <div className="form-row">
-              <Field label={t("common.kind")}>
-                <select
-                  value={createDraft.kind}
-                  onChange={(event) =>
-                    setCreateDraft({ ...createDraft, kind: event.target.value as MemoryKind })
-                  }
-                >
-                  {KINDS.map((item) => (
-                    <option key={item} value={item}>
-                      {t(`memoryKind.${item}`)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label={t("common.verification")}>
-                <select
-                  value={createDraft.verification}
-                  onChange={(event) =>
-                    setCreateDraft({
-                      ...createDraft,
-                      verification: event.target.value as VerificationStatus,
-                    })
-                  }
-                >
-                  {VERIFICATIONS.map((item) => (
-                    <option key={item} value={item}>
-                      {t(`verification.${item}`)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label={t("common.confidence")}>
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={createDraft.confidence}
-                  onChange={(event) =>
-                    setCreateDraft({ ...createDraft, confidence: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label={t("common.importance")}>
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={createDraft.importance}
-                  onChange={(event) =>
-                    setCreateDraft({ ...createDraft, importance: event.target.value })
-                  }
-                />
-              </Field>
-            </div>
-            <Field label={t("common.content")}>
-              <textarea
-                required
-                value={createDraft.content}
-                onChange={(event) =>
-                  setCreateDraft({ ...createDraft, content: event.target.value })
-                }
-              />
-            </Field>
-            <Field label={t("common.abstraction")} hint={t("memories.abstractionHint")}>
-              <input
-                value={createDraft.abstraction}
-                onChange={(event) =>
-                  setCreateDraft({ ...createDraft, abstraction: event.target.value })
-                }
-              />
-            </Field>
-            <Field label={t("common.tags")}>
-              <TagInput
-                value={createDraft.tags}
-                onChange={(tags) => setCreateDraft({ ...createDraft, tags })}
-              />
-            </Field>
-            <Field label={t("common.cueAnchors")}>
-              <TagInput
-                value={createDraft.cueAnchors}
-                onChange={(cueAnchors) => setCreateDraft({ ...createDraft, cueAnchors })}
-              />
-            </Field>
-            <div className="row-actions">
-              <Button type="submit" disabled={busy !== null}>
-                {busy === "create" ? t("common.creating") : t("memories.create")}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => setShowCreate(false)}
-                disabled={busy !== null}
-              >
-                {t("common.cancel")}
-              </Button>
-            </div>
-          </form>
-        </Card>
-      ) : null}
-
-      <div className="split memory-split">
-        <Card
-          title={t("memories.listTitle")}
-          actions={<Badge>{listLoading ? "…" : memories.length}</Badge>}
-        >
-          <div className="toolbar">
+      <Card>
+        <SavedViews
+          config={{
+            version: 1,
+            kind,
+            verification,
+            tag,
+            includeArchived,
+          }}
+          onApply={(view) => {
+            setKind(view.kind as MemoryKind | "");
+            setVerification(view.verification as VerificationStatus | "");
+            setTagInput(view.tag);
+            setTag(view.tag);
+            setIncludeArchived(view.includeArchived);
+            setOffset(0);
+          }}
+        />
+        <div className="knowledge-toolbar">
+          <Field label={t("common.tag")}>
+            <input
+              value={tagInput}
+              placeholder={t("memories.tagPlaceholder")}
+              onChange={(event) => setTagInput(event.target.value)}
+            />
+          </Field>
+          <div className="grow" />
+          <button
+            type="button"
+            className="button button-ghost"
+            aria-expanded={showFilters}
+            onClick={() => setShowFilters((value) => !value)}
+          >
+            {t("common.filters")}
+          </button>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={includeArchived}
+              onChange={(event) => {
+                setIncludeArchived(event.target.checked);
+                setOffset(0);
+              }}
+            />
+            {t("common.includeArchived")}
+          </label>
+          <Button variant="ghost" onClick={() => void loadMemories()} disabled={listLoading}>
+            {listLoading ? t("common.refreshing") : t("common.refresh")}
+          </Button>
+        </div>
+        {showFilters ? (
+          <div className="toolbar" style={{ marginTop: 12 }}>
             <Field label={t("common.kind")}>
               <select
                 value={kind}
@@ -453,45 +716,48 @@ export default function MemoryExplorer() {
                 ))}
               </select>
             </Field>
-            <Field label={t("common.tag")}>
-              <input
-                value={tagInput}
-                placeholder={t("memories.tagPlaceholder")}
-                onChange={(event) => setTagInput(event.target.value)}
-              />
-            </Field>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={includeArchived}
-                onChange={(event) => {
-                  setIncludeArchived(event.target.checked);
-                  setOffset(0);
-                }}
-              />
-              {t("common.includeArchived")}
-            </label>
           </div>
+        ) : null}
+      </Card>
 
-          {listError ? <ErrorBanner message={listError} /> : null}
+      <Card
+        title={t("memories.listTitle")}
+        actions={<Badge>{listLoading ? "…" : memories.length}</Badge>}
+      >
+        {listError ? (
+          <div className="stack-tight">
+            <ErrorBanner message={listError} />
+            <div className="row-actions">
+              <Button variant="ghost" onClick={() => void loadMemories()}>
+                {t("common.retry")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
-          {listLoading ? (
-            <Loading label={t("memories.loading")} />
-          ) : memories.length === 0 ? (
-            <EmptyState
-              title={t("memories.emptyTitle")}
-              description={t("memories.emptyDescription")}
-            />
-          ) : (
-            <div className="list">
+        {listLoading && memories.length === 0 ? (
+          <Loading label={t("memories.loading")} />
+        ) : memories.length === 0 ? (
+          <EmptyState
+            title={t("memories.emptyTitle")}
+            description={t("memories.emptyDescription")}
+          />
+        ) : (
+          <ContextMenu
+            label={t("memories.rowActions")}
+            entries={memoryContextEntries}
+          >
+            <div className="list" aria-busy={listLoading}>
               {memories.map((item) => (
                 <button
                   key={item.id}
                   type="button"
+                  data-memory-id={item.id}
                   className={`memory-row${selectedId === item.id ? " active" : ""}`}
                   onClick={() => void openMemory(item.id)}
+                  aria-haspopup="dialog"
                 >
-                  <span className="memory-row-head">
+                  <span className="memory-row-meta">
                     <Badge tone={kindTone(item.kind)}>{t(`memoryKind.${item.kind}`)}</Badge>
                     <Badge tone={verificationTone(item.verification)}>
                       {t(`verification.${item.verification}`)}
@@ -506,77 +772,141 @@ export default function MemoryExplorer() {
                 </button>
               ))}
             </div>
-          )}
+          </ContextMenu>
+        )}
 
-          <Pagination
-            offset={offset}
-            limit={PAGE_SIZE}
-            count={memories.length}
-            hasMore={memories.length === PAGE_SIZE}
-            onPrev={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-            onNext={() => setOffset(offset + PAGE_SIZE)}
-            disabled={listLoading}
-          />
-        </Card>
+        <Pagination
+          offset={offset}
+          limit={PAGE_SIZE}
+          count={memories.length}
+          hasMore={memories.length === PAGE_SIZE}
+          onPrev={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+          onNext={() => setOffset(offset + PAGE_SIZE)}
+          disabled={listLoading}
+        />
+      </Card>
 
-        <Card
-          title={t("memories.detailTitle")}
-          actions={
-            memory ? (
-              <Badge>{t("memories.revisionBadge", { revision: memory.revision })}</Badge>
-            ) : undefined
-          }
-        >
-          {!selectedId ? (
-            <EmptyState
-              title={t("memories.noSelectionTitle")}
-              description={t("memories.noSelectionDescription")}
-            />
-          ) : detailLoading ? (
-            <Loading label={t("memories.detailLoading")} />
-          ) : detailError ? (
+      <SidePanel
+        open={selectedId !== null}
+        title={t("memories.detailPanelTitle")}
+        subtitle={
+          memory
+            ? `${shortId(memory.id)} · ${t("common.revision")} ${memory.revision}`
+            : undefined
+        }
+        onClose={() => {
+          setSelectedId(null);
+          setDetail(null);
+          setDetailError(null);
+        }}
+        actions={
+          memory ? (
+            <Button variant="ghost" onClick={openEdit} disabled={busy !== null}>
+              {t("memories.edit")}
+            </Button>
+          ) : undefined
+        }
+      >
+        {detailLoading && !detail ? (
+          <Loading label={t("memories.detailLoading")} />
+        ) : detailError ? (
+          <div className="stack-tight">
             <ErrorBanner message={detailError} />
-          ) : detail && memory ? (
-            <div className="detail-stack">
-              <div className="detail-head">
-                <div className="badge-row">
-                  <Badge tone={kindTone(memory.kind)}>{t(`memoryKind.${memory.kind}`)}</Badge>
-                  <Badge tone={verificationTone(memory.verification)}>
-                    {t(`verification.${memory.verification}`)}
-                  </Badge>
-                  {memory.archived_at ? (
-                    <Badge tone="warn">{t("common.archived")}</Badge>
-                  ) : null}
-                </div>
-                <div className="row-actions">
-                  {memory.archived_at ? (
-                    <Button
-                      variant="ghost"
-                      onClick={() => void restoreSelected()}
-                      disabled={busy !== null}
-                    >
-                      {busy === "restore" ? t("memories.restoring") : t("memories.restore")}
-                    </Button>
-                  ) : (
-                    <ConfirmButton
-                      confirmLabel={t("memories.archiveConfirm")}
-                      onConfirm={() => void archiveSelected()}
-                      disabled={busy !== null}
-                    >
-                      {t("memories.archive")}
-                    </ConfirmButton>
-                  )}
-                </div>
+            {selectedId ? (
+              <Button variant="ghost" onClick={() => void openMemory(selectedId)}>
+                {t("common.retry")}
+              </Button>
+            ) : null}
+          </div>
+        ) : detail && memory ? (
+          <div className="detail-stack">
+            <div className="badge-row">
+              <Badge tone={kindTone(memory.kind)}>{t(`memoryKind.${memory.kind}`)}</Badge>
+              <Badge tone={verificationTone(memory.verification)}>
+                {t(`verification.${memory.verification}`)}
+              </Badge>
+              {memory.archived_at ? (
+                <Badge tone="warn">{t("common.archived")}</Badge>
+              ) : null}
+            </div>
+
+            <div className="detail-lead">{memory.content}</div>
+            {memory.abstraction ? <p className="muted">{memory.abstraction}</p> : null}
+
+            <div className="score-row">
+              <ScoreBar label={t("common.confidence")} value={memory.confidence} />
+              <ScoreBar label={t("common.importance")} value={memory.importance} />
+            </div>
+
+            <div className="detail-toolbar">
+              {memory.archived_at ? (
+                <Button
+                  variant="ghost"
+                  onClick={() => void restoreSelected()}
+                  disabled={busy !== null}
+                >
+                  {busy === "restore" ? t("memories.restoring") : t("memories.restore")}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  onClick={() => setConfirm("archive")}
+                  disabled={busy !== null}
+                >
+                  {t("memories.archive")}
+                </Button>
+              )}
+              <Button
+                variant="danger"
+                onClick={() => setConfirm("delete")}
+                disabled={busy !== null}
+              >
+                {t("memories.delete")}
+              </Button>
+            </div>
+
+            {memory.tags.length > 0 ? (
+              <div className="detail-section">
+                <h3 className="section-title">{t("common.tags")}</h3>
+                <TagList tags={memory.tags} />
               </div>
+            ) : null}
 
-              <div className="memory-content">{memory.content}</div>
-              {memory.abstraction ? <p className="muted">{memory.abstraction}</p> : null}
-
-              <div className="score-row">
-                <ScoreBar label={t("common.confidence")} value={memory.confidence} />
-                <ScoreBar label={t("common.importance")} value={memory.importance} />
+            {memory.cue_anchors.length > 0 ? (
+              <div className="detail-section">
+                <h3 className="section-title">{t("common.cueAnchors")}</h3>
+                <TagList tags={memory.cue_anchors} />
               </div>
+            ) : null}
 
+            <MemoryOrganization itemKind="memory" itemId={memory.id} />
+
+            <div className="detail-section">
+              <h3 className="section-title">{t("memories.provenance")}</h3>
+              {detail.sources.length === 0 ? (
+                <p className="muted">{t("memories.noSources")}</p>
+              ) : (
+                <div className="list">
+                  {detail.sources.map((source) => (
+                    <div className="list-item" key={source.id}>
+                      <div className="muted mono small">
+                        {source.document_id
+                          ? shortId(source.document_id)
+                          : t("memories.noDocument")}
+                        {source.locator ? ` · ${source.locator}` : ""}
+                      </div>
+                      {source.quote ? (
+                        <blockquote className="quote">{source.quote}</blockquote>
+                      ) : null}
+                      <div className="muted small">{date(source.created_at)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <details className="disclosure">
+              <summary>{t("memories.details")}</summary>
               <DetailList>
                 <DetailRow label={t("common.id")}>
                   <span className="mono">{memory.id}</span>
@@ -591,180 +921,156 @@ export default function MemoryExplorer() {
                 <DetailRow label={t("common.updated")}>{date(memory.updated_at)}</DetailRow>
                 <DetailRow label={t("memories.validFrom")}>{date(memory.valid_from)}</DetailRow>
                 <DetailRow label={t("memories.validTo")}>{date(memory.valid_to)}</DetailRow>
-                <DetailRow label={t("memories.archivedAt")}>{date(memory.archived_at)}</DetailRow>
+                <DetailRow label={t("memories.archivedAt")}>
+                  {date(memory.archived_at)}
+                </DetailRow>
                 <DetailRow label={t("common.revision")}>{memory.revision}</DetailRow>
               </DetailList>
+              <h3 className="section-title">{t("common.metadata")}</h3>
+              <JsonBlock value={memory.metadata} />
+            </details>
 
-              <div>
-                <h3 className="section-title">{t("common.tags")}</h3>
-                {memory.tags.length > 0 ? (
-                  <TagList tags={memory.tags} />
-                ) : (
-                  <p className="muted">{t("memories.noTags")}</p>
-                )}
+            <details className="disclosure">
+              <summary>
+                {t("memories.history")} ({detail.revisions.length})
+              </summary>
+              {detail.revisions.length === 0 ? (
+                <p className="muted">{t("memories.noRevisions")}</p>
+              ) : (
+                <div className="list">
+                  {detail.revisions.map((revision) => (
+                    <details
+                      className="list-item"
+                      key={`${revision.memory_id}-${revision.revision}`}
+                    >
+                      <summary>
+                        <span className="mono">r{revision.revision}</span> ·{" "}
+                        {revision.change_kind}{" "}
+                        <span className="muted">· {date(revision.changed_at)}</span>
+                      </summary>
+                      {revision.note ? <p className="muted">{revision.note}</p> : null}
+                      <JsonBlock value={revision.snapshot} maxHeight={200} />
+                    </details>
+                  ))}
+                </div>
+              )}
+            </details>
+          </div>
+        ) : (
+          <EmptyState title={t("memories.notFound")} />
+        )}
+      </SidePanel>
+
+      <Dialog
+        open={createOpen}
+        title={t("memories.captureTitle")}
+        description={t("memories.captureDescription")}
+        onClose={() => setCreateOpen(false)}
+        busy={busy === "create"}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setCreateOpen(false)}
+              disabled={busy !== null}
+            >
+              {t("common.cancel")}
+            </Button>
+            <button
+              type="submit"
+              form="memory-create-form"
+              className="button button-primary"
+              disabled={busy !== null}
+            >
+              {busy === "create" ? t("common.creating") : t("memories.create")}
+            </button>
+          </>
+        }
+      >
+        <form id="memory-create-form" onSubmit={handleCreate} className="form-stack">
+          {formError ? <ErrorBanner message={formError} /> : null}
+          <MemoryFields
+            idPrefix="memory-create"
+            draft={createDraft}
+            onChange={setCreateDraft}
+            mode="create"
+            disabled={busy !== null}
+          />
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={editOpen}
+        title={t("memories.editTitle")}
+        description={t("memories.editDescription")}
+        onClose={() => setEditOpen(false)}
+        busy={busy === "update"}
+        size="large"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setEditOpen(false)}
+              disabled={busy !== null}
+            >
+              {t("common.cancel")}
+            </Button>
+            <button
+              type="submit"
+              form="memory-edit-form"
+              className="button button-primary"
+              disabled={busy !== null}
+            >
+              {busy === "update" ? t("common.saving") : t("common.saveChanges")}
+            </button>
+          </>
+        }
+      >
+        <form id="memory-edit-form" onSubmit={handleUpdate} className="form-stack">
+          {hasConflict ? (
+            <div className="inline-warning" role="alert">
+              <strong>{t("memories.conflictTitle")}</strong>
+              <span>{t("memories.conflictDescription")}</span>
+              <div className="row-actions push-right">
+                <Button variant="ghost" onClick={() => void reloadConflict()}>
+                  {t("memories.reload")}
+                </Button>
               </div>
-
-              <div>
-                <h3 className="section-title">{t("common.cueAnchors")}</h3>
-                {memory.cue_anchors.length > 0 ? (
-                  <TagList tags={memory.cue_anchors} />
-                ) : (
-                  <p className="muted">{t("memories.noCueAnchors")}</p>
-                )}
-              </div>
-
-              <div>
-                <h3 className="section-title">{t("common.metadata")}</h3>
-                <JsonBlock value={memory.metadata} />
-              </div>
-
-              <div>
-                <h3 className="section-title">{t("common.sources")}</h3>
-                {detail.sources.length === 0 ? (
-                  <p className="muted">{t("memories.noSources")}</p>
-                ) : (
-                  <div className="list">
-                    {detail.sources.map((source) => (
-                      <div className="list-item" key={source.id}>
-                        <div className="muted mono">
-                          {source.document_id
-                            ? shortId(source.document_id)
-                            : t("memories.noDocument")}
-                          {source.locator ? ` · ${source.locator}` : ""}
-                        </div>
-                        {source.quote ? (
-                          <blockquote className="quote">{source.quote}</blockquote>
-                        ) : null}
-                        <div className="muted small">{date(source.created_at)}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <h3 className="section-title">{t("memories.revisionHistory")}</h3>
-                {detail.revisions.length === 0 ? (
-                  <p className="muted">{t("memories.noRevisions")}</p>
-                ) : (
-                  <div className="list">
-                    {detail.revisions.map((revision) => (
-                      <details
-                        className="list-item"
-                        key={`${revision.memory_id}-${revision.revision}`}
-                      >
-                        <summary>
-                          <span className="mono">r{revision.revision}</span> ·{" "}
-                          {revision.change_kind}{" "}
-                          <span className="muted">· {date(revision.changed_at)}</span>
-                        </summary>
-                        {revision.note ? <p className="muted">{revision.note}</p> : null}
-                        <JsonBlock value={revision.snapshot} maxHeight={200} />
-                      </details>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {editDraft ? (
-                <details className="edit-details">
-                  <summary>{t("common.editMemory")}</summary>
-                  <div className="edit-details-body">
-                  <form className="form-grid" onSubmit={handleUpdate}>
-                    <Field label={t("common.content")}>
-                      <textarea
-                        value={editDraft.content}
-                        onChange={(event) =>
-                          setEditDraft({ ...editDraft, content: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label={t("common.abstraction")}>
-                      <input
-                        value={editDraft.abstraction}
-                        onChange={(event) =>
-                          setEditDraft({ ...editDraft, abstraction: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <div className="form-row">
-                      <Field label={t("common.confidence")}>
-                        <input
-                          type="number"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          value={editDraft.confidence}
-                          onChange={(event) =>
-                            setEditDraft({ ...editDraft, confidence: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label={t("common.importance")}>
-                        <input
-                          type="number"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          value={editDraft.importance}
-                          onChange={(event) =>
-                            setEditDraft({ ...editDraft, importance: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label={t("common.verification")}>
-                        <select
-                          value={editDraft.verification}
-                          onChange={(event) =>
-                            setEditDraft({
-                              ...editDraft,
-                              verification: event.target.value as VerificationStatus,
-                            })
-                          }
-                        >
-                          {VERIFICATIONS.map((item) => (
-                            <option key={item} value={item}>
-                              {t(`verification.${item}`)}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    </div>
-                    <Field label={t("common.tags")}>
-                      <TagInput
-                        value={editDraft.tags}
-                        onChange={(tags) => setEditDraft({ ...editDraft, tags })}
-                      />
-                    </Field>
-                    <Field label={t("common.cueAnchors")}>
-                      <TagInput
-                        value={editDraft.cueAnchors}
-                        onChange={(cueAnchors) => setEditDraft({ ...editDraft, cueAnchors })}
-                      />
-                    </Field>
-                    <Field label={t("common.changeNote")} hint={t("common.changeNoteHint")}>
-                      <input
-                        value={editDraft.note}
-                        onChange={(event) =>
-                          setEditDraft({ ...editDraft, note: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <div className="row-actions">
-                      <Button type="submit" disabled={busy !== null}>
-                        {busy === "update" ? t("common.saving") : t("common.saveChanges")}
-                      </Button>
-                    </div>
-                  </form>
-                  </div>
-                </details>
-              ) : null}
             </div>
-          ) : (
-            <EmptyState title={t("memories.notFound")} />
-          )}
-        </Card>
-      </div>
+          ) : null}
+          {formError && !hasConflict ? (
+            <ErrorBanner message={formError} />
+          ) : null}
+          <MemoryFields
+            idPrefix="memory-edit"
+            draft={editDraft}
+            onChange={setEditDraft}
+            mode="edit"
+            disabled={busy !== null}
+          />
+        </form>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirm === "archive"}
+        title={t("memories.archiveTitle")}
+        description={t("memories.archiveDescription")}
+        confirmLabel={t("memories.archiveConfirm")}
+        tone="primary"
+        busy={busy === "archive"}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => void archiveSelected()}
+      />
+
+      <ConfirmDialog
+        open={confirm === "delete"}
+        title={t("memories.deleteTitle")}
+        description={t("memories.deleteDescription")}
+        confirmLabel={t("memories.deleteConfirm")}
+        busy={busy === "delete"}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => void deleteSelected()}
+      />
     </>
   );
 }

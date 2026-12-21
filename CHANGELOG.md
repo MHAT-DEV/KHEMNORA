@@ -4,6 +4,112 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.2.1] - 2026-12-20
+
+Desktop feature accessibility patch. Existing 0.2.0 tags and release artifacts
+are unchanged.
+
+**Release status:** 0.2.1 artifacts were built, signed and verified locally
+from the `v0.2.1` tag. Windows packages are signed with a self-signed
+development certificate: the chain is untrusted and the signatures are
+untimestamped. See `RELEASE_NOTES.md`.
+
+### Added
+
+- Integrations screen in the desktop app with three coherent tabs: MCP, CLI
+  and system health.
+- MCP management: server status (stdio endpoint, protocol, tool catalogue),
+  a supervised local server session with start/stop and bounded redacted logs,
+  named client creation with least-privilege capability presets, one-time
+  credential display, capability editing, token rotation and revocation.
+- Generated MCP client configuration for Claude Desktop/Cursor (`mcpServers`)
+  and VS Code (`servers`, explicit `stdio`), built from the real CLI path. The
+  token is never persisted by the backend or the frontend.
+- CLI integration: discovery across override, managed, bundled, PATH and
+  development locations, version probing, managed install, additive and
+  reversible user PATH integration, duplicate detection and verification from
+  a newly spawned PowerShell session.
+- System health screen driven by live backend data: application and
+  installation path, vault location and schema, encryption, database
+  integrity, FTS/vector coverage, retrieval smoke test, ANN state and
+  fallback, backups, audit-chain verification, MCP checks and CLI/PATH state.
+- Core diagnostics module shared by the desktop and future CLI reporting.
+- Public MCP tool catalogue and stream transport seam in the core.
+
+### Changed
+
+- The desktop backend keeps the unlocked vault handle so encrypted audit
+  chains can be verified without exposing key material to the webview.
+- The Windows packaging script bundles the CLI with the desktop installer so a
+  fresh MSI install can offer CLI installation without a separate download.
+
+### Tests
+
+- Rust backend integration tests for MCP client lifecycle, configuration
+  generation, settings validation and live diagnostics.
+- Real MCP client connection tests over stdio, including capability denial and
+  revoked-token rejection without secret leakage.
+- Frontend interaction tests for the Integrations screen, one-time secrets,
+  destructive confirmations, CLI verification, health states and Thai
+  rendering.
+
+### Fixed
+
+- The desktop webview now has a restrictive Content-Security-Policy instead of
+  `null`: scripts load only from the application, connections are limited to
+  Tauri IPC, and objects, frames and remote content are refused.
+- The project workspace now applies its tag or entity scope to assembled
+  context, so a project context no longer includes unrelated knowledge.
+
+### Desktop redesign and live updates
+
+- Goal-based navigation: Home, Knowledge (memories, documents, projects),
+  Search (search, context builder), Connections, Activity (recent changes,
+  audit) and Settings (eight purpose-based sections, including external AI
+  connections).
+- Central typed event bus with stable event ids, per-resource revision
+  ordering, de-duplication, vault identity and subscriber filters.
+- Cross-process reconciliation: a `vault_revision` command exposes an opaque
+  change token (audit head, collection counts and SQLite `data_version`). A
+  bounded watcher checks every 5 seconds, pauses while hidden and checks on
+  focus, so CLI, MCP, indexing and maintenance changes reach open views
+  without navigation or manual refresh.
+- Reusable dialog, confirmation, toast and side-panel components; capture and
+  edit workflows keep their form, validation and one-time results in context.
+- Memory workflow redesign with contextual details, provenance, revision
+  history, archive/delete confirmations and stale-edit conflict handling.
+- Optional `expectedRevision` on memory updates: the backend rejects a write
+  that would overwrite a newer revision.
+- English and Thai strings for the new interface; other locales fall back to
+  English through a shared build-time helper instead of duplicating it.
+- Tests for event delivery, duplicate/stale suppression, vault reconciliation,
+  dialog focus and cancellation, toast lifecycle, conflict recovery and the
+  redesigned memory workflow; the packaged Windows app was also driven through
+  create, edit and a live CLI update.
+
+### KHEMNORA Evolution
+
+- Organization domain with additive schema v8: spaces, hierarchical
+  collections, many-to-many memberships with at most one primary location,
+  safe archive/delete/move semantics, tag maintenance (rename, merge, delete,
+  usage) and saved views.
+- Desktop `Knowledge → Spaces`: hierarchical navigator, space/collection
+  management, collection contents with bulk selection, add-to-collection and
+  a tag manager.
+- Memory detail shows its organization memberships and can add/remove
+  collections or change the main location.
+- Saved views store and reapply the knowledge-list filters.
+- Connections shows relationship provenance (user, agent, system, suggested,
+  evidence or not recorded) and can remove a relationship with confirmation.
+- Optional `expectedRevision` on memory updates rejects stale edits instead of
+  overwriting a newer revision.
+- Organization, tag and saved-view writes publish typed events after commit and
+  participate in cross-process reconciliation through the vault revision token.
+- Tests: seven Core organization tests (including v7 → v8 migration), a
+  desktop command round-trip, provenance unit tests and organization UI flows;
+  74 frontend tests in total. Measured at 10K memberships: collection page
+  14 ms, tree 3 ms, memberships 0.2 ms.
+
 ## [0.2.0] - 2026-12-20
 
 First stable release of the 0.2 series. It includes everything from

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { useEventVersion } from "../events";
 import type { AuditEntry } from "../types";
 import {
   Badge,
@@ -26,6 +27,9 @@ export default function AgentActivity() {
   const [actor, setActor] = useState(ALL);
   const [action, setAction] = useState(ALL);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const version = useEventVersion({
+    resources: ["vault", "memory", "document", "entity", "mcp", "cli"],
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -45,7 +49,7 @@ export default function AgentActivity() {
     return () => {
       cancelled = true;
     };
-  }, [limit]);
+  }, [limit, version]);
 
   const actors = useMemo(
     () => Array.from(new Set(entries.map((entry) => entry.actor))).sort(),

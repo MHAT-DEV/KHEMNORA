@@ -52,7 +52,12 @@ export default function ProjectWorkspace() {
               offset: 0,
             })
           : Promise.resolve<Memory[]>([]),
-        api.assembleContext({ task, includeSources: true }),
+        api.assembleContext({
+          task,
+          includeSources: true,
+          tag: trimmedTag || null,
+          entityId: trimmedEntity || null,
+        }),
       ]);
       setMemories(memoryList);
       setContext(assembled);

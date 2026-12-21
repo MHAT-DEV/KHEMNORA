@@ -203,7 +203,119 @@ export interface VaultInfo {
   vaultDir: string;
   databasePath: string;
   schemaVersion: number;
+  encrypted: boolean;
   stats: Stats;
+}
+
+/** Opaque cross-process change token; compare `digest` for equality. */
+export interface VaultRevision {
+  vault: string;
+  schemaVersion: number;
+  sequence: number;
+  digest: string;
+}
+
+// ------------------------------------------------------------- organization
+
+export type KnowledgeItemKind = "memory" | "document";
+export type SavedViewScope = "knowledge" | "graph" | "activity";
+
+export interface Space {
+  id: string;
+  name: string;
+  description: string | null;
+  position: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Collection {
+  id: string;
+  space_id: string;
+  parent_id: string | null;
+  name: string;
+  description: string | null;
+  position: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  item_count: number;
+}
+
+export interface CollectionMember {
+  collection_id: string;
+  item_kind: KnowledgeItemKind;
+  item_id: string;
+  is_primary: boolean;
+  added_at: string;
+}
+
+export interface MembershipView extends CollectionMember {
+  collection_name: string;
+  space_id: string;
+  space_name: string;
+}
+
+export interface CollectionItem {
+  item_kind: KnowledgeItemKind;
+  item_id: string;
+  title: string;
+  updated_at: string;
+  archived: boolean;
+  is_primary: boolean;
+  added_at: string;
+}
+
+export interface CollectionItems {
+  items: CollectionItem[];
+  total: number;
+}
+
+export interface CollectionDeletion {
+  collection_id: string;
+  collections_removed: number;
+  memberships_removed: number;
+}
+
+export interface SpaceDeletion {
+  space_id: string;
+  collections_removed: number;
+  memberships_removed: number;
+}
+
+export interface TagUsage {
+  name: string;
+  memories: number;
+}
+
+export interface SavedView {
+  id: string;
+  name: string;
+  scope: SavedViewScope;
+  config: unknown;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Command args: camelCase, like every other invoke payload. */
+export interface SpacePatch {
+  name?: string;
+  description?: string;
+  archived?: boolean;
+}
+
+export interface CollectionPatch {
+  name?: string;
+  description?: string;
+  archived?: boolean;
+}
+
+export interface CollectionMove {
+  spaceId?: string;
+  parentId?: string;
+  toRoot?: boolean;
+  position?: number;
 }
 
 export interface AppConfig {
@@ -274,6 +386,8 @@ export interface ContextArgs {
   profile?: "minimal" | "balanced" | "comprehensive" | null;
   budget?: number | null;
   maxMemories?: number | null;
+  tag?: string | null;
+  entityId?: string | null;
   includeSources: boolean;
 }
 
@@ -305,4 +419,203 @@ export interface MemoryPatchArgs {
   archive: boolean;
   restore: boolean;
   note?: string | null;
+  /** Revision the edit started from; the backend rejects stale updates. */
+  expectedRevision?: number | null;
+}
+
+// ------------------------------------------------------- MCP & integrations
+
+export type McpCapability =
+  | "read"
+  | "search"
+  | "create"
+  | "update"
+  | "delete"
+  | "admin";
+
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  capability: McpCapability | null;
+}
+
+export interface McpClientView {
+  id: string;
+  name: string;
+  capabilities: McpCapability[];
+  taskScope: string | null;
+  createdAt: string;
+  tokenIssuedAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  status: "active" | "revoked" | "expired";
+  hasAdmin: boolean;
+}
+
+export interface IssuedMcpClient {
+  client: McpClientView;
+  /** Shown once. Never persisted by the backend or the frontend. */
+  token: string;
+}
+
+export interface McpServiceView {
+  running: boolean;
+  pid: number | null;
+  startedAt: string | null;
+  transport: string;
+  endpoint: string | null;
+  toolCount: number;
+  error: string | null;
+  logs: string[];
+}
+
+export interface McpSettings {
+  defaultCapabilities: McpCapability[];
+  defaultExpiryDays: number | null;
+}
+
+export interface McpSettingsView {
+  settings: McpSettings;
+  error: string | null;
+}
+
+export interface McpStatus {
+  serverName: string;
+  protocolVersion: string;
+  transport: string;
+  endpoint: string | null;
+  cliAvailable: boolean;
+  cliPath: string | null;
+  cliVersion: string | null;
+  authRequired: boolean;
+  tokenEnv: string;
+  tokenFileEnv: string;
+  tokenEnvPresent: boolean;
+  toolCount: number;
+  tools: McpToolInfo[];
+  toolsWithoutCapability: string[];
+  clientTotal: number;
+  clientActive: number;
+  clientRevoked: number;
+  clientExpired: number;
+  settings: McpSettings;
+  settingsError: string | null;
+  service: McpServiceView;
+}
+
+export interface GeneratedConfig {
+  preset: string;
+  transport: string;
+  command: string;
+  args: string[];
+  config: string;
+  warning: string;
+}
+
+export interface CliCandidate {
+  path: string;
+  source: string;
+  version: string | null;
+  versionError: string | null;
+}
+
+export interface CliVerification {
+  ok: boolean;
+  command: string;
+  resolvedPath: string | null;
+  version: string | null;
+  error: string | null;
+  checkedAt: string;
+}
+
+export interface PathBackup {
+  previous: string;
+  applied: string;
+  createdAt: string;
+  managedDir: string;
+}
+
+export interface CliStatus {
+  found: boolean;
+  executable: string | null;
+  source: string | null;
+  version: string | null;
+  versionError: string | null;
+  candidates: CliCandidate[];
+  managedDir: string;
+  managedCli: string | null;
+  managedInstalled: boolean;
+  managedDirInUserPath: boolean;
+  resolvedFromPath: string | null;
+  userPathEntries: number;
+  duplicatePathEntries: string[];
+  userPathError: string | null;
+  pathBackup: PathBackup | null;
+  verification: CliVerification | null;
+}
+
+export type DiagnosticState = "healthy" | "warning" | "failed" | "unavailable";
+
+export interface DiagnosticCheck {
+  id: string;
+  state: DiagnosticState;
+  summary: string;
+  detail: string | null;
+  action: string | null;
+}
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  executable: string;
+  installDir: string;
+  dataDir: string;
+  temporaryInstall: boolean;
+}
+
+export interface VaultDiagnostics {
+  schema_version: number;
+  integrity: string;
+  encrypted: boolean;
+  memories: number;
+  documents: number;
+  fts_entries: number;
+  embeddings: number;
+  audit_entries: number;
+  clients: {
+    total: number;
+    active: number;
+    revoked: number;
+    expired: number;
+    admin: number;
+  };
+  ann: {
+    present: boolean;
+    consistent: boolean;
+    stale: boolean;
+    embeddings: number;
+    assigned: number;
+    problem: string | null;
+  };
+  retrieval_ok: boolean;
+  retrieval_error: string | null;
+  retrieval_ms: number;
+  audit: {
+    ok: boolean;
+    entries: number;
+    head_seq: number;
+    problem: string | null;
+    checkpoint: string;
+  };
+  backups: { name: string; size_bytes: number }[];
+}
+
+export interface SystemDiagnostics {
+  generatedAt: string;
+  app: AppInfo;
+  checks: DiagnosticCheck[];
+  vault: VaultDiagnostics | null;
+  cli: CliStatus;
+  vaultError: string | null;
 }

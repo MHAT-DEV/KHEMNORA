@@ -439,6 +439,12 @@ impl Store {
         if has_fts {
             tx.execute("DELETE FROM memory_fts WHERE memory_id = ?1", [id])?;
         }
+        // Organization memberships have no foreign key to the polymorphic
+        // knowledge identity; remove them with the item they point at.
+        tx.execute(
+            "DELETE FROM collection_members WHERE item_kind = 'memory' AND item_id = ?1",
+            [id],
+        )?;
         tx.execute("DELETE FROM memories WHERE id = ?1", [id])?;
         audit(
             &tx,
@@ -734,6 +740,41 @@ impl Store {
             })
             .optional()?
             .unwrap_or(0))
+    }
+
+    /// Cheap, durable change token used to reconcile views after missed
+    /// events. It combines the audit chain head (every write appends an audit
+    /// entry), the row counts of user-visible collections, and SQLite's
+    /// `data_version` (bumped by commits from other connections, which also
+    /// covers derived-index maintenance that does not write audit entries).
+    ///
+    /// The token is opaque: compare it for equality, never parse it.
+    pub fn change_token(&self) -> Result<String> {
+        let data_version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        let (sequence, memories, documents, entities, clients): (i64, i64, i64, i64, i64) =
+            self.conn.query_row(
+                "SELECT \
+                   (SELECT COALESCE(head_seq, 0) FROM audit_chain WHERE id = 1), \
+                   (SELECT COUNT(*) FROM memories), \
+                   (SELECT COUNT(*) FROM documents), \
+                   (SELECT COUNT(*) FROM entities), \
+                   (SELECT COUNT(*) FROM mcp_clients)",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )?;
+        Ok(format!(
+            "v{data_version}:a{sequence}:m{memories}:d{documents}:e{entities}:c{clients}"
+        ))
     }
 
     /// Verify the audit hash chain and, when a key is supplied, the external

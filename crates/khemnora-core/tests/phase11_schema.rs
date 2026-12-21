@@ -62,7 +62,8 @@ fn migration_v7_is_additive_and_keeps_existing_tables() {
     let mut store = Store::open(&path).expect("open");
     let outcome = store.migrate().expect("migrate");
     assert_eq!(outcome.current_version, migrations::latest_version());
-    assert_eq!(migrations::latest_version(), 7);
+    // Later migrations (Evolution adds v8) must keep the v7 schema intact.
+    assert!(migrations::latest_version() >= 7);
 
     // Existing Phase 1-10 APIs still work on the new schema.
     let mut memory = NewMemory::new(MemoryKind::Semantic, "Acme had 120 employees in 2024");

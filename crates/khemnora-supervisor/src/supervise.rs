@@ -506,19 +506,25 @@ fn rollback(
         }
     };
 
-    // The failed application must not hold its own files open. Only processes
-    // running from the supervised installation are touched.
-    if let Err(error) = process::kill_all(&expected, Duration::from_secs(30)) {
+    // The failed application must not hold its own files open. Every process
+    // running from the installation is asked to close, not only the main
+    // executable: helpers, the bundled CLI and a second instance can all keep
+    // the directory locked. Only processes inside the supervised installation
+    // are touched.
+    if let Err(error) = process::close_all_under(
+        layout.install_dir(),
+        Duration::from_secs(10),
+        Duration::from_secs(30),
+    ) {
         tx.fail(error.to_string());
         persist(layout, state, &tx)?;
         return Ok(Outcome::Failed {
             error: error.to_string(),
         });
     }
-    if let Ok(install_exe) = layout.app_exe(&tx.app_exe) {
-        if !paths_same(&install_exe, &expected) {
-            let _ = process::kill_all(&install_exe, Duration::from_secs(30));
-        }
+    // A custom launch command may live outside the installation.
+    if !crate::layout::is_within(&expected, layout.install_dir()) {
+        let _ = process::kill_all(&expected, Duration::from_secs(30));
     }
 
     let manifest_path = root.transaction_dir(&tx.id).join("snapshot.json");
@@ -527,6 +533,23 @@ fn rollback(
 
     match restored {
         Ok(report) => {
+            // The files are verified against the snapshot manifest. The
+            // installer's version metadata must now describe those files
+            // again, or a failed rollback would advertise the target version.
+            if let Err(error) =
+                registry::sync_display_version(layout.install_dir(), &tx.previous_version)
+            {
+                let message = format!(
+                    "the previous binaries were restored but the version metadata was not: {error}"
+                );
+                tx.last_error = Some(message.clone());
+                tx.updated_at = now_unix();
+                // Stay in RollingBack: a resume retries the idempotent restore
+                // and the metadata step instead of declaring a false success.
+                persist(layout, state, &tx)?;
+                root.log(&tx.id, format!("rollback metadata failed: {error}"));
+                return Ok(Outcome::Failed { error: message });
+            }
             tx.attempts += 1;
             tx.phase = Phase::RolledBack;
             tx.updated_at = now_unix();

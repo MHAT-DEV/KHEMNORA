@@ -8,6 +8,7 @@
 
 use std::io::{BufRead, Write};
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::audit::AuditAttribution;
@@ -1209,6 +1210,14 @@ fn serve_server<R: BufRead, W: Write>(
     Ok(())
 }
 
+/// Serve an already constructed MCP server over arbitrary buffered streams.
+///
+/// This is the transport seam used by stdio, tests and embedded transports.
+/// The caller owns authentication and the capability ceiling.
+pub fn serve_jsonrpc<R: BufRead, W: Write>(server: McpServer, input: R, output: W) -> Result<()> {
+    serve_server(server, input, output)
+}
+
 // ------------------------------------------------------------------- rpc types
 
 struct RpcError {
@@ -1329,6 +1338,57 @@ fn required_capability(name: &str) -> Option<Capability> {
         tool_name::INDEX_MAINTAIN | tool_name::MEMORY_AUDIT => Some(Capability::Admin),
         _ => None,
     }
+}
+
+/// Public description of one MCP tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpToolInfo {
+    pub name: String,
+    pub description: String,
+    /// Capability enforced before the tool runs.
+    pub capability: Option<Capability>,
+}
+
+/// Protocol revision implemented by this server.
+pub fn protocol_version() -> &'static str {
+    PROTOCOL_VERSION
+}
+
+/// Tool catalogue shared by `tools/list` and management UIs.
+pub fn tool_catalog() -> Vec<McpToolInfo> {
+    let definitions = tool_definitions();
+    definitions
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    let name = tool.get("name")?.as_str()?.to_string();
+                    let description = tool
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let capability = required_capability(&name);
+                    Some(McpToolInfo {
+                        name,
+                        description,
+                        capability,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Advertised tools without a capability mapping. Must be empty: an unmapped
+/// tool can never run, so this is a release gate rather than a warning.
+pub fn tools_without_capability() -> Vec<String> {
+    tool_catalog()
+        .into_iter()
+        .filter(|tool| tool.capability.is_none())
+        .map(|tool| tool.name)
+        .collect()
 }
 
 // -------------------------------------------------------------- tool catalogue

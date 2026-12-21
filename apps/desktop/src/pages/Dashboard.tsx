@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { mutations } from "../mutations";
+import { useEventVersion } from "../events";
 import type { AuditEntry, IndexReport, Stats } from "../types";
 import {
   Badge,
@@ -10,15 +12,16 @@ import {
   Loading,
   PageHeader,
 } from "../components/ui";
-import { ConfirmButton } from "../components/ConfirmButton";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { shortId } from "../components/format";
 import { useNavigate } from "../components/navigation";
 import { StatCard } from "../components/StatCard";
+import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 
 const quickLinks = [
   {
-    id: "memories",
+    id: "knowledge",
     title: "dashboard.quick.findMemories.title",
     hint: "dashboard.quick.findMemories.hint",
   },
@@ -33,23 +36,32 @@ const quickLinks = [
     hint: "dashboard.quick.runSearch.hint",
   },
   {
-    id: "context",
-    title: "dashboard.quick.assembleContext.title",
-    hint: "dashboard.quick.assembleContext.hint",
+    id: "graph",
+    title: "dashboard.quick.exploreConnections.title",
+    hint: "dashboard.quick.exploreConnections.hint",
   },
 ] as const;
 
 export default function Dashboard() {
   const { t, date } = useI18n();
   const navigate = useNavigate();
+  const toast = useToast();
   const [stats, setStats] = useState<Stats | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reindexing, setReindexing] = useState<"index" | "rebuild" | null>(null);
+  const [elapsed, setElapsed] = useState(0);
   const [indexReport, setIndexReport] = useState<IndexReport | null>(null);
   const [indexError, setIndexError] = useState<string | null>(null);
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
+
+  // Changes from this window, the CLI, MCP clients or indexing refresh the
+  // home overview; no manual refresh or page change is needed.
+  const version = useEventVersion({
+    resources: ["vault", "memory", "document", "entity", "index"],
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -77,15 +89,29 @@ export default function Dashboard() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, version]);
+
+  // While the backend works, show that it is still running and for how long.
+  useEffect(() => {
+    if (reindexing === null) {
+      setElapsed(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsed(Math.floor((Date.now() - started) / 1000));
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [reindexing]);
 
   async function runReindex(rebuild: boolean) {
     setReindexing(rebuild ? "rebuild" : "index");
     setIndexError(null);
+    setConfirmRebuild(false);
     try {
-      const report = await api.reindex(rebuild);
+      const report = await mutations.reindex(rebuild);
       setIndexReport(report);
-      await load();
+      toast.notify({ tone: "success", message: t("dashboard.index.completedToast") });
     } catch (error) {
       setIndexError(String(error));
     } finally {
@@ -106,9 +132,7 @@ export default function Dashboard() {
       />
 
       {statsError ? (
-        <ErrorBanner
-          message={t("dashboard.statsUnavailable", { error: statsError })}
-        />
+        <ErrorBanner message={t("dashboard.statsUnavailable", { error: statsError })} />
       ) : null}
 
       {loading && !stats ? (
@@ -125,17 +149,10 @@ export default function Dashboard() {
             value={stats.memories_archived}
             tone="warn"
           />
-          <StatCard
-            label={t("dashboard.documents")}
-            value={stats.documents}
-            tone="info"
-          />
+          <StatCard label={t("dashboard.documents")} value={stats.documents} tone="info" />
           <StatCard label={t("dashboard.tags")} value={stats.tags} />
           <StatCard label={t("dashboard.revisions")} value={stats.revisions} />
-          <StatCard
-            label={t("dashboard.auditEntries")}
-            value={stats.audit_entries}
-          />
+          <StatCard label={t("dashboard.auditEntries")} value={stats.audit_entries} />
         </div>
       ) : null}
 
@@ -144,15 +161,22 @@ export default function Dashboard() {
           title={t("dashboard.index.title")}
           actions={
             <Badge tone={indexReport ? "good" : "neutral"}>
-              {indexReport
-                ? t("dashboard.index.reindexed")
-                : t("dashboard.index.ready")}
+              {indexReport ? t("dashboard.index.reindexed") : t("dashboard.index.ready")}
             </Badge>
           }
         >
           <p className="muted">{t("dashboard.index.description")}</p>
           {indexError ? <ErrorBanner message={indexError} /> : null}
-          {indexReport ? (
+          {reindexing !== null ? (
+            <div className="stack-tight" role="status" aria-live="polite">
+              <div className="token-meter" aria-hidden="true">
+                <div className="token-meter-fill indeterminate" />
+              </div>
+              <span className="muted small">
+                {t("dashboard.index.working", { seconds: elapsed })}
+              </span>
+            </div>
+          ) : indexReport ? (
             <div className="grid grid-3">
               <StatCard
                 label={t("dashboard.index.memoriesScanned")}
@@ -171,21 +195,18 @@ export default function Dashboard() {
             <p className="muted">{t("dashboard.index.noRun")}</p>
           )}
           <div className="row-actions">
-            <Button
-              onClick={() => void runReindex(false)}
-              disabled={reindexing !== null}
-            >
+            <Button onClick={() => void runReindex(false)} disabled={reindexing !== null}>
               {reindexing === "index"
                 ? t("dashboard.index.reindexing")
                 : t("dashboard.index.reindex")}
             </Button>
-            <ConfirmButton
-              confirmLabel={t("dashboard.index.rebuildConfirm")}
-              onConfirm={() => void runReindex(true)}
+            <Button
+              variant="ghost"
+              onClick={() => setConfirmRebuild(true)}
               disabled={reindexing !== null}
             >
               {t("dashboard.index.rebuild")}
-            </ConfirmButton>
+            </Button>
           </div>
         </Card>
 
@@ -193,7 +214,7 @@ export default function Dashboard() {
           <div className="quick-links">
             {quickLinks.map((link) => (
               <button
-                key={link.id}
+                key={link.title}
                 type="button"
                 className="quick-link"
                 onClick={() => navigate(link.id)}
@@ -206,10 +227,7 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      <Card
-        title={t("dashboard.recent.title")}
-        actions={<Badge>{audit.length}</Badge>}
-      >
+      <Card title={t("dashboard.recent.title")} actions={<Badge>{audit.length}</Badge>}>
         {auditError ? (
           <ErrorBanner message={auditError} />
         ) : audit.length === 0 ? (
@@ -247,6 +265,16 @@ export default function Dashboard() {
           </div>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={confirmRebuild}
+        title={t("dashboard.index.rebuildConfirm")}
+        description={t("dashboard.index.rebuildDescription")}
+        confirmLabel={t("dashboard.index.rebuild")}
+        busy={reindexing === "rebuild"}
+        onCancel={() => setConfirmRebuild(false)}
+        onConfirm={() => void runReindex(true)}
+      />
     </>
   );
 }

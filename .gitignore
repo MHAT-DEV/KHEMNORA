@@ -9,6 +9,7 @@ apps/desktop/dist/
 
 # Tauri generated files
 apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/binaries/
 
 # Release artifacts (published to GitHub Releases, never committed)
 dist/

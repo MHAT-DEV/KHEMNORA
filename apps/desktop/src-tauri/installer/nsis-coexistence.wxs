@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSI coexistence guard.
+
+  The per-user NSIS package and the per-machine MSI have separate Windows
+  Installer identities. Installing the MSI while the NSIS package exists would
+  create a duplicate KHEMNORA installation, so the MSI refuses unless the NSIS
+  installation is removed first. Removing KHEMNORA does not remove the vault.
+
+  The guard needs installation evidence, not just a registry value: a stale
+  uninstall key whose files are gone must not block a legitimate install, while
+  an executable without an uninstall record must still be protected. Both the
+  per-user (HKCU / %LOCALAPPDATA%) and per-machine (HKLM / Program Files)
+  NSIS scopes are checked.
+
+  Failure code: KHE-CONFLICT-001 (reported in the MSI launch-condition
+  message and the installer log; msiexec returns 1603).
+
+  The condition is linked into the MSI through the FeatureRef in
+  tauri.conf.json.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Per-user NSIS installation record and files. -->
+    <Property Id="NSIS_KHEMNORA_VERSION">
+      <RegistrySearch
+        Id="NsisKhemnoraVersion"
+        Root="HKCU"
+        Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\KHEMNORA"
+        Name="DisplayVersion"
+        Type="raw" />
+    </Property>
+    <Property Id="NSIS_KHEMNORA_EXE">
+      <DirectorySearch Id="NsisKhemnoraDir" Path="[LocalAppDataFolder]KHEMNORA">
+        <FileSearch Id="NsisKhemnoraExe" Name="khemnora-desktop.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="NSIS_KHEMNORA_UNINSTALLER">
+      <DirectorySearch Id="NsisKhemnoraUninstallDir" Path="[LocalAppDataFolder]KHEMNORA">
+        <FileSearch Id="NsisKhemnoraUninstaller" Name="uninstall.exe" />
+      </DirectorySearch>
+    </Property>
+
+    <!-- Per-machine NSIS installation record and files. -->
+    <Property Id="NSIS_MACHINE_VERSION">
+      <RegistrySearch
+        Id="NsisMachineVersion"
+        Root="HKLM"
+        Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\KHEMNORA"
+        Name="DisplayVersion"
+        Type="raw"
+        Win64="yes" />
+    </Property>
+    <Property Id="NSIS_MACHINE_EXE">
+      <DirectorySearch Id="NsisMachineDir" Path="[ProgramFiles64Folder]KHEMNORA">
+        <FileSearch Id="NsisMachineExe" Name="khemnora-desktop.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="NSIS_MACHINE_UNINSTALLER">
+      <DirectorySearch Id="NsisMachineUninstallDir" Path="[ProgramFiles64Folder]KHEMNORA">
+        <FileSearch Id="NsisMachineUninstaller" Name="uninstall.exe" />
+      </DirectorySearch>
+    </Property>
+
+    <Condition Message="KHE-CONFLICT-001: KHEMNORA is already installed by the NSIS package (version [NSIS_KHEMNORA_VERSION][NSIS_MACHINE_VERSION]). Uninstall that installation first - your vault is preserved - then install the MSI.">
+      <![CDATA[Installed OR NOT ((NSIS_KHEMNORA_VERSION AND (NSIS_KHEMNORA_EXE OR NSIS_KHEMNORA_UNINSTALLER)) OR (NSIS_MACHINE_VERSION AND (NSIS_MACHINE_EXE OR NSIS_MACHINE_UNINSTALLER)) OR NSIS_KHEMNORA_EXE OR NSIS_MACHINE_EXE)]]>
+    </Condition>
+
+    <!-- Empty feature: it only links this fragment into the MSI. -->
+    <Feature
+      Id="NsisCoexistenceGuard"
+      Title="KHEMNORA NSIS coexistence guard"
+      Level="1"
+      Absent="allow" />
+  </Fragment>
+</Wix>

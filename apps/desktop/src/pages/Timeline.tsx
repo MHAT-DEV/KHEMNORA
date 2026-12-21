@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { useEventVersion } from "../events";
 import type { Memory } from "../types";
 import {
   Badge,
@@ -88,6 +89,9 @@ export default function Timeline() {
   const [includeArchived, setIncludeArchived] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const version = useEventVersion({
+    resources: ["vault", "memory", "document", "index"],
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -111,7 +115,7 @@ export default function Timeline() {
     return () => {
       cancelled = true;
     };
-  }, [limit, offset, includeArchived]);
+  }, [limit, offset, includeArchived, version]);
 
   const groups = useMemo(() => {
     const map = new Map<string, Memory[]>();

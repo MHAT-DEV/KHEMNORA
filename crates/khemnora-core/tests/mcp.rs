@@ -657,3 +657,39 @@ fn knowledge_tools_cover_claim_query_integrity_and_consolidation() {
     ));
     assert_eq!(reverted["proposal"]["status"], "reverted");
 }
+
+#[test]
+fn every_advertised_tool_has_an_enforced_capability() {
+    let catalog = khemnora_core::tool_catalog();
+    assert!(!catalog.is_empty());
+    assert_eq!(
+        khemnora_core::tools_without_capability(),
+        Vec::<String>::new()
+    );
+    for tool in catalog {
+        assert!(tool.capability.is_some(), "{} has no capability", tool.name);
+    }
+}
+
+#[test]
+fn protocol_version_matches_the_server_implementation() {
+    assert_eq!(khemnora_core::protocol_version(), "2024-11-05");
+}
+
+#[test]
+fn serve_jsonrpc_answers_a_buffered_stream() {
+    use std::io::Cursor;
+
+    let server = setup();
+    let input = Cursor::new(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n\
+         {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+    );
+    let mut output = Vec::new();
+    khemnora_core::serve_jsonrpc(server, input, &mut output).expect("serve");
+    let text = String::from_utf8(output).expect("utf8");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let tools: Value = serde_json::from_str(lines[1]).expect("json");
+    assert!(!tools["result"]["tools"].as_array().unwrap().is_empty());
+}

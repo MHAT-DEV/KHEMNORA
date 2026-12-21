@@ -12,6 +12,7 @@ pub mod backup;
 pub mod config;
 pub mod context;
 pub mod db;
+pub mod diagnostics;
 pub mod embedding;
 pub mod entity_intelligence;
 pub mod error;
@@ -26,6 +27,7 @@ pub mod lifecycle;
 pub mod mcp;
 pub mod migrations;
 pub mod models;
+pub mod organization;
 pub mod provenance;
 pub mod provider;
 pub mod retrieval;
@@ -51,6 +53,10 @@ pub use auth::{
 pub use config::{AiConfig, Config};
 pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSection};
 pub use db::Store;
+pub use diagnostics::{
+    list_backups, summarize_clients, vault_checks, vault_diagnostics, AuditSummary, BackupFile,
+    CheckState, ClientSummary, DiagnosticCheck, VaultDiagnostics,
+};
 pub use embedding::{Embedder, HashingEmbedder};
 pub use entity_intelligence::{
     EntityAliasRecord, EntityCandidate, EntityMatchKind, EntityMergeOutcome, EntityMergeRecord,
@@ -84,7 +90,10 @@ pub use knowledge_integrity::{
     MAX_INTEGRITY_CLAIMS, MAX_INTEGRITY_MEMORIES, MAX_NEAR_DUPLICATE_PAIRS,
 };
 pub use lifecycle::normalize_link_type;
-pub use mcp::{serve_stdio, serve_stdio_authenticated, McpServer};
+pub use mcp::{
+    protocol_version, serve_jsonrpc, serve_stdio, serve_stdio_authenticated, tool_catalog,
+    tools_without_capability, McpServer, McpToolInfo,
+};
 pub use models::{
     AuditEntry, ContradictionCandidate, Document, DuplicateGroup, Entity, GraphIssue,
     GraphNeighborhood, Memory, MemoryFilter, MemoryKind, MemoryLink, MemoryPatch, MemoryRevision,

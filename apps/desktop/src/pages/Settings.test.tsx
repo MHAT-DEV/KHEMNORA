@@ -45,6 +45,7 @@ beforeEach(() => {
     vaultDir: "G:/vaults/khemnora",
     databasePath: "G:/vaults/khemnora/khemnora.db",
     schemaVersion: 5,
+    encrypted: true,
     stats,
   });
   apiMock.reindex.mockResolvedValue({
@@ -71,12 +72,14 @@ describe("Settings", () => {
   it("shows vault info and triggers a refresh reindex", async () => {
     render(<Settings />);
 
+    expect(await screen.findByText("not configured")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Knowledge storage" }));
+
     expect(await screen.findByText("G:/vaults/khemnora")).toBeInTheDocument();
     expect(
       screen.getByText("G:/vaults/khemnora/khemnora.db"),
     ).toBeInTheDocument();
     expect(screen.getByText("v5")).toBeInTheDocument();
-    expect(screen.getByText("not configured")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh index" }));
 
@@ -86,6 +89,7 @@ describe("Settings", () => {
 
   it("triggers a full rebuild from the rebuild button", async () => {
     render(<Settings />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Knowledge storage" }));
     await screen.findByText("G:/vaults/khemnora");
 
     fireEvent.click(screen.getByRole("button", { name: "Rebuild index" }));
@@ -101,7 +105,9 @@ describe("Settings", () => {
         </LanguageProvider>
       </ThemeProvider>,
     );
-    await screen.findByText("G:/vaults/khemnora");
+    fireEvent.click(
+      await screen.findByRole("tab", { name: "Language & appearance" }),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Dark" }));
     await waitFor(() =>
@@ -144,7 +150,7 @@ describe("Settings", () => {
         </LanguageProvider>
       </ThemeProvider>,
     );
-    await screen.findByText("G:/vaults/khemnora");
+    fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
 
     fireEvent.click(
       screen.getByRole("button", { name: "Check for updates" }),
@@ -176,7 +182,7 @@ describe("Settings", () => {
       available: null,
     });
     renderSettings();
-    await screen.findByText("G:/vaults/khemnora");
+    fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
 
@@ -189,7 +195,7 @@ describe("Settings", () => {
     window.localStorage.setItem(UPDATE_AUTO_KEY, "false");
     apiMock.checkUpdate.mockRejectedValue("network unavailable");
     renderSettings();
-    await screen.findByText("G:/vaults/khemnora");
+    fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
 
@@ -206,7 +212,7 @@ describe("Settings", () => {
       available: null,
     });
     renderSettings();
-    await screen.findByText("G:/vaults/khemnora");
+    fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     await screen.findByText("You are on the latest version.");

@@ -60,7 +60,7 @@ describe("Dashboard", () => {
     render(<Dashboard />);
     await screen.findByText("Active memories");
 
-    fireEvent.click(screen.getByRole("button", { name: "Reindex" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare knowledge" }));
 
     await waitFor(() => expect(apiMock.reindex).toHaveBeenCalledWith(false));
     expect(await screen.findByText("8")).toBeInTheDocument();

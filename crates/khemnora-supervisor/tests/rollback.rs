@@ -380,3 +380,90 @@ fn snapshot_manifest_records_the_previous_version() {
         .iter()
         .any(|file| file.path == "KHEMNORA.exe"));
 }
+
+/// A helper process started from the installation directory holds the files
+/// open even when the main application is gone. Rollback must account for it.
+#[test]
+fn rollback_closes_every_process_from_the_installation() {
+    let fixture = fixture("0.2.0");
+    simulate_installer(&fixture);
+    mark_app_exited(&fixture);
+
+    let helper_exe = fixture.layout.install_dir().join("helper.exe");
+    std::fs::copy(
+        fixture.layout.install_dir().join("KHEMNORA.exe"),
+        &helper_exe,
+    )
+    .unwrap();
+    let mut helper = Command::new(&helper_exe)
+        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start helper");
+    assert!(khemnora_supervisor::process::is_alive(helper.id()));
+
+    let outcome = supervise(&fixture.layout, &fixture.transaction.id, &options()).unwrap();
+    assert!(matches!(outcome, Outcome::RolledBack { .. }), "{outcome:?}");
+    assert_restored(&fixture);
+    let _ = helper.wait();
+    assert!(!khemnora_supervisor::process::is_alive(helper.id()));
+}
+
+/// The executable, the supervisor state and the ARP version must agree after
+/// a rollback: restoring only the files leaves a lying uninstall entry.
+#[cfg(windows)]
+#[test]
+fn rollback_restores_the_registry_version_with_the_binaries() {
+    use std::process::Command as ProcessCommand;
+
+    let fixture = fixture("0.2.0");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let key =
+        format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KHEMNORA-Test-{stamp}");
+    let add = |name: &str, kind: &str, value: &str| {
+        let status = ProcessCommand::new("reg")
+            .args(["add", &key, "/v", name, "/t", kind, "/d", value, "/f"])
+            .status()
+            .expect("reg add");
+        assert!(status.success());
+    };
+    add("DisplayName", "REG_SZ", "KHEMNORA");
+    add("DisplayVersion", "REG_SZ", "0.2.0");
+    add(
+        "InstallLocation",
+        "REG_SZ",
+        &fixture.layout.install_dir().to_string_lossy(),
+    );
+    add("WindowsInstaller", "REG_DWORD", "0");
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = ProcessCommand::new("reg")
+                .args(["delete", &self.0, "/f"])
+                .status();
+        }
+    }
+    let _cleanup = Cleanup(key.clone());
+
+    simulate_installer(&fixture);
+    mark_app_exited(&fixture);
+    let child = start_app(&fixture);
+    write_health(&fixture, child.id(), "9.9.9");
+
+    let outcome = supervise(&fixture.layout, &fixture.transaction.id, &options()).unwrap();
+    assert!(matches!(outcome, Outcome::RolledBack { .. }), "{outcome:?}");
+    assert_restored(&fixture);
+    stop(child);
+
+    let output = ProcessCommand::new("reg")
+        .args(["query", &key, "/v", "DisplayVersion"])
+        .output()
+        .expect("reg query");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("0.1.0"), "registry still says: {text}");
+    assert!(!text.contains("0.2.0"), "registry still says: {text}");
+}

@@ -7,13 +7,37 @@ import type {
   AppConfig,
   AssembledContext,
   AuditEntry,
+  Collection,
+  CollectionDeletion,
+  CollectionItems,
+  CollectionMember,
+  CollectionMove,
+  CollectionPatch,
+  MembershipView,
+  SavedView,
+  SavedViewScope,
+  Space,
+  SpaceDeletion,
+  SpacePatch,
+  TagUsage,
+  CliStatus,
+  CliVerification,
   ContextArgs,
+  DiagnosticCheck,
   Document,
   Entity,
+  GeneratedConfig,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
   IndexReport,
+  IssuedMcpClient,
+  McpCapability,
+  McpClientView,
+  McpServiceView,
+  McpSettings,
+  McpSettingsView,
+  McpStatus,
   Memory,
   MemoryDetail,
   MemoryListFilter,
@@ -23,16 +47,19 @@ import type {
   RetrievalResult,
   SearchArgs,
   Stats,
+  SystemDiagnostics,
   TimelineArgs,
   UpdateChannel,
   UpdateCheck,
   VaultInfo,
+  VaultRevision,
 } from "./types";
 
 export const api = {
   openVault: (vaultPath?: string | null) =>
     invoke<VaultInfo>("open_vault", { vaultPath: vaultPath ?? null }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),
+  vaultRevision: () => invoke<VaultRevision>("vault_revision"),
   stats: () => invoke<Stats>("stats"),
 
   listMemories: (filter: MemoryListFilter) =>
@@ -61,6 +88,8 @@ export const api = {
     invoke<GraphNeighborhood>("graph", { entityId, depth }),
   relationships: (entityId: string) =>
     invoke<Relationship[]>("relationships", { entityId }),
+  relationshipDelete: (id: string) =>
+    invoke<boolean>("relationship_delete", { id }),
 
   timeline: (args: TimelineArgs) => invoke<Memory[]>("timeline", { args }),
   listAudit: (limit = 50) => invoke<AuditEntry[]>("list_audit", { limit }),
@@ -71,7 +100,145 @@ export const api = {
     invoke<HandoffPackage>("build_handoff", { args }),
 
   reindex: (rebuild = false) => invoke<IndexReport>("reindex", { rebuild }),
+
+  // Organization: spaces, collections, memberships, tags and saved views.
+  spaces: (includeArchived = false) =>
+    invoke<Space[]>("spaces", { includeArchived }),
+  spaceCreate: (name: string, description?: string | null) =>
+    invoke<Space>("space_create", { name, description: description ?? null }),
+  spaceUpdate: (id: string, patch: SpacePatch) =>
+    invoke<Space>("space_update", { id, patch }),
+  spaceDelete: (id: string, confirm: boolean) =>
+    invoke<SpaceDeletion>("space_delete", { id, confirm }),
+
+  collections: (spaceId?: string | null, includeArchived = false) =>
+    invoke<Collection[]>("collections", {
+      spaceId: spaceId ?? null,
+      includeArchived,
+    }),
+  collectionCreate: (
+    spaceId: string,
+    parentId: string | null,
+    name: string,
+    description?: string | null,
+  ) =>
+    invoke<Collection>("collection_create", {
+      spaceId,
+      parentId,
+      name,
+      description: description ?? null,
+    }),
+  collectionUpdate: (id: string, patch: CollectionPatch) =>
+    invoke<Collection>("collection_update", { id, patch }),
+  collectionMove: (id: string, change: CollectionMove) =>
+    invoke<Collection>("collection_move", { id, change }),
+  collectionDelete: (id: string, confirm: boolean) =>
+    invoke<CollectionDeletion>("collection_delete", { id, confirm }),
+  collectionMemberAdd: (
+    collectionId: string,
+    itemKind: string,
+    itemId: string,
+    primary: boolean,
+  ) =>
+    invoke<CollectionMember>("collection_member_add", {
+      collectionId,
+      itemKind,
+      itemId,
+      primary,
+    }),
+  collectionMemberRemove: (
+    collectionId: string,
+    itemKind: string,
+    itemId: string,
+  ) =>
+    invoke<boolean>("collection_member_remove", {
+      collectionId,
+      itemKind,
+      itemId,
+    }),
+  collectionPrimarySet: (
+    itemKind: string,
+    itemId: string,
+    collectionId?: string | null,
+  ) =>
+    invoke<void>("collection_primary_set", {
+      itemKind,
+      itemId,
+      collectionId: collectionId ?? null,
+    }),
+  itemMemberships: (itemKind: string, itemId: string) =>
+    invoke<MembershipView[]>("item_memberships", { itemKind, itemId }),
+  collectionItems: (collectionId: string, limit = 50, offset = 0) =>
+    invoke<CollectionItems>("collection_items", {
+      collectionId,
+      limit,
+      offset,
+    }),
+
+  tagsUsage: () => invoke<TagUsage[]>("tags_usage"),
+  tagRename: (from: string, to: string) =>
+    invoke<TagUsage>("tag_rename", { from, to }),
+  tagMerge: (from: string, into: string) =>
+    invoke<TagUsage>("tag_merge", { from, into }),
+  tagDelete: (name: string) => invoke<boolean>("tag_delete", { name }),
+
+  savedViews: (scope?: SavedViewScope | null) =>
+    invoke<SavedView[]>("saved_views", { scope: scope ?? null }),
+  savedViewCreate: (name: string, scope: SavedViewScope, config: unknown) =>
+    invoke<SavedView>("saved_view_create", { name, scope, config }),
+  savedViewUpdate: (id: string, name?: string | null, config?: unknown) =>
+    invoke<SavedView>("saved_view_update", {
+      id,
+      name: name ?? null,
+      config: config ?? null,
+    }),
+  savedViewDelete: (id: string) =>
+    invoke<boolean>("saved_view_delete", { id }),
+
   appConfig: () => invoke<AppConfig>("app_config"),
+
+  cliStatus: () => invoke<CliStatus>("cli_status"),
+  cliInstall: (source?: string | null, force = false) =>
+    invoke<CliStatus>("cli_install", { source: source ?? null, force }),
+  cliAddToPath: () => invoke<CliStatus>("cli_add_to_path"),
+  cliRemoveFromPath: () => invoke<CliStatus>("cli_remove_from_path"),
+  cliVerify: () => invoke<CliVerification>("cli_verify"),
+
+  mcpStatus: () => invoke<McpStatus>("mcp_status"),
+  mcpClients: () => invoke<McpClientView[]>("mcp_clients"),
+  mcpClientCreate: (
+    name: string,
+    capabilities: McpCapability[],
+    expiresAt?: string | null,
+    taskScope?: string | null,
+  ) =>
+    invoke<IssuedMcpClient>("mcp_client_create", {
+      name,
+      capabilities,
+      expiresAt: expiresAt ?? null,
+      taskScope: taskScope ?? null,
+    }),
+  mcpClientRotate: (client: string) =>
+    invoke<IssuedMcpClient>("mcp_client_rotate", { client }),
+  mcpClientRevoke: (client: string) =>
+    invoke<McpClientView>("mcp_client_revoke", { client }),
+  mcpClientSetCapabilities: (client: string, capabilities: McpCapability[]) =>
+    invoke<McpClientView>("mcp_client_set_capabilities", {
+      client,
+      capabilities,
+    }),
+  mcpSettingsGet: () => invoke<McpSettingsView>("mcp_settings_get"),
+  mcpSettingsSave: (settings: McpSettings) =>
+    invoke<McpSettings>("mcp_settings_save", { settings }),
+  mcpClientConfig: (preset: string, token: string) =>
+    invoke<GeneratedConfig>("mcp_client_config", { preset, token }),
+  mcpServiceStart: (token: string) =>
+    invoke<McpServiceView>("mcp_service_start", { token }),
+  mcpServiceStop: () => invoke<McpServiceView>("mcp_service_stop"),
+  mcpServiceStatus: () => invoke<McpServiceView>("mcp_service_status"),
+  mcpDiagnostics: () => invoke<DiagnosticCheck[]>("mcp_diagnostics"),
+  systemDiagnostics: () =>
+    invoke<SystemDiagnostics>("system_diagnostics"),
 
   appVersion: () => invoke<string>("app_version"),
   setWindowTheme: (theme: "light" | "dark") =>

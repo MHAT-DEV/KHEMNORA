@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Memory, MemoryDetail } from "../types";
+import { ToastProvider } from "../components/Toast";
 import MemoryExplorer from "./MemoryExplorer";
 
 const apiMock = vi.hoisted(() => ({
@@ -54,8 +55,16 @@ describe("MemoryExplorer", () => {
     apiMock.getMemory.mockResolvedValue(detail);
   });
 
+  function renderExplorer() {
+    return render(
+      <ToastProvider>
+        <MemoryExplorer />
+      </ToastProvider>,
+    );
+  }
+
   it("lists memories and opens the detail pane", async () => {
-    render(<MemoryExplorer />);
+    renderExplorer();
 
     fireEvent.click(await screen.findByText(memory.content));
 
@@ -69,7 +78,7 @@ describe("MemoryExplorer", () => {
 
   it("confirms before archiving a memory", async () => {
     apiMock.archiveMemory.mockResolvedValue(memory);
-    render(<MemoryExplorer />);
+    renderExplorer();
 
     fireEvent.click(await screen.findByText(memory.content));
     await screen.findByText(memory.id);
@@ -81,5 +90,21 @@ describe("MemoryExplorer", () => {
 
     await waitFor(() => expect(apiMock.archiveMemory).toHaveBeenCalledWith(memory.id));
     expect(await screen.findByText("Memory archived.")).toBeInTheDocument();
+  });
+
+  it("offers row actions from the shared context menu", async () => {
+    renderExplorer();
+
+    fireEvent.contextMenu(await screen.findByText(memory.content), {
+      clientX: 40,
+      clientY: 60,
+    });
+    expect(screen.getByRole("menu", { name: "Memory actions" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Archive this knowledge?" }),
+    ).toBeInTheDocument();
+    expect(apiMock.archiveMemory).not.toHaveBeenCalled();
   });
 });

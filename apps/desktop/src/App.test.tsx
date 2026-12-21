@@ -6,6 +6,7 @@ import App from "./App";
 const apiMock = vi.hoisted(() => ({
   openVault: vi.fn(),
   vaultInfo: vi.fn(),
+  vaultRevision: vi.fn(),
   stats: vi.fn(),
   listAudit: vi.fn(),
   reindex: vi.fn(),
@@ -31,6 +32,7 @@ const vault: VaultInfo = {
   vaultDir: "C:\\vaults\\test-vault",
   databasePath: "C:\\vaults\\test-vault\\khemnora.db",
   schemaVersion: 4,
+  encrypted: true,
   stats,
 };
 
@@ -40,6 +42,12 @@ describe("App", () => {
     window.localStorage.clear();
     apiMock.openVault.mockResolvedValue(vault);
     apiMock.vaultInfo.mockResolvedValue(vault);
+    apiMock.vaultRevision.mockResolvedValue({
+      vault: vault.vaultDir,
+      schemaVersion: vault.schemaVersion,
+      sequence: 1,
+      digest: "v0:a1:m0:d0:e0:c0",
+    });
     apiMock.stats.mockResolvedValue(stats);
     apiMock.listAudit.mockResolvedValue([]);
     apiMock.listMemories.mockResolvedValue([]);
@@ -55,7 +63,7 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByText("test-vault")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Home" })).toBeInTheDocument();
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
     fireEvent.click(within(nav).getByRole("button", { name: /Search$/ }));
@@ -65,6 +73,19 @@ describe("App", () => {
       "aria-current",
       "page",
     );
+  });
+
+  it("collapses the sidebar and remembers the choice", async () => {
+    render(<App />);
+    await screen.findByText("test-vault");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Collapse navigation" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Expand navigation" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(window.localStorage.getItem("khemnora.sidebar")).toBe("compact");
   });
 
   it("shows a graceful vault error state", async () => {

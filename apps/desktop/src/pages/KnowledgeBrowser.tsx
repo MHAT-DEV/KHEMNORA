@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
+import { mutations } from "../mutations";
+import { useEventVersion } from "../events";
 import type { Document } from "../types";
 import {
   Badge,
@@ -12,18 +14,22 @@ import {
   PageHeader,
 } from "../components/ui";
 import { DetailList, DetailRow } from "../components/DetailRow";
+import { Dialog } from "../components/Dialog";
 import { shortId } from "../components/format";
 import { JsonBlock } from "../components/JsonBlock";
-import { Notice } from "../components/Notice";
 import { Pagination } from "../components/Pagination";
+import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
+import { useUnsavedChanges } from "../window";
 
 const PAGE_SIZE = 20;
 
-type Feedback = { tone: "good" | "bad"; message: string };
-
 export default function KnowledgeBrowser() {
   const { t, date } = useI18n();
+  const toast = useToast();
+  const version = useEventVersion({
+    resources: ["vault", "document", "memory", "index"],
+  });
   const [documents, setDocuments] = useState<Document[]>([]);
   const [offset, setOffset] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
@@ -41,7 +47,11 @@ export default function KnowledgeBrowser() {
   const [content, setContent] = useState("");
   const [origin, setOrigin] = useState("");
   const [adding, setAdding] = useState(false);
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  useUnsavedChanges(
+    showForm && (title.trim().length > 0 || content.trim().length > 0),
+    t("knowledge.formTitle"),
+    persistDocument,
+  );
 
   const loadDocuments = useCallback(async () => {
     setListLoading(true);
@@ -58,7 +68,7 @@ export default function KnowledgeBrowser() {
 
   useEffect(() => {
     void loadDocuments();
-  }, [loadDocuments, reloadToken]);
+  }, [loadDocuments, reloadToken, version]);
 
   const openDocument = useCallback(async (id: string) => {
     const request = detailRequest.current + 1;
@@ -83,30 +93,44 @@ export default function KnowledgeBrowser() {
     }
   }, [t]);
 
+  /** Shared by the form and the restart guard: persists the open form. */
+  async function persistDocument(): Promise<void> {
+    if (!title.trim() || !content.trim()) {
+      throw new Error(t("knowledge.validation.titleAndContentRequired"));
+    }
+    const created = await mutations.addDocument(
+      title.trim(),
+      content,
+      origin.trim() || null,
+    );
+    setTitle("");
+    setContent("");
+    setOrigin("");
+    setShowForm(false);
+    setOffset(0);
+    setReloadToken((token) => token + 1);
+    toast.notify({
+      tone: "success",
+      message: t("knowledge.documentAdded", { id: shortId(created.id) }),
+    });
+    await openDocument(created.id);
+  }
+
   async function handleAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!title.trim() || !content.trim()) {
-      setFeedback({ tone: "bad", message: t("knowledge.validation.titleAndContentRequired") });
+      toast.notify({
+        tone: "warning",
+        message: t("knowledge.validation.titleAndContentRequired"),
+      });
       return;
     }
     setAdding(true);
-    setFeedback(null);
     try {
-      const created = await api.addDocument(
-        title.trim(),
-        content,
-        origin.trim() || null,
-      );
-      setTitle("");
-      setContent("");
-      setOrigin("");
-      setShowForm(false);
-      setOffset(0);
-      setReloadToken((token) => token + 1);
-      setFeedback({ tone: "good", message: t("knowledge.documentAdded", { id: shortId(created.id) }) });
-      await openDocument(created.id);
+      await persistDocument();
     } catch (error) {
-      setFeedback({ tone: "bad", message: String(error) });
+      // The dialog stays open with the entered values.
+      toast.notify({ tone: "error", message: String(error) });
     } finally {
       setAdding(false);
     }
@@ -127,44 +151,65 @@ export default function KnowledgeBrowser() {
         }
       />
 
-      {feedback ? <Notice tone={feedback.tone}>{feedback.message}</Notice> : null}
-
-      {showForm ? (
-        <Card title={t("knowledge.formTitle")}>
-          <form className="form-grid" onSubmit={handleAdd}>
-            <Field label={t("knowledge.field.title")}>
-              <input
-                required
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </Field>
-            <Field label={t("knowledge.field.content")} hint={t("knowledge.field.contentHint")}>
-              <textarea
-                required
-                className="textarea-tall"
-                value={content}
-                onChange={(event) => setContent(event.target.value)}
-              />
-            </Field>
-            <Field label={t("knowledge.field.origin")} hint={t("knowledge.field.originHint")}>
-              <input
-                value={origin}
-                placeholder={t("knowledge.field.originPlaceholder")}
-                onChange={(event) => setOrigin(event.target.value)}
-              />
-            </Field>
-            <div className="row-actions">
-              <Button type="submit" disabled={adding}>
-                {adding ? t("knowledge.adding") : t("knowledge.addDocument")}
-              </Button>
-              <Button variant="ghost" onClick={() => setShowForm(false)} disabled={adding}>
-                {t("common.cancel")}
-              </Button>
-            </div>
-          </form>
-        </Card>
-      ) : null}
+      <Dialog
+        open={showForm}
+        title={t("knowledge.formTitle")}
+        description={t("knowledge.formDescription")}
+        onClose={() => setShowForm(false)}
+        busy={adding}
+        size="large"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setShowForm(false)}
+              disabled={adding}
+            >
+              {t("common.cancel")}
+            </Button>
+            <button
+              type="submit"
+              form="document-create-form"
+              className="button button-primary"
+              disabled={adding}
+            >
+              {adding ? t("knowledge.adding") : t("knowledge.addDocument")}
+            </button>
+          </>
+        }
+      >
+        <form id="document-create-form" className="form-stack" onSubmit={handleAdd}>
+          <Field label={t("knowledge.field.title")}>
+            <input
+              required
+              autoFocus
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </Field>
+          <Field
+            label={t("knowledge.field.content")}
+            hint={t("knowledge.field.contentHint")}
+          >
+            <textarea
+              required
+              className="textarea-tall"
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+            />
+          </Field>
+          <Field
+            label={t("knowledge.field.origin")}
+            hint={t("knowledge.field.originHint")}
+          >
+            <input
+              value={origin}
+              placeholder={t("knowledge.field.originPlaceholder")}
+              onChange={(event) => setOrigin(event.target.value)}
+            />
+          </Field>
+        </form>
+      </Dialog>
 
       <div className="split knowledge-split">
         <Card title={t("knowledge.documents")} actions={<Badge>{listLoading ? "…" : documents.length}</Badge>}>

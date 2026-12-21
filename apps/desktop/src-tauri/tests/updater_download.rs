@@ -303,3 +303,41 @@ fn missing_manifest_is_reported() {
     let (_app, updater) = updater(&stub);
     assert!(tauri::async_runtime::block_on(updater.check()).is_err());
 }
+
+#[test]
+fn malformed_manifest_is_rejected() {
+    let stub = Stub::start();
+    stub.route(
+        "/latest.json",
+        200,
+        "application/json",
+        b"{not json".to_vec(),
+    );
+    let (_app, updater) = updater(&stub);
+    let error = match tauri::async_runtime::block_on(updater.check()) {
+        Ok(_) => panic!("invalid manifest must fail"),
+        Err(error) => error,
+    };
+    assert!(
+        format!("{error}").to_lowercase().contains("manifest")
+            || format!("{error}").to_lowercase().contains("json"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn missing_update_package_is_reported() {
+    let stub = Stub::start();
+    // The manifest is valid and signed, but the payload route is absent (404).
+    stub.manifest("/missing.bin", SIGNATURE_B64.trim());
+    let (_app, updater) = updater(&stub);
+    let update = tauri::async_runtime::block_on(updater.check())
+        .expect("check")
+        .expect("update available");
+    let error = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}))
+        .expect_err("missing package must fail");
+    assert!(
+        format!("{error:?}").contains("Network") || format!("{error:?}").contains("404"),
+        "{error:?}"
+    );
+}

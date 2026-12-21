@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api";
+import { useEventVersion } from "../events";
+import { mutations } from "../mutations";
 import type { Entity, GraphNeighborhood, Relationship } from "../types";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ORIGIN_TONE, relationshipOrigin } from "../components/graphOrigin";
+import { useToast } from "../components/Toast";
 import {
   Badge,
   Button,
@@ -20,6 +25,13 @@ const RADIUS = 145;
 const DEPTHS = [1, 2, 3];
 
 type Point = { x: number; y: number };
+
+/**
+ * Provenance contract: `metadata.origin` is authoritative. An edge backed by
+ * a source memory is evidence; a missing origin stays "unknown" instead of
+ * being guessed from confidence.
+ */
+
 
 // Deterministic layout: the root sits in the center, every other node on a
 // circle in the order the backend returned it. Cycles are irrelevant here
@@ -45,6 +57,9 @@ function layout(entities: Entity[], rootId: string): Map<string, Point> {
 
 export default function GraphViewer() {
   const { t } = useI18n();
+  const toast = useToast();
+  const [pendingDelete, setPendingDelete] = useState<Relationship | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [entitiesLoading, setEntitiesLoading] = useState(true);
   const [entitiesError, setEntitiesError] = useState<string | null>(null);
@@ -60,6 +75,11 @@ export default function GraphViewer() {
   const [resolveType, setResolveType] = useState("");
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string | null>(null);
+
+  // Entities and relationships can change from another window or process.
+  const version = useEventVersion({
+    resources: ["vault", "entity", "memory", "document"],
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -81,7 +101,7 @@ export default function GraphViewer() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [version]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -107,7 +127,7 @@ export default function GraphViewer() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId, depth]);
+  }, [selectedId, depth, version]);
 
   const names = useMemo(() => {
     const map = new Map<string, string>();
@@ -156,6 +176,20 @@ export default function GraphViewer() {
       setResolveError(String(error));
     } finally {
       setResolving(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      await mutations.relationshipDelete(pendingDelete.id);
+      toast.notify({ tone: "success", message: t("graph.relationship.deleted") });
+      setPendingDelete(null);
+    } catch (err) {
+      toast.notify({ tone: "error", message: String(err) });
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -363,7 +397,9 @@ export default function GraphViewer() {
                     <th>{t("common.from")}</th>
                     <th>{t("common.to")}</th>
                     <th>{t("common.confidence")}</th>
+                    <th>{t("graph.relationship.origin")}</th>
                     <th>{t("common.valid")}</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -378,8 +414,34 @@ export default function GraphViewer() {
                         {names.get(relation.to_entity_id) ?? relation.to_entity_id}
                       </td>
                       <td>{relation.confidence.toFixed(2)}</td>
+                      <td>
+                        <div className="badge-row">
+                          {(() => {
+                            const origin = relationshipOrigin(relation);
+                            return (
+                              <Badge tone={ORIGIN_TONE[origin]}>
+                                {t(`graph.origin.${origin}`)}
+                              </Badge>
+                            );
+                          })()}
+                          {relation.source_memory_id ? (
+                            <Badge tone="info">
+                              {t("graph.relationship.evidence")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </td>
                       <td className="muted">
                         {relation.valid_from ?? "…"} → {relation.valid_to ?? t("common.now")}
+                      </td>
+                      <td>
+                        <Button
+                          variant="ghost"
+                          onClick={() => setPendingDelete(relation)}
+                          disabled={deleting}
+                        >
+                          {t("graph.relationship.remove")}
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -389,6 +451,16 @@ export default function GraphViewer() {
           </Card>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={t("graph.relationship.deleteTitle")}
+        description={t("graph.relationship.deleteDescription")}
+        confirmLabel={t("graph.relationship.remove")}
+        busy={deleting}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => void confirmDelete()}
+      />
     </>
   );
 }

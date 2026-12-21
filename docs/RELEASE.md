@@ -1,5 +1,9 @@
 # KHEMNORA 0.2.0 - Release
 
+> Historical release record for 0.2.0. The current 0.2.1 candidate status is in
+> [`RELEASE_READINESS_REPORT.md`](../RELEASE_READINESS_REPORT.md) and
+> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md).
+
 Release notes and verification record for KHEMNORA 0.2.0, the first stable
 release of the 0.2 series. Database schema version: **7**.
 
@@ -224,7 +228,7 @@ The script aborts on any failing step and copies the artifacts to
 
 ## Known limitations
 
-See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) and [`SECURITY.md`](SECURITY.md).
+See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) and [`SECURITY.md`](../SECURITY.md).
 Release-specific limits:
 
 - No Linux desktop bundle, no Linux keyring integration, no Linux updater

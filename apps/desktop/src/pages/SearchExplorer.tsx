@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
+import { useEventVersion } from "../events";
 import type { MemoryKind, RetrievalResult, SearchArgs, VerificationStatus } from "../types";
 import {
   Badge,
@@ -52,17 +53,36 @@ export default function SearchExplorer() {
   const [result, setResult] = useState<RetrievalResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastArgs, setLastArgs] = useState<SearchArgs | null>(null);
+  const [resultVersion, setResultVersion] = useState(0);
+  const version = useEventVersion({
+    resources: ["vault", "memory", "document", "index"],
+  });
+  const stale = result !== null && version !== resultVersion;
+
+  async function runSearch(args: SearchArgs) {
+    setLoading(true);
+    setError(null);
+    try {
+      setResult(await api.search(args));
+      setLastArgs(args);
+      setResultVersion(version);
+    } catch (searchError) {
+      setResult(null);
+      setError(String(searchError));
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setLoading(true);
-    setError(null);
     const parsedLimit = Number(limit);
     const safeLimit =
       Number.isFinite(parsedLimit) && parsedLimit > 0
         ? Math.min(50, Math.round(parsedLimit))
         : 10;
-    const args: SearchArgs = {
+    await runSearch({
       text: text.trim() || null,
       kind: kind || null,
       verification: verification || null,
@@ -76,15 +96,7 @@ export default function SearchExplorer() {
       includeSources,
       rerank,
       limit: safeLimit,
-    };
-    try {
-      setResult(await api.search(args));
-    } catch (searchError) {
-      setResult(null);
-      setError(String(searchError));
-    } finally {
-      setLoading(false);
-    }
+    });
   }
 
   function reset() {
@@ -155,17 +167,6 @@ export default function SearchExplorer() {
             <Field label={t("common.tag")}>
               <input value={tag} onChange={(event) => setTag(event.target.value)} />
             </Field>
-            <Field label={t("common.limit")}>
-              <input
-                type="number"
-                min={1}
-                max={50}
-                value={limit}
-                onChange={(event) => setLimit(event.target.value)}
-              />
-            </Field>
-          </div>
-          <div className="check-row">
             <label className="check">
               <input
                 type="checkbox"
@@ -174,39 +175,55 @@ export default function SearchExplorer() {
               />
               {t("common.includeArchived")}
             </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={graphExpand}
-                onChange={(event) => setGraphExpand(event.target.checked)}
-              />
-              {t("search.graphExpand")}
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={adaptive}
-                onChange={(event) => setAdaptive(event.target.checked)}
-              />
-              {t("search.adaptive")}
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={rerank}
-                onChange={(event) => setRerank(event.target.checked)}
-              />
-              {t("search.rerank")}
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={includeSources}
-                onChange={(event) => setIncludeSources(event.target.checked)}
-              />
-              {t("search.includeSources")}
-            </label>
           </div>
+          <details className="disclosure">
+            <summary>{t("common.moreOptions")}</summary>
+            <div className="filter-row">
+              <Field label={t("common.limit")}>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={limit}
+                  onChange={(event) => setLimit(event.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="check-row">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={graphExpand}
+                  onChange={(event) => setGraphExpand(event.target.checked)}
+                />
+                {t("search.graphExpand")}
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={adaptive}
+                  onChange={(event) => setAdaptive(event.target.checked)}
+                />
+                {t("search.adaptive")}
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={rerank}
+                  onChange={(event) => setRerank(event.target.checked)}
+                />
+                {t("search.rerank")}
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={includeSources}
+                  onChange={(event) => setIncludeSources(event.target.checked)}
+                />
+                {t("search.includeSources")}
+              </label>
+            </div>
+          </details>
           <div className="row-actions">
             <Button type="submit" disabled={loading}>
               {loading ? t("common.searching") : t("common.search")}
@@ -217,6 +234,21 @@ export default function SearchExplorer() {
 
       {error ? <ErrorBanner message={error} /> : null}
       {loading ? <Loading label={t("search.running")} /> : null}
+
+      {stale && lastArgs ? (
+        <div className="inline-warning" role="status">
+          <span>{t("search.staleResults")}</span>
+          <div className="push-right">
+            <Button
+              variant="ghost"
+              onClick={() => void runSearch(lastArgs)}
+              disabled={loading}
+            >
+              {t("search.runAgain")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {result ? (
         <>

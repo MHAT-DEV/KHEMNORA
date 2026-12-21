@@ -1,7 +1,8 @@
-# KHEMNORA 0.2.0 - Known Limitations
+# KHEMNORA 0.2.1 - Known Limitations
 
-Honest limits of the 0.2.0 release (schema version 7), observed or
-documented in this repository as of 2026-12-20. The desktop application is
+Honest limits of the 0.2.1 release (schema version 8 after the KHEMNORA
+Evolution organization migration), observed or documented in this repository
+as of 2026-12-21. The desktop application is
 release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
@@ -27,6 +28,9 @@ release-verified on Windows x64 only; Linux x64 ships the CLI.
 - Audit checkpoints protect against truncation only up to the last checkpoint.
   An attacker with the vault key can rewrite the chain and re-sign the
   checkpoint. Copy the checkpoint to separate storage for stronger protection.
+- A checkpoint can only be created for an encrypted vault: the checkpoint MAC
+  needs the vault key. A plaintext vault has no checkpoint and therefore no
+  truncation witness until it is encrypted.
 
 ## Retrieval and embeddings
 
@@ -128,17 +132,67 @@ release-verified on Windows x64 only; Linux x64 ships the CLI.
   possible on minimal systems.
 - A Windows display-language change may require a restart; theme changes are
   detected live.
-- The GUI is verified by the production build and **30 component tests**, not
-  by interactive use in this environment. Visual polish, keyboard navigation
-  and screen-reader behavior have not been manually audited.
+- The GUI is verified by the production build and **131 component tests**.
+  Create, edit, live CLI updates and the Settings sections were also driven in
+  the packaged Windows application. Screen-reader behavior has not been
+  audited with NVDA or Narrator.
+- English and Thai are complete. Japanese, Korean, Simplified Chinese, Spanish,
+  German and French fall back to English for untranslated strings until they
+  are reviewed.
+- Live synchronization is bounded: changes from the CLI, MCP servers, indexing
+  or maintenance appear within one watcher interval (up to 5 seconds), not
+  instantly. There is no push channel between those processes and the desktop.
+- Indexing shows an indeterminate progress state with elapsed time; the core
+  reindex call does not stream per-memory progress.
+- Project workspace, context builder, graph canvas and document detail keep
+  their previous layouts; the redesign focused on navigation, the knowledge
+  workflow, settings and the interaction system.
 - There is **no multi-vault switching in the UI**.
 - Settings cannot edit configuration; vault path and AI provider are configured
   outside the UI.
-- The desktop app is a thin layer over one vault connection; there is no live
-  refresh between processes.
+- The desktop reconciles external changes through a bounded revision check
+  rather than a live event stream from other processes.
 - The desktop app needs an unlocked vault. It uses the OS credential store
   automatically; otherwise `KHEMNORA_MASTER_KEY` or `KHEMNORA_RECOVERY_KEY`
   must be set before launch. There is no in-app recovery-key prompt yet.
+- Encrypting, decrypting and rotating vault keys remain CLI-only; the Desktop
+  shows vault state but cannot change it.
+- CLI PATH integration writes the current user's `HKCU\Environment` value. It
+  is unit-tested for preservation, de-duplication and rollback, but the real
+  user PATH was not modified during automated testing.
+- The desktop webview uses a restrictive Content-Security-Policy: scripts are
+  limited to the application, connections to Tauri IPC, and objects and frames
+  are refused. Inline styles remain allowed because the interface sets style
+  attributes; no remote content is loaded.
+- Window geometry persistence was validated natively on one 100% display.
+  Multi-monitor and 125/150/175/200% scaling are covered by unit tests only.
+  Monitor work area is not known, so a restored window can overlap the taskbar.
+- The Windows 11 Snap Layout flyout was validated by its native hit-test
+  contract, not by an interactive hover; the maximize button loses webview
+  hover feedback while the Snap zone is active.
+- 0.2.1 packages were built and installed on the QA machine. The installers
+  are Authenticode-signed with a self-signed development certificate
+  (`CN=KHEMNORA`); the chain is untrusted and the signatures are
+  untimestamped. Updater `.sig` files and `latest.json` were generated, but
+  the in-app updater flow was not exercised end to end.
+
+## Organization (KHEMNORA Evolution)
+
+- Spaces and collections are organizational labels, **not access control**.
+  Every unlocked vault user can read every item; MCP capabilities remain the
+  only per-client restriction.
+- Spaces, collections, memberships, tag maintenance and saved views are
+  exposed in the Desktop UI. The CLI and MCP tools do not expose them yet.
+- Saved views are stored for the knowledge list scope; graph and activity
+  scopes exist in the backend but have no UI yet.
+- The graph does not yet offer space/collection scopes, grouped clusters,
+  saved graph views or the spatial visual workspace. Relationship provenance
+  and relationship removal are available.
+- Organization queries were measured at 10K memberships (page 14 ms, tree
+  3 ms, memberships 0.2 ms). 100K and 1M were not run.
+- Collection membership is cleaned when a memory is deleted through the Core
+  API; a document delete path must remove its memberships too when document
+  deletion is exposed.
 
 ## MCP and integrations
 
@@ -151,15 +205,28 @@ release-verified on Windows x64 only; Linux x64 ships the CLI.
 - Tokens are bearer credentials: a stolen token can be replayed until it is
   revoked or expires (K-16).
 - The bundled Agent Skill is documentation, not runtime enforcement.
+- The Desktop "local server session" is a supervised diagnostic process over
+  stdio, not a long-running service external clients connect to. Each MCP
+  client starts its own server process.
+- Generated client configuration contains a bearer token in plain text. It
+  must be stored where only the user can read it and regenerated after token
+  rotation.
+- The installed KHEMNORA on the QA machine is a per-user NSIS 0.2.1 in
+  `%LOCALAPPDATA%\KHEMNORA`. The 0.2.1 MSI is built and smoke-tested but was not
+  installed because replacing the installed application requires explicit
+  authorization.
 
 ## Packaging and platform
 
-- **No code signing.** Windows SmartScreen may warn on first run.
+- **Self-signed code signing.** Windows SmartScreen may warn on first run: the
+  packages are signed by a development certificate whose chain is not publicly
+  trusted, and the signatures are untimestamped.
 - **Update channel is new.** The previously released 0.1.0 has no updater, so
   moving to 0.2.0 is a manual install. Windows 0.2.0-1 Beta to 0.2.0 can update
-  in place when the signed manifest is available. Linux packages (`.deb`,
-  `.tar.gz`) have no Tauri updater and are updated manually. See `UPDATES.md`
-  and `RECOVERY.md`.
+  in place when the signed manifest is available. For 0.2.1, use the in-app
+  updater if it is offered; otherwise install the NSIS package manually. Linux
+  packages (`.deb`, `.tar.gz`) have no Tauri updater and are updated manually.
+  See `UPDATES.md` and `RECOVERY.md`.
 - Application recovery is CLI-first; there is no separate recovery window.
 - **Windows x64** desktop and CLI are built and release-verified. **Linux x64**
   CLI is built and runtime-verified; the Linux desktop bundle is not built in
@@ -175,7 +242,9 @@ release-verified on Windows x64 only; Linux x64 ships the CLI.
   retention policy. KHEMNORA never deletes a backup.
 - `khem restore --from <backup> --yes` validates the snapshot, keeps the
   replaced vault as `khemnora.db.pre-restore-<timestamp>`, and rolls back on
-  migration failure. Close every KHEMNORA process first.
+  migration failure. Close every KHEMNORA process first. A restore can leave
+  dot-prefixed `.khemnora.db.restore-tmp-*` WAL/SHM sidecars beside the vault;
+  they are not read by the vault and can be deleted.
 - Backup publication is atomic and verified; no OS-level crash or power-loss
   injection has been performed.
 - Prompt-injection defenses are design-level, not a sandbox. Running an agent

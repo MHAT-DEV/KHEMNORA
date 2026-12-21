@@ -75,6 +75,116 @@
   --shadow: 0 10px 30px rgba(16, 24, 40, 0.1);
 }
 
+/* ------------------------------------------------------- design tokens
+   One scale for every module. Semantic tokens alias the palette above, so a
+   theme override of --bg/--text automatically reaches every surface. */
+
+:root {
+  /* spacing (4-based, with a 2px hairline step) */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 20px;
+  --space-8: 24px;
+  --space-9: 32px;
+  --space-10: 40px;
+
+  /* radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-pill: 999px;
+
+  /* typography */
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-md: 13px;
+  --font-base: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+  --font-2xl: 24px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --line-tight: 1.25;
+  --line-normal: 1.5;
+  --line-relaxed: 1.65;
+
+  /* controls and icons */
+  --control-sm: 26px;
+  --control-md: 32px;
+  --control-lg: 38px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --border-width: 1px;
+
+  /* elevation */
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.18);
+  --elevation-2: 0 6px 18px rgba(0, 0, 0, 0.24);
+  --elevation-3: var(--shadow);
+
+  /* layering */
+  --z-sticky: 20;
+  --z-panel: 150;
+  --z-dialog: 200;
+  --z-toast: 300;
+  --z-tooltip: 400;
+  --z-resize: 500;
+
+  /* window chrome */
+  --titlebar-height: 40px;
+  --sidebar-width: 224px;
+  --sidebar-compact: 64px;
+
+  /* motion (mirrors MOTION_PRESETS in src/motion.tsx) */
+  --motion-fast: 90ms;
+  --motion-responsive: 150ms;
+  --motion-smooth: 220ms;
+  --motion-weighted: 320ms;
+  --motion-entrance: 180ms;
+  --ease-fast: cubic-bezier(0.3, 0, 0.5, 1);
+  --ease-responsive: cubic-bezier(0.2, 0, 0, 1);
+  --ease-smooth: cubic-bezier(0.3, 0, 0, 1);
+  --ease-weighted: cubic-bezier(0.2, 0, 0, 1);
+  --ease-entrance: cubic-bezier(0.1, 0.9, 0.2, 1);
+
+  /* semantic surfaces and text */
+  --surface-app: var(--bg);
+  --surface-content: var(--bg);
+  --surface-sidebar: var(--bg-elevated);
+  --surface-titlebar: var(--bg-elevated);
+  --surface-titlebar-translucent: rgba(18, 23, 34, 0.8);
+  --surface-floating: var(--bg-panel);
+  --surface-dialog: var(--bg-elevated);
+  --surface-popover: var(--bg-panel);
+  --surface-hover: var(--bg-hover);
+  --surface-selected: var(--accent-soft);
+  --surface-elevated: var(--bg-panel);
+  --surface-sunken: var(--code-bg);
+  --text-primary: var(--text);
+  --text-secondary: var(--text-muted);
+  --text-tertiary: color-mix(in srgb, var(--text-muted) 72%, var(--bg));
+  --border-subtle: var(--border);
+  --border-default: var(--border);
+  --border-emphasis: var(--border-strong);
+  --focus-ring: var(--accent);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+}
+
+[data-theme="light"] {
+  --surface-titlebar-translucent: rgba(255, 255, 255, 0.82);
+  --elevation-1: 0 1px 2px rgba(16, 24, 40, 0.08);
+  --elevation-2: 0 6px 18px rgba(16, 24, 40, 0.12);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -616,7 +726,6 @@ textarea {
   padding: 8px 28px;
   border-bottom: 1px solid var(--border);
   background: var(--topbar-bg);
-  backdrop-filter: blur(8px);
 }
 
 .topbar-title {

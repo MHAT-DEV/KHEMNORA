@@ -27,7 +27,11 @@
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
-    [switch]$NoBundle
+    [switch]$NoBundle,
+    [switch]$Sign,
+    [string]$SigningThumbprint = $env:KHEMNORA_SIGNING_THUMBPRINT,
+    [string]$TimestampUrl = $(if ($env:KHEMNORA_TIMESTAMP_URL) { $env:KHEMNORA_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }),
+    [switch]$NoTimestamp
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,6 +42,8 @@ $desktopDir = Join-Path $repoRoot "apps\desktop"
 $distDir = Join-Path $repoRoot "dist\release"
 $releaseDir = Join-Path $repoRoot "target\release"
 $bundleDir = Join-Path $releaseDir "bundle"
+$appVersion = (Get-Content -LiteralPath (Join-Path $desktopDir "src-tauri\tauri.conf.json") -Raw |
+    ConvertFrom-Json).version
 
 function Invoke-NativeStep {
     param(
@@ -77,8 +83,30 @@ else {
     Write-Host "==> Rust workspace tests skipped (-SkipTests)" -ForegroundColor Yellow
 }
 
+if ($Sign -and [string]::IsNullOrWhiteSpace($SigningThumbprint)) {
+    throw "Signing was requested but KHEMNORA_SIGNING_THUMBPRINT is not set."
+}
+
 Invoke-NativeStep -Name "Release build: khem CLI" -WorkingDirectory $repoRoot `
     -FilePath "cargo" -Arguments @("build", "--release", "-p", "khemnora-cli")
+
+if ($Sign) {
+    $signArgs = @{
+        Path         = (Join-Path $releaseDir "khem.exe")
+        Thumbprint   = $SigningThumbprint
+        TimestampUrl = $TimestampUrl
+    }
+    if ($NoTimestamp) { $signArgs.NoTimestamp = $true }
+    & (Join-Path $PSScriptRoot "sign-windows.ps1") @signArgs
+    if ($LASTEXITCODE -ne 0) { throw "Signing the CLI failed." }
+}
+
+# Bundle the CLI with the desktop installer. The resource path is resolved by
+# the desktop backend at runtime (resource_dir/binaries/khem.exe).
+$cliBundleDir = Join-Path $desktopDir "src-tauri\binaries"
+New-Item -ItemType Directory -Force -Path $cliBundleDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $releaseDir "khem.exe") `
+    -Destination (Join-Path $cliBundleDir "khem.exe") -Force
 
 Invoke-NativeStep -Name "Desktop frontend production build" -WorkingDirectory $desktopDir `
     -FilePath "npm" -Arguments @("run", "build")
@@ -89,14 +117,40 @@ if ($NoBundle) {
     $tauriBuildArguments += "--no-bundle"
 }
 $updaterArtifacts = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
-$configOverridePath = $null
+$configOverride = @{ bundle = @{} }
 if (-not $updaterArtifacts) {
     Write-Host ""
     Write-Host "TAURI_SIGNING_PRIVATE_KEY is not set: skipping updater artifacts for this local build." -ForegroundColor Yellow
+    $configOverride.bundle.createUpdaterArtifacts = $false
+}
+if ($Sign) {
+    $signTool = Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin') -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+        Where-Object FullName -like '*\x64\signtool.exe' |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1
+    if (-not $signTool) {
+        throw "Signing was requested but signtool.exe was not found in the Windows SDK."
+    }
+    # Tauri invokes signtool during bundling, before it creates the updater
+    # signature. The updater signature therefore covers the signed installer.
+    $env:PATH = "$($signTool.DirectoryName);$env:PATH"
+    $windowsSigning = @{
+        certificateThumbprint = $SigningThumbprint
+        digestAlgorithm       = 'sha256'
+    }
+    if (-not $NoTimestamp) {
+        $windowsSigning.timestampUrl = $TimestampUrl
+        $windowsSigning.tsp = $true
+    }
+    $configOverride.bundle.windows = $windowsSigning
+}
+$configOverridePath = $null
+if ($configOverride.bundle.Count -gt 0) {
     # Pass a file path instead of inline JSON: Windows PowerShell 5.1 strips the
     # quotes from a JSON argument when handing it to npm.
     $configOverridePath = Join-Path $env:TEMP "khemnora-package-$PID.json"
-    Set-Content -LiteralPath $configOverridePath -Value '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding Ascii
+    ($configOverride | ConvertTo-Json -Depth 6) |
+        Set-Content -LiteralPath $configOverridePath -Encoding Ascii
     $tauriBuildArguments += @("--config", $configOverridePath)
 }
 if ($tauriBuildArguments.Count -gt 0) {
@@ -140,7 +194,7 @@ else {
     }
     $installers = @(Get-ChildItem -LiteralPath $bundleDir -Recurse -File |
         Where-Object {
-            $_.Extension -in $extensions
+            $_.Extension -in $extensions -and $_.Name -like "KHEMNORA_$appVersion*"
         } |
         Sort-Object FullName)
     if ($installers.Count -eq 0) {
@@ -150,6 +204,39 @@ else {
 }
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+if ($Sign) {
+    # Tauri signs the binaries it embeds while bundling, but the loose desktop
+    # executable in target/release can be left unsigned after the last patch.
+    # Sign the loose executables before verifying every artifact.
+    foreach ($exe in @($cliExe, $desktopExe)) {
+        $current = Get-AuthenticodeSignature -LiteralPath $exe
+        if (-not $current.SignerCertificate -or $current.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+            $signArgs = @{
+                Path         = $exe
+                Thumbprint   = $SigningThumbprint
+                TimestampUrl = $TimestampUrl
+            }
+            if ($NoTimestamp) { $signArgs.NoTimestamp = $true }
+            & (Join-Path $PSScriptRoot "sign-windows.ps1") @signArgs
+            if ($LASTEXITCODE -ne 0) { throw "Signing failed: $exe" }
+        }
+    }
+
+    $signed = @($artifacts | Where-Object { [System.IO.Path]::GetExtension($_) -in @('.exe', '.msi') })
+    if ($signed.Count -eq 0) { throw "Signing was requested but no executable artifacts were produced." }
+    foreach ($artifact in $signed) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $artifact
+        if (-not $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+            throw "Artifact is not signed by the KHEMNORA certificate: $artifact"
+        }
+        if (-not $NoTimestamp -and -not $signature.TimeStamperCertificate) {
+            throw "Artifact signature has no timestamp: $artifact"
+        }
+        Write-Host ("Signed: {0}  {1}" -f (Split-Path -Leaf $artifact), $signature.SignerCertificate.Subject)
+    }
+}
+
 foreach ($artifact in $artifacts) {
     Copy-Item -LiteralPath $artifact -Destination $distDir -Force
 }

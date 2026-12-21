@@ -35,4 +35,5 @@ export const memoryExplorer = {
   "memories.revisionHistory": "Revision history",
   "memories.noRevisions": "No revisions.",
   "memories.notFound": "Memory not found",
+  "memories.rowActions": "Memory actions",
 } as const;

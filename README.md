@@ -151,7 +151,7 @@ independent `khem recovery` tooling for the vault and the application.
 crates/
   khemnora-core/     Memory model, storage, retrieval, graph, context, MCP,
                      vault encryption, MCP auth and audit chain
-    migrations/      Versioned SQL schema (v1..v7)
+    migrations/      Versioned SQL schema (v1..v8)
   khemnora-cli/      `khem` command line interface
   khemnora-sqlite/   SQLCipher-compatible encrypted SQLite native library
   khemnora-supervisor/  Windows update supervisor and rollback
@@ -183,7 +183,7 @@ scripts/             Windows release packaging
   and CLI. WebView2 is required for the desktop app (present on current
   Windows).
 - **Linux x64** ships the CLI (static musl build, `.deb` and `.tar.gz`). The
-  Linux desktop bundle is not part of the 0.2.0 release; Linux key storage uses
+  Linux desktop bundle is not part of the 0.2.x release; Linux key storage uses
   a 0600 key file because Secret Service integration is not implemented.
 - **Rust** stable with the MSVC toolchain, **Node.js 20+** and npm to build from
   source.
@@ -202,7 +202,10 @@ Download the latest artifacts from GitHub Releases, or build them locally into
 - `khem.exe` - portable CLI
 - `khemnora-desktop.exe` - portable desktop app
 
-Installers are not code-signed, so Windows SmartScreen may warn.
+Installers are not code-signed, so Windows SmartScreen may warn. The supported
+installation scope, upgrade paths, coexistence rules and recovery steps are in
+[`INSTALLATION_AND_UPGRADE.md`](INSTALLATION_AND_UPGRADE.md). No 0.2.1 GitHub
+Release has been published yet.
 
 ### Prebuilt Linux release (CLI)
 
@@ -210,10 +213,10 @@ Download `khem_<version>_amd64.deb` or `khem-<version>-linux-x86_64.tar.gz`
 from GitHub Releases:
 
 ```bash
-sudo dpkg -i khem_0.2.0_amd64.deb
+sudo dpkg -i khem_<version>_amd64.deb
 # or
-tar -xzf khem-0.2.0-linux-x86_64.tar.gz
-./khem-0.2.0-linux-x86_64/khem --version
+tar -xzf khem-<version>-linux-x86_64.tar.gz
+./khem-<version>-linux-x86_64/khem --version
 ```
 
 The binary is statically linked (musl), so it does not need a Rust toolchain or
@@ -390,6 +393,10 @@ The desktop app uses the same core and vault. Run `npm run tauri dev` in
 credential store is used automatically, otherwise set `KHEMNORA_MASTER_KEY` or
 `KHEMNORA_RECOVERY_KEY` before launching.
 
+The **Integrations** area manages MCP clients and one-time credentials, installs
+and verifies the CLI, and reports system health. See
+[`docs/DESKTOP.md`](docs/DESKTOP.md) for the workflows and the safety rules.
+
 ## Updates and releases
 
 The update channel is documented in [`docs/UPDATES.md`](docs/UPDATES.md) and the
@@ -397,7 +404,7 @@ release process in [`docs/RELEASE.md`](docs/RELEASE.md). Stable and Beta
 channels are backed by GitHub Releases. Windows updates are supervised: the
 application snapshots its installation, verifies startup health, and restores
 the previous binaries on failure or reboot. Linux CLI packages are updated
-manually (no Linux AppImage is shipped in 0.2.0). No Stable release is published
+manually (no Linux AppImage is shipped in 0.2.x). No Stable release is published
 automatically.
 
 ## Development
@@ -463,7 +470,8 @@ See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 - Heuristic token counting (no bundled exact model tokenizer).
 - Interactive desktop behavior is verified by builds and tests, not by hand in
   every environment.
-- Installers are unsigned; translations are AI-generated first passes.
+- Installers are signed with a self-signed development certificate (untrusted
+  chain, no timestamp); translations are AI-generated first passes.
 - Audit protection cannot stop an attacker who controls every key, checkpoint
   and backup; see the documented threat model.
 
@@ -485,6 +493,15 @@ candidates, provenance and reversible consolidation
 limitations: neural embeddings, ANN tuning or a graph index if the 1M evidence
 supports it, an in-app recovery-key prompt, and OS keyring support outside
 Windows.
+
+0.2.1 adds the desktop Integrations area (MCP, CLI, health), the redesigned
+knowledge workflow, organization spaces, window-state persistence, Snap Layout
+support and shared interaction components. Release notes and upgrade guidance
+are in [`RELEASE_NOTES.md`](RELEASE_NOTES.md) and
+[`INSTALLATION_AND_UPGRADE.md`](INSTALLATION_AND_UPGRADE.md). The Windows
+packages use a self-signed development certificate, and some
+installer/updater/accessibility paths remain unqualified; see
+[`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md).
 
 ## Contributing
 

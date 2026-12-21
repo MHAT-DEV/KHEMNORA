@@ -14,6 +14,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::vault::AppState;
+
 pub const GITHUB_REPO: &str = "MHAT-DEV/KHEMNORA";
 const RELEASES_API: &str = "https://api.github.com/repos/MHAT-DEV/KHEMNORA/releases?per_page=50";
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/MHAT-DEV/KHEMNORA/releases/download/";
@@ -21,10 +23,11 @@ const USER_AGENT: &str = "KHEMNORA-Updater";
 const CHECK_TIMEOUT_SECS: u64 = 15;
 const INSTALL_TIMEOUT_SECS: u64 = 600;
 
-/// Shared updater state: one installation at a time.
+/// Shared updater state: one installation and one restart at a time.
 #[derive(Default)]
 pub struct UpdateState {
     installing: AtomicBool,
+    restarting: AtomicBool,
 }
 
 /// One release as shown in Settings.
@@ -363,8 +366,30 @@ fn current_recovery_root() -> Result<Option<khemnora_supervisor::RecoveryRoot>, 
     Ok(layout.root().path().exists().then(|| layout.root().clone()))
 }
 
+/// Claim the single restart slot. A second request must not restart twice.
+fn claim_restart(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
+}
+
 #[tauri::command]
-pub fn restart_app(app: AppHandle) -> Result<(), String> {
+pub fn restart_app(
+    app: AppHandle,
+    state: State<'_, UpdateState>,
+    vault: State<'_, AppState>,
+) -> Result<(), String> {
+    if state.installing.load(Ordering::SeqCst) {
+        return Err("An update is still being installed; wait for it to finish.".to_string());
+    }
+    if !claim_restart(&state.restarting) {
+        return Err("A restart was already requested.".to_string());
+    }
+    // Hold the vault lock across the restart so no command can start a
+    // transaction in the gap. `None` means one is still running.
+    let guard = vault.try_lock_vault()?;
+    let Some(_guard) = guard else {
+        state.restarting.store(false, Ordering::SeqCst);
+        return Err("A vault operation is still running; wait for it to finish.".to_string());
+    };
     app.restart()
 }
 
@@ -525,5 +550,80 @@ mod tests {
         let url = stub_server(500, "{}");
         let error = fetch_releases_from(&url).expect_err("server error");
         assert!(error.contains("500"), "{error}");
+    }
+
+    #[test]
+    fn installer_policy_is_per_user_and_blocks_downgrades() {
+        let tauri: Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri config");
+        assert_eq!(tauri["identifier"].as_str(), Some("dev.khemnora.desktop"));
+        let windows = &tauri["bundle"]["windows"];
+        assert_eq!(
+            windows["nsis"]["installMode"].as_str(),
+            Some("currentUser"),
+            "the supported desktop installation is per-user NSIS"
+        );
+        assert_eq!(
+            windows["allowDowngrades"].as_bool(),
+            Some(false),
+            "an older installer must not replace a newer installation"
+        );
+        assert_eq!(
+            windows["wix"]["upgradeCode"].as_str(),
+            Some("a16574ce-c0a8-55b3-896e-b264a29baa82"),
+            "the MSI upgrade code must not change silently"
+        );
+        let fragments = windows["wix"]["fragmentPaths"]
+            .as_array()
+            .expect("wix fragment paths");
+        assert!(
+            fragments
+                .iter()
+                .any(|path| path.as_str() == Some("installer/nsis-coexistence.wxs")),
+            "the MSI must keep the NSIS coexistence fragment"
+        );
+        let feature_refs = windows["wix"]["featureRefs"]
+            .as_array()
+            .expect("wix feature refs");
+        assert!(
+            feature_refs
+                .iter()
+                .any(|id| id.as_str() == Some("NsisCoexistenceGuard")),
+            "the guard fragment must be linked, not merely compiled"
+        );
+        let guard = include_str!("../installer/nsis-coexistence.wxs");
+        assert!(guard.contains("NSIS_KHEMNORA_VERSION"));
+        assert!(guard.contains("NSIS_MACHINE_VERSION"));
+        assert!(guard.contains("NSIS_KHEMNORA_UNINSTALLER"));
+        assert!(guard.contains("NSIS_MACHINE_UNINSTALLER"));
+        assert!(guard.contains("KHE-CONFLICT-001"));
+        assert!(guard.contains(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\KHEMNORA"));
+        assert!(
+            guard.contains("Installed OR NOT ((NSIS_KHEMNORA_VERSION"),
+            "the MSI must refuse only when installation evidence exists"
+        );
+
+        assert_eq!(
+            windows["nsis"]["installerHooks"].as_str(),
+            Some("installer/nsis-coexistence.nsh"),
+            "the NSIS installer must include the reverse coexistence guard"
+        );
+        let hooks = include_str!("../installer/nsis-coexistence.nsh");
+        assert!(hooks.contains("KHE-CONFLICT-002"));
+        assert!(hooks.contains("MUI_CUSTOMFUNCTION_GUIINIT"));
+        assert!(hooks.contains("NSIS_HOOK_PREINSTALL"));
+        assert!(hooks.contains("SetErrorLevel 1603"));
+        assert!(
+            !hooks.contains("msiexec") && !hooks.contains("ExecWait"),
+            "the guard must never uninstall or migrate the MSI installation"
+        );
+    }
+
+    #[test]
+    fn a_restart_can_only_be_claimed_once() {
+        let flag = AtomicBool::new(false);
+        assert!(claim_restart(&flag));
+        assert!(!claim_restart(&flag));
+        assert!(flag.load(Ordering::SeqCst));
     }
 }

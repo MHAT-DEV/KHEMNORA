@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,6 +21,12 @@ use crate::state::write_json_atomic;
 pub const SNAPSHOT_SCHEMA: u32 = 1;
 const MAX_FILES: usize = 20_000;
 const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Windows keeps a file locked for a short time after the owning process
+/// exits. The directory swap retries instead of failing on that transient
+/// sharing violation.
+const RENAME_TIMEOUT: Duration = Duration::from_secs(30);
+const RENAME_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotFile {
@@ -238,12 +245,48 @@ pub fn restore_snapshot(
         .ok_or_else(|| SupervisorError::Path("invalid installation name".into()))?;
 
     let staging = parent.join(format!(".{name}.khemnora-restore-{transaction}"));
+    let failed = parent.join(format!("{name}.khemnora-failed-{transaction}"));
+
+    // A previous rollback may have been interrupted. Its staging copy is
+    // ours and can be rebuilt; the failed-version tree is evidence and may be
+    // the only copy of the broken installation, so it is preserved.
     if staging.exists() {
-        return Err(SupervisorError::Rollback(format!(
-            "a previous restore staging directory exists: {}",
-            staging.display()
-        )));
+        reject_unsafe_recovery_dir(&staging, parent)?;
+        std::fs::remove_dir_all(&staging).map_err(|error| io_error(&staging, error))?;
     }
+    if failed.exists() {
+        reject_unsafe_recovery_dir(&failed, parent)?;
+        if !install.exists() {
+            // Interrupted between moving the installation aside and
+            // activating the restore: put the installation back first.
+            rename_with_retry(&failed, install).map_err(|error| {
+                SupervisorError::Rollback(format!(
+                    "cannot recover the interrupted rollback ({} -> {}): {error}",
+                    failed.display(),
+                    install.display()
+                ))
+            })?;
+        } else if verify_restored(install, manifest).is_ok() {
+            // The swap already completed before the interruption. Keep the
+            // broken tree as evidence and report the restore as done.
+            return Ok(RestoreReport {
+                restored_files: manifest.files.len(),
+                failed_dir: Some(failed),
+            });
+        } else {
+            // Both trees exist and the installation is not the restored one.
+            // Keep the old failed tree under a unique name instead of
+            // deleting the only copy of it.
+            let evidence = unique_sibling(&failed, "evidence");
+            rename_with_retry(&failed, &evidence).map_err(|error| {
+                SupervisorError::Rollback(format!(
+                    "cannot set aside the previous failed tree {}: {error}",
+                    failed.display()
+                ))
+            })?;
+        }
+    }
+
     std::fs::create_dir_all(&staging).map_err(|error| io_error(&staging, error))?;
 
     let prepare = (|| -> Result<()> {
@@ -269,29 +312,21 @@ pub fn restore_snapshot(
         return Err(error);
     }
 
-    let failed = parent.join(format!("{name}.khemnora-failed-{transaction}"));
-    if failed.exists() {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(SupervisorError::Rollback(format!(
-            "failed-version directory already exists: {}",
-            failed.display()
-        )));
-    }
-
     let install_existed = install.exists();
     if install_existed {
-        std::fs::rename(install, &failed).map_err(|error| {
+        if let Err(error) = rename_with_retry(install, &failed) {
+            let lockers = lockers_for(install, manifest);
             let _ = std::fs::remove_dir_all(&staging);
-            SupervisorError::Rollback(format!(
-                "cannot move the current installation aside ({}): {error}. \
-                 Recovery may require running with the privileges of the installer.",
+            return Err(SupervisorError::Rollback(format!(
+                "cannot move the current installation aside ({}): {error}{lockers}. \
+                 Close the listed processes or reboot; the snapshot is preserved.",
                 install.display()
-            ))
-        })?;
+            )));
+        }
     }
-    if let Err(error) = std::fs::rename(&staging, install) {
+    if let Err(error) = rename_with_retry(&staging, install) {
         if install_existed {
-            let _ = std::fs::rename(&failed, install);
+            let _ = rename_with_retry(&failed, install);
         }
         let _ = std::fs::remove_dir_all(&staging);
         return Err(SupervisorError::Rollback(format!(
@@ -302,10 +337,10 @@ pub fn restore_snapshot(
     // Prove the restored tree before declaring success. On failure, put the
     // broken tree back rather than leaving an unknown mix.
     if let Err(error) = verify_restored(install, manifest) {
-        let broken = parent.join(format!("{name}.khemnora-unverified-{transaction}"));
-        let _ = std::fs::rename(install, &broken);
+        let broken = unique_sibling(install, "unverified");
+        let _ = rename_with_retry(install, &broken);
         if install_existed {
-            let _ = std::fs::rename(&failed, install);
+            let _ = rename_with_retry(&failed, install);
         }
         return Err(error);
     }
@@ -314,6 +349,74 @@ pub fn restore_snapshot(
         restored_files: manifest.files.len(),
         failed_dir: install_existed.then_some(failed),
     })
+}
+
+/// Retry a directory rename while Windows still holds a transient handle on
+/// a file that just lost its owner. Anything else fails immediately.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + RENAME_TIMEOUT;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_lock(&error) && Instant::now() < deadline => {
+                std::thread::sleep(RENAME_POLL);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn is_transient_lock(error: &std::io::Error) -> bool {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+/// Name the processes that hold the installation open, for the operator.
+fn lockers_for(install: &Path, manifest: &SnapshotManifest) -> String {
+    let files: Vec<PathBuf> = manifest
+        .files
+        .iter()
+        .map(|file| install.join(Path::new(&file.path)))
+        .filter(|path| path.exists())
+        .collect();
+    let locked = crate::process::locking_processes(&files);
+    if locked.is_empty() {
+        return String::new();
+    }
+    let names = locked
+        .iter()
+        .map(|(pid, name)| format!("{name} (pid {pid})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(" Locking processes: {names}.")
+}
+
+fn reject_unsafe_recovery_dir(path: &Path, parent: &Path) -> Result<()> {
+    if !is_within(path, parent) || path == parent {
+        return Err(SupervisorError::Rollback(format!(
+            "recovery directory escapes the installation parent: {}",
+            path.display()
+        )));
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| io_error(path, error))?;
+    if is_reparse(&metadata) || !metadata.is_dir() {
+        return Err(SupervisorError::Rollback(format!(
+            "refusing to touch a non-directory or linked recovery path: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn unique_sibling(path: &Path, label: &str) -> PathBuf {
+    let stamp = now_unix();
+    for index in 0..1000 {
+        let candidate = PathBuf::from(format!("{}-{label}-{stamp}-{index}", path.display()));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    PathBuf::from(format!("{}-{label}-{stamp}-overflow", path.display()))
 }
 
 fn verify_restored(install: &Path, manifest: &SnapshotManifest) -> Result<()> {
@@ -513,5 +616,65 @@ mod tests {
         assert!(manifest.validate_structure().is_err());
         manifest.files[0].path = "ok.txt".into();
         manifest.validate_structure().unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_rollback_is_recovered_idempotently() {
+        let (_temp, layout) = layout();
+        let tx = "tx-0123456789abcdef";
+        let snapshot = layout.root().transaction_dir(tx).join("snapshot");
+        let manifest_path = layout.root().transaction_dir(tx).join("snapshot.json");
+        let manifest = create_snapshot(&layout, &snapshot, &manifest_path, "0.1.0").unwrap();
+
+        // Interrupted after moving the target installation aside.
+        std::fs::write(layout.install_dir().join("KHEMNORA.exe"), b"broken new exe").unwrap();
+        let parent = layout.install_dir().parent().unwrap();
+        let failed = parent.join("install.khemnora-failed-tx-0123456789abcdef");
+        std::fs::rename(layout.install_dir(), &failed).unwrap();
+        let staging = parent.join(".install.khemnora-restore-tx-0123456789abcdef");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("leftover"), b"partial").unwrap();
+
+        let report = restore_snapshot(&layout, &snapshot, &manifest, tx).unwrap();
+        assert_eq!(report.restored_files, 2);
+        assert_eq!(
+            std::fs::read(layout.install_dir().join("KHEMNORA.exe")).unwrap(),
+            b"known good exe"
+        );
+
+        // A second run after the swap must not delete the evidence tree or
+        // fail on its leftovers.
+        let report = restore_snapshot(&layout, &snapshot, &manifest, tx).unwrap();
+        assert!(report.failed_dir.is_some());
+        assert!(report.failed_dir.unwrap().exists());
+    }
+
+    #[test]
+    fn an_ambiguous_leftover_is_preserved_instead_of_deleted() {
+        let (_temp, layout) = layout();
+        let tx = "tx-0123456789abcdef";
+        let snapshot = layout.root().transaction_dir(tx).join("snapshot");
+        let manifest_path = layout.root().transaction_dir(tx).join("snapshot.json");
+        let manifest = create_snapshot(&layout, &snapshot, &manifest_path, "0.1.0").unwrap();
+
+        let parent = layout.install_dir().parent().unwrap();
+        let failed = parent.join("install.khemnora-failed-tx-0123456789abcdef");
+        std::fs::create_dir_all(&failed).unwrap();
+        std::fs::write(failed.join("marker"), b"previous failed tree").unwrap();
+        std::fs::write(layout.install_dir().join("KHEMNORA.exe"), b"unknown tree").unwrap();
+
+        restore_snapshot(&layout, &snapshot, &manifest, tx).unwrap();
+        assert_eq!(
+            std::fs::read(layout.install_dir().join("KHEMNORA.exe")).unwrap(),
+            b"known good exe"
+        );
+        let preserved = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| {
+                entry.file_name().to_string_lossy().contains("evidence")
+                    && entry.path().join("marker").is_file()
+            });
+        assert!(preserved, "the previous failed tree must be kept");
     }
 }

@@ -47,6 +47,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "phase11_knowledge",
         sql: include_str!("../migrations/0007_phase11_knowledge.sql"),
     },
+    Migration {
+        version: 8,
+        name: "evolution_organization",
+        sql: include_str!("../migrations/0008_organization.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.
