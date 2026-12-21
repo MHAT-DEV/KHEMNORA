@@ -293,6 +293,9 @@ fn search_pages_are_structured() {
     assert_eq!(first["returned"], 2);
     assert_eq!(first["items"].as_array().expect("items").len(), 2);
     assert_eq!(first["next_offset"], 2);
+    // Retrieval metadata is exposed without leaking model files or paths.
+    assert_eq!(first["embedding"]["provider"], "hashing");
+    assert_eq!(first["embedding"]["dimensions"], 256);
 
     let second = tool_ok(&call(
         &mut server,
@@ -302,6 +305,21 @@ fn search_pages_are_structured() {
     assert_eq!(second["offset"], 2);
     assert_eq!(second["returned"], 1);
     assert_eq!(second["next_offset"], Value::Null);
+}
+
+#[test]
+fn server_uses_the_configured_embedder() {
+    let mut store = Store::open_in_memory().expect("open store");
+    store.migrate().expect("migrate");
+    let mut server =
+        McpServer::new(store).with_embedder(Box::new(khemnora_core::HashingEmbedder::new(128)));
+    create(&mut server, "custom width memory");
+    let search = tool_ok(&call(
+        &mut server,
+        "memory_search",
+        json!({ "query": "custom width", "limit": 5 }),
+    ));
+    assert_eq!(search["embedding"]["dimensions"], 128);
 }
 
 #[test]

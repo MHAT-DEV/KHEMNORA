@@ -6,10 +6,10 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use khemnora_core::{
     analyze_contradictions, consolidate_memories, extract_memories, provider_from_config,
-    suggest_relationships, summarize_memory, Config, ContextProfile, ContextRequest, Entity,
-    EvaluationCase, HandoffRequest, HashingEmbedder, HeuristicTokenizer, Memory, MemoryFilter,
-    MemoryKind, MemoryPatch, NewDocument, NewEntity, NewMemory, NewRelationship, RetrievalQuery,
-    Store, VerificationStatus,
+    suggest_relationships, summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan,
+    EmbeddingProvider, Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, LoadedEmbedder,
+    Memory, MemoryFilter, MemoryKind, MemoryPatch, NewDocument, NewEntity, NewMemory,
+    NewRelationship, RetrievalQuery, SearchMode, Store, VerificationStatus,
 };
 
 #[derive(Parser)]
@@ -115,6 +115,12 @@ enum Command {
         /// Force the exact dense scan
         #[arg(long)]
         no_ann: bool,
+        /// Relevance channels: hybrid, lexical or semantic
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        /// Drop dense matches below this cosine similarity (0.0 - 1.0)
+        #[arg(long)]
+        min_similarity: Option<f64>,
     },
     /// Assemble a compact, budgeted context for a task
     Context {
@@ -191,6 +197,9 @@ enum Command {
     /// Approximate nearest-neighbor index lifecycle
     #[command(subcommand)]
     Ann(AnnCommand),
+    /// Local embedding provider, model files and vector rebuilds
+    #[command(subcommand)]
+    Embeddings(EmbeddingsCommand),
     /// Knowledge intelligence: claims, integrity, provenance and consolidation
     #[command(subcommand)]
     Knowledge(KnowledgeCommand),
@@ -450,6 +459,44 @@ enum AnnCommand {
     },
     /// Drop the derived index (memories are untouched)
     Drop {
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum EmbeddingsCommand {
+    /// Show the active provider, model file, stored models and pending work
+    Status,
+    /// List curated models and the model files installed in this vault
+    Models,
+    /// Select a model and embed the vault with it
+    Init {
+        /// Registry name (for example multilingual-e5-small) or a GGUF path
+        model: Option<String>,
+        /// GGUF file to install (alternative to passing a path as MODEL)
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Save the choice but do not embed existing memories yet
+        #[arg(long)]
+        no_index: bool,
+        /// Re-embed every memory even when the content hash is unchanged
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// Download a model file into the vault
+    Pull {
+        /// Registry name or URL
+        model: String,
+        /// Explicit download URL
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Re-embed every memory with the active model
+    Rebuild,
+    /// Delete vectors produced by models other than the active one
+    Prune {
+        /// Confirm deleting the rollback vectors
         #[arg(long)]
         yes: bool,
     },
@@ -1266,7 +1313,7 @@ fn sidecar_size(database: &Path, suffix: &str) -> u64 {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config = Config::load(cli.vault.clone())?;
+    let mut config = Config::load(cli.vault.clone())?;
 
     if matches!(cli.command, Command::Init) {
         initialize_vault(&config, cli.json)?;
@@ -1351,15 +1398,18 @@ fn main() -> Result<()> {
         Command::Recovery(_) => unreachable!("handled above"),
         Command::Vault(_) => unreachable!("handled above"),
         Command::Auth(cmd) => run_auth(&mut store, cmd, &actor, cli.json)?,
-        Command::Ann(cmd) => run_ann(&mut store, cmd, cli.json)?,
+        Command::Ann(cmd) => run_ann(&mut store, cmd, &config, cli.json)?,
+        Command::Embeddings(cmd) => run_embeddings(&mut store, cmd, &mut config, cli.json)?,
         Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, cli.json)?,
         Command::Config => {
+            let embedding = EmbeddingPlan::resolve(&config);
             let info = serde_json::json!({
                 "vault": &config.vault_dir,
                 "database": config.database_path(),
                 "actor": actor,
                 "schema_version": store.schema_version()?,
                 "ai": &config.ai,
+                "embedding": embedding,
             });
             if cli.json {
                 print_json(&info)?;
@@ -1374,6 +1424,16 @@ fn main() -> Result<()> {
                     }
                     None => println!("ai:       not configured"),
                 }
+                println!(
+                    "embed:    {} ({}){}",
+                    embedding.model,
+                    embedding.provider.as_str(),
+                    embedding
+                        .model_path
+                        .as_ref()
+                        .map(|path| format!(" at {}", path.display()))
+                        .unwrap_or_default()
+                );
             }
         }
         Command::Stats => {
@@ -1522,11 +1582,12 @@ fn main() -> Result<()> {
             }
         }
         Command::Index { rebuild } => {
-            let embedder = HashingEmbedder::default();
+            let loaded = load_embedder(&config);
+            let embedder = loaded.as_ref();
             let report = if rebuild {
-                store.rebuild_index(&embedder)?
+                store.rebuild_index(embedder)?
             } else {
-                store.reindex(&embedder)?
+                store.reindex(embedder)?
             };
             if cli.json {
                 print_json(&report)?;
@@ -1554,12 +1615,15 @@ fn main() -> Result<()> {
             candidates,
             ann,
             no_ann,
+            mode,
+            min_similarity,
         } => {
-            let embedder = HashingEmbedder::default();
+            let (plan, loaded) = load_embedder_with_plan(&config);
+            let embedder = loaded.as_ref();
             // ANN is opt-in until its measured cost beats the bounded exact path.
             let use_ann = ann && !no_ann;
             // Keep the derived index fresh; indexing is incremental.
-            store.reindex(&embedder)?;
+            store.reindex(embedder)?;
             let retrieval_query = RetrievalQuery {
                 text: Some(query),
                 kind: kind.map(|k| k.parse()).transpose()?,
@@ -1576,8 +1640,12 @@ fn main() -> Result<()> {
                 limit,
                 candidate_pool: candidates,
                 use_ann,
+                mode: SearchMode::parse(&mode)
+                    .ok_or_else(|| anyhow::anyhow!("unknown search mode `{mode}`"))?,
+                min_similarity: min_similarity
+                    .or(Some(plan.min_similarity).filter(|value| *value > 0.0)),
             };
-            let result = store.hybrid_search(&retrieval_query, &embedder)?;
+            let result = store.hybrid_search(&retrieval_query, embedder)?;
             if cli.json {
                 print_json(&result)?;
             } else if result.hits.is_empty() {
@@ -1624,10 +1692,11 @@ fn main() -> Result<()> {
             no_progressive,
             no_rerank,
         } => {
-            let embedder = HashingEmbedder::default();
+            let loaded = load_embedder(&config);
+            let embedder = loaded.as_ref();
             let tokenizer = HeuristicTokenizer;
             // Keep the derived index fresh before assembling.
-            store.reindex(&embedder)?;
+            store.reindex(embedder)?;
 
             let mut request = ContextRequest::new(task).with_profile(parse_profile(&profile)?);
             if let Some(query) = query {
@@ -1645,7 +1714,7 @@ fn main() -> Result<()> {
             request.progressive = !no_progressive;
             request.rerank = !no_rerank;
 
-            let context = store.assemble_context(&request, &tokenizer, &embedder)?;
+            let context = store.assemble_context(&request, &tokenizer, embedder)?;
             if cli.json {
                 print_json(&context)?;
             } else {
@@ -1658,16 +1727,17 @@ fn main() -> Result<()> {
             budget,
             max_items,
         } => {
-            let embedder = HashingEmbedder::default();
+            let loaded = load_embedder(&config);
+            let embedder = loaded.as_ref();
             let tokenizer = HeuristicTokenizer;
-            store.reindex(&embedder)?;
+            store.reindex(embedder)?;
 
             let mut request = HandoffRequest::new(task).with_budget(budget);
             request.max_items = max_items;
             if let Some(query) = query {
                 request.query = RetrievalQuery::for_text(query);
             }
-            let package = store.build_handoff(&request, &tokenizer, &embedder)?;
+            let package = store.build_handoff(&request, &tokenizer, embedder)?;
             if cli.json {
                 print_json(&package)?;
             } else {
@@ -1679,12 +1749,13 @@ fn main() -> Result<()> {
             relevant,
             budget,
         } => {
-            let embedder = HashingEmbedder::default();
+            let loaded = load_embedder(&config);
+            let embedder = loaded.as_ref();
             let tokenizer = HeuristicTokenizer;
-            store.reindex(&embedder)?;
+            store.reindex(embedder)?;
 
             let case = EvaluationCase::new(&task, RetrievalQuery::for_text(&task), relevant);
-            let report = store.evaluate_context_strategies(&case, budget, &tokenizer, &embedder)?;
+            let report = store.evaluate_context_strategies(&case, budget, &tokenizer, embedder)?;
             if cli.json {
                 print_json(&report)?;
             } else {
@@ -1708,6 +1779,7 @@ fn main() -> Result<()> {
                 Ok(value) => khemnora_core::security::PermissionPolicy::from_csv(&value)?,
                 Err(_) => khemnora_core::security::PermissionPolicy::allow_all(),
             };
+            let loaded = load_embedder(&config);
             match mcp_token()? {
                 Some(token) => {
                     let principal = match khemnora_core::auth::authenticate(&store, &token) {
@@ -1734,7 +1806,12 @@ fn main() -> Result<()> {
                         }),
                         &principal.attribution(),
                     )?;
-                    khemnora_core::mcp::serve_stdio_authenticated(store, principal, permissions)?;
+                    khemnora_core::mcp::serve_stdio_authenticated(
+                        store,
+                        principal,
+                        permissions,
+                        loaded.embedder,
+                    )?;
                 }
                 None => {
                     let legacy = std::env::var("KHEMNORA_MCP_LEGACY_ALLOW_ALL")
@@ -1755,7 +1832,11 @@ fn main() -> Result<()> {
                         None,
                         serde_json::json!({ "legacy_allow_all": true }),
                     )?;
-                    khemnora_core::mcp::serve_stdio_with_permissions(store, permissions)?;
+                    khemnora_core::mcp::serve_stdio_with_permissions(
+                        store,
+                        permissions,
+                        loaded.embedder,
+                    )?;
                 }
             }
         }
@@ -2156,11 +2237,12 @@ fn run_vault(config: &Config, action: &VaultCommand, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_ann(store: &mut Store, command: AnnCommand, json: bool) -> Result<()> {
-    let embedder = HashingEmbedder::default();
+fn run_ann(store: &mut Store, command: AnnCommand, config: &Config, json: bool) -> Result<()> {
+    let loaded = load_embedder(config);
+    let embedder = loaded.as_ref();
     match command {
         AnnCommand::Status => {
-            let status = store.ann_status(&embedder)?;
+            let status = store.ann_status(embedder)?;
             if json {
                 print_json(&status)?;
             } else {
@@ -2189,10 +2271,10 @@ fn run_ann(store: &mut Store, command: AnnCommand, json: bool) -> Result<()> {
             }
         }
         AnnCommand::Build => {
-            if store.ann_status(&embedder)?.present {
+            if store.ann_status(embedder)?.present {
                 bail!("an ANN index already exists; use `khem ann rebuild`");
             }
-            let report = store.rebuild_ann(&embedder)?;
+            let report = store.rebuild_ann(embedder)?;
             if json {
                 print_json(&report)?;
             } else if report.built {
@@ -2210,7 +2292,7 @@ fn run_ann(store: &mut Store, command: AnnCommand, json: bool) -> Result<()> {
             }
         }
         AnnCommand::Rebuild => {
-            let report = store.rebuild_ann(&embedder)?;
+            let report = store.rebuild_ann(embedder)?;
             if json {
                 print_json(&report)?;
             } else if report.built {
@@ -2228,7 +2310,7 @@ fn run_ann(store: &mut Store, command: AnnCommand, json: bool) -> Result<()> {
             }
         }
         AnnCommand::Verify => {
-            let verification = store.verify_ann(&embedder)?;
+            let verification = store.verify_ann(embedder)?;
             if json {
                 print_json(&verification)?;
             } else {
@@ -2263,6 +2345,320 @@ fn run_ann(store: &mut Store, command: AnnCommand, json: bool) -> Result<()> {
                 print_json(&serde_json::json!({ "dropped": true }))?;
             } else {
                 println!("ANN index dropped; memories are untouched");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve and load the configured embedder, reporting a fallback once.
+fn load_embedder(config: &Config) -> LoadedEmbedder {
+    load_embedder_with_plan(config).1
+}
+
+/// Same as [`load_embedder`], keeping the resolved plan for its settings.
+fn load_embedder_with_plan(config: &Config) -> (EmbeddingPlan, LoadedEmbedder) {
+    let plan = EmbeddingPlan::resolve(config);
+    let loaded = plan.load();
+    if let Some(reason) = &loaded.fallback {
+        if plan.provider == EmbeddingProvider::Neural || plan.model_path.is_some() {
+            eprintln!("embedding fallback: {reason}");
+        }
+    }
+    (plan, loaded)
+}
+
+/// Download a model file with a compact progress line on stderr.
+fn download_with_progress(url: &str, destination: &Path, quiet: bool) -> Result<PathBuf> {
+    use khemnora_core::embedding_model::download_model;
+
+    let mut last_reported = 0u64;
+    let path = download_model(url, destination, &mut |done, total| {
+        if quiet || done.saturating_sub(last_reported) < 16 * 1024 * 1024 {
+            return;
+        }
+        last_reported = done;
+        match total {
+            Some(total) if total > 0 => {
+                eprint!(
+                    "\r  downloaded {:.1} / {:.1} MiB",
+                    done as f64 / 1e6,
+                    total as f64 / 1e6
+                )
+            }
+            _ => eprint!("\r  downloaded {:.1} MiB", done as f64 / 1e6),
+        }
+    })?;
+    if !quiet {
+        eprintln!();
+    }
+    Ok(path)
+}
+
+fn run_embeddings(
+    store: &mut Store,
+    command: EmbeddingsCommand,
+    config: &mut Config,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::embedding_model::{
+        configure_model, installed_model_details, known_model, models_dir, KNOWN_MODELS,
+    };
+
+    match command {
+        EmbeddingsCommand::Status => {
+            let plan = EmbeddingPlan::resolve(config);
+            let loaded = plan.load();
+            let status = store.embedding_status(loaded.as_ref())?;
+            let installed = installed_model_details(config, &plan);
+            if json {
+                print_json(&serde_json::json!({
+                    "configured": plan,
+                    "loaded": {
+                        "provider": loaded.provider,
+                        "model": loaded.as_ref().model_id(),
+                        "dimensions": loaded.as_ref().dimensions(),
+                        "fallback": loaded.fallback,
+                    },
+                    "index": status,
+                    "installed": installed,
+                    "models_dir": models_dir(config),
+                }))?;
+            } else {
+                println!("provider:   {}", loaded.provider.as_str());
+                println!("model:      {}", loaded.as_ref().model_id());
+                println!("dimensions: {}", loaded.as_ref().dimensions());
+                println!(
+                    "file:       {}",
+                    plan.model_path
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "(none)".to_string())
+                );
+                if let Some(reason) = &loaded.fallback {
+                    println!("fallback:   {reason}");
+                }
+                println!(
+                    "active:     {}",
+                    status
+                        .active_model
+                        .as_deref()
+                        .unwrap_or("(index not built)")
+                );
+                println!("changed:    {}", status.model_changed);
+                println!(
+                    "vectors:    {} embedded, {} pending, {} dirty of {} memories",
+                    status.embedded, status.pending, status.dirty, status.memories
+                );
+                for stored in &status.stored_models {
+                    println!(
+                        "stored:     {} ({} dims, {} vectors)",
+                        stored.model, stored.dimensions, stored.vectors
+                    );
+                }
+                for model in &installed {
+                    println!(
+                        "installed:  {} ({} MiB{}){}",
+                        model.path.display(),
+                        model.bytes / (1024 * 1024),
+                        model
+                            .dimensions
+                            .map(|dims| format!(", {dims} dims"))
+                            .unwrap_or_default(),
+                        if model.active { ", active" } else { "" }
+                    );
+                }
+                println!("models dir: {}", models_dir(config).display());
+            }
+        }
+        EmbeddingsCommand::Models => {
+            let plan = EmbeddingPlan::resolve(config);
+            let installed = installed_model_details(config, &plan);
+            if json {
+                print_json(&serde_json::json!({
+                    "known": KNOWN_MODELS,
+                    "installed": installed,
+                    "models_dir": models_dir(config),
+                }))?;
+            } else {
+                println!("curated models:");
+                for spec in KNOWN_MODELS {
+                    println!(
+                        "  {:<26} {} dims  {:<12} {}",
+                        spec.name, spec.dimensions, spec.license, spec.languages
+                    );
+                    println!("    {}", spec.notes);
+                    if let Some(source) = spec.source {
+                        println!("    download: {source}");
+                    }
+                }
+                println!();
+                println!("installed in {}:", models_dir(config).display());
+                if installed.is_empty() {
+                    println!("  (none)");
+                }
+                for model in installed {
+                    println!(
+                        "  {}  {} MiB{}",
+                        model.path.display(),
+                        model.bytes / (1024 * 1024),
+                        if model.active { "  (active)" } else { "" }
+                    );
+                }
+            }
+        }
+        EmbeddingsCommand::Init {
+            model,
+            path,
+            no_index,
+            rebuild,
+        } => {
+            let mut updated = config.clone();
+            let source: PathBuf = match (path, model) {
+                (Some(path), _) => path,
+                (None, Some(model)) => {
+                    let candidate = PathBuf::from(&model);
+                    if candidate.is_file() {
+                        candidate
+                    } else {
+                        let spec = known_model(&model);
+                        let local = models_dir(config).join(
+                            spec.map(|spec| spec.file.to_string())
+                                .unwrap_or_else(|| format!("{model}.gguf")),
+                        );
+                        if local.is_file() {
+                            local
+                        } else if let Some(source) = spec.and_then(|spec| spec.source) {
+                            println!("downloading {model} ...");
+                            download_with_progress(source, &local, json)?
+                        } else if spec.is_some() {
+                            bail!(
+                                "no download source is known for `{model}`.\n\
+                                 Obtain a GGUF file and run `khem embeddings init --path <file>`."
+                            );
+                        } else {
+                            bail!(
+                                "`{model}` is not a GGUF file and is not a known model.\n\
+                                 Run `khem embeddings models` to list curated models."
+                            );
+                        }
+                    }
+                }
+                (None, None) => {
+                    let installed = khemnora_core::embedding_model::installed_models(config);
+                    match installed.first() {
+                        Some(path) => path.clone(),
+                        None => bail!(
+                            "no model installed.\n\
+                             Run `khem embeddings models` for the curated list, then \
+                             `khem embeddings init --model <name>` or \
+                             `khem embeddings init --path <file.gguf>`."
+                        ),
+                    }
+                }
+            };
+            if !source.is_file() {
+                bail!("model file not found: {}", source.display());
+            }
+            let spec = known_model(
+                source
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .as_deref()
+                    .unwrap_or(""),
+            );
+            configure_model(&mut updated, &source, spec)?;
+
+            // Validate before persisting: a broken model must not become the
+            // configured provider.
+            let plan = EmbeddingPlan::resolve(&updated);
+            let loaded = plan.load();
+            if let Some(reason) = &loaded.fallback {
+                bail!("model did not load: {reason}");
+            }
+            updated.save()?;
+            *config = updated;
+            if json {
+                print_json(&serde_json::json!({
+                    "provider": loaded.provider,
+                    "model": loaded.as_ref().model_id(),
+                    "dimensions": loaded.as_ref().dimensions(),
+                    "path": plan.model_path,
+                }))?;
+            } else {
+                println!("provider:   {}", loaded.provider.as_str());
+                println!("model:      {}", loaded.as_ref().model_id());
+                println!("dimensions: {}", loaded.as_ref().dimensions());
+            }
+            if !no_index {
+                let report = if rebuild {
+                    store.rebuild_index(loaded.as_ref())?
+                } else {
+                    store.reindex(loaded.as_ref())?
+                };
+                if json {
+                    print_json(&report)?;
+                } else {
+                    println!(
+                        "indexed:    {} scanned, {} FTS rows, {} embeddings",
+                        report.memories_scanned, report.fts_updated, report.embeddings_updated
+                    );
+                }
+            }
+        }
+        EmbeddingsCommand::Pull { model, url } => {
+            use khemnora_core::embedding_model::file_name_from_url;
+            let url = url
+                .or_else(|| known_model(&model).and_then(|spec| spec.source.map(str::to_string)))
+                .or_else(|| model.starts_with("http").then(|| model.clone()))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no download URL known for `{model}`; pass --url or use \
+                         `khem embeddings init --path <file>`"
+                    )
+                })?;
+            let file_name = file_name_from_url(&url)
+                .ok_or_else(|| anyhow::anyhow!("cannot derive a file name from `{url}`"))?;
+            let destination = models_dir(config).join(file_name);
+            let path = download_with_progress(&url, &destination, json)?;
+            if json {
+                print_json(&serde_json::json!({ "downloaded": path }))?;
+            } else {
+                println!("downloaded: {}", path.display());
+                println!("next:       khem embeddings init --path {}", path.display());
+            }
+        }
+        EmbeddingsCommand::Rebuild => {
+            let loaded = load_embedder(config);
+            if let Some(reason) = &loaded.fallback {
+                bail!("no usable embedding model: {reason}");
+            }
+            let report = store.rebuild_index(loaded.as_ref())?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "rebuilt:    {} scanned, {} FTS rows, {} embeddings",
+                    report.memories_scanned, report.fts_updated, report.embeddings_updated
+                );
+            }
+        }
+        EmbeddingsCommand::Prune { yes } => {
+            if !yes {
+                bail!(
+                    "pruning deletes vectors from other models (the rollback path).\n\
+                     Re-run with `--yes` to confirm."
+                );
+            }
+            let loaded = load_embedder(config);
+            if loaded.fallback.is_some() || loaded.provider != EmbeddingProvider::Neural {
+                bail!("the active neural model is not loaded; refusing to prune vectors");
+            }
+            let removed = store.prune_embeddings(loaded.as_ref().model_id())?;
+            if json {
+                print_json(&serde_json::json!({ "removed": removed }))?;
+            } else {
+                println!("pruned {removed} vector rows from inactive models");
             }
         }
     }

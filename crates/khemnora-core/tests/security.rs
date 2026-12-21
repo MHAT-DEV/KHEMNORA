@@ -176,6 +176,7 @@ fn config_file_never_stores_credentials_and_saves_atomically() {
             base_url: "http://localhost:11434/v1".to_string(),
             model: "local-model".to_string(),
         }),
+        embedding: Default::default(),
     };
     config.save().expect("save config");
 

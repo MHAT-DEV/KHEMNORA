@@ -25,6 +25,7 @@ import type {
   ContextArgs,
   DiagnosticCheck,
   Document,
+  EmbeddingInfo,
   Entity,
   GeneratedConfig,
   GraphNeighborhood,
@@ -66,6 +67,10 @@ export const api = {
     invoke<Memory[]>("list_memories", { filter }),
   getMemory: (id: string) => invoke<MemoryDetail>("get_memory", { id }),
   search: (args: SearchArgs) => invoke<RetrievalResult>("search", { args }),
+  embeddingInfo: () => invoke<EmbeddingInfo>("embedding_info"),
+  embeddingConfigure: (path: string) =>
+    invoke<IndexReport>("embedding_configure", { path }),
+  embeddingRebuild: () => invoke<IndexReport>("embedding_rebuild"),
   createMemory: (input: NewMemoryArgs) =>
     invoke<Memory>("create_memory", { input }),
   updateMemory: (id: string, patch: MemoryPatchArgs) =>

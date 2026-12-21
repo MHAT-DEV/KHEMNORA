@@ -5,7 +5,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["neural"]
+# Local neural embeddings through llama.cpp (GGUF models). Disable for a
+# dependency-free build that still works with lexical feature hashing.
+neural = ["dep:llama-cpp-2"]
+# Optional GPU backends. They require the matching toolchain at build time and
+# are never enabled by default.
+cuda = ["neural", "llama-cpp-2/cuda"]
+vulkan = ["neural", "llama-cpp-2/vulkan"]
+metal = ["neural", "llama-cpp-2/metal"]
+
 [dependencies]
+llama-cpp-2 = { version = "0.1.161", optional = true }
 # The native library is supplied by khemnora-sqlite (SQLite3 Multiple Ciphers),
 # not by libsqlite3-sys's plain bundled build.
 rusqlite = { version = "0.32", default-features = false, features = ["backup"] }

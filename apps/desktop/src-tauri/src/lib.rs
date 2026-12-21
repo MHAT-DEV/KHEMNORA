@@ -29,8 +29,8 @@ use tauri::{AppHandle, Manager, State};
 use cli::CliPaths;
 use mcp::McpService;
 use vault::{
-    AppConfig, AppState, ContextArgs, HandoffArgs, MemoryDetail, MemoryListFilterArgs,
-    MemoryPatchArgs, NewMemoryArgs, SearchArgs, TimelineArgs, VaultInfo,
+    AppConfig, AppState, ContextArgs, EmbeddingInfo, HandoffArgs, MemoryDetail,
+    MemoryListFilterArgs, MemoryPatchArgs, NewMemoryArgs, SearchArgs, TimelineArgs, VaultInfo,
 };
 
 // ------------------------------------------------------------------- helpers
@@ -250,6 +250,21 @@ fn build_handoff(state: State<'_, AppState>, args: HandoffArgs) -> Result<Handof
 #[tauri::command]
 fn reindex(state: State<'_, AppState>, rebuild: bool) -> Result<IndexReport, String> {
     state.with_vault(|vault| vault.reindex(rebuild))
+}
+
+#[tauri::command]
+fn embedding_info(state: State<'_, AppState>) -> Result<EmbeddingInfo, String> {
+    state.with_vault(|vault| vault.embedding_info())
+}
+
+#[tauri::command]
+fn embedding_configure(state: State<'_, AppState>, path: String) -> Result<IndexReport, String> {
+    state.with_vault(|vault| vault.embedding_configure(&path))
+}
+
+#[tauri::command]
+fn embedding_rebuild(state: State<'_, AppState>) -> Result<IndexReport, String> {
+    state.with_vault(|vault| vault.embedding_rebuild())
 }
 
 // --------------------------------------------------------------- organization
@@ -717,6 +732,9 @@ pub fn run() {
             assemble_context,
             build_handoff,
             reindex,
+            embedding_info,
+            embedding_configure,
+            embedding_rebuild,
             spaces,
             space_create,
             space_update,

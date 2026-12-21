@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::db::{read_memory, Store};
-use crate::embedding::{encode_vector, Embedder};
-use crate::error::Result;
+use crate::embedding::{encode_vector, l2_normalize, Embedder};
+use crate::error::{KhemnoraError, Result};
 use crate::models::Memory;
 use crate::now_rfc3339;
 
@@ -21,6 +21,9 @@ use crate::now_rfc3339;
 const INDEX_FORMAT_VERSION: &str = "khemnora-index-v2";
 const META_MODEL: &str = "active_model";
 const META_FORMAT: &str = "index_format";
+/// Documents embedded per inference call. Neural runtimes amortize better
+/// over a small batch; hashing is unaffected.
+const EMBED_BATCH: usize = 16;
 
 /// Invalidate the derived index when the embedding model or index format
 /// changed. Reads at most two metadata rows, so the no-op path stays O(1).
@@ -67,6 +70,38 @@ pub struct IndexReport {
     pub embeddings_updated: usize,
 }
 
+/// One stored embedding set: a model and the vectors produced by it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredEmbeddingModel {
+    pub model: String,
+    pub dimensions: i64,
+    pub vectors: i64,
+    pub updated_at: Option<String>,
+}
+
+/// Embedding health for the active provider.
+///
+/// `pending` counts memories whose vector for the active model is missing or
+/// stale. It is the work a reindex would do, even after a crash or a model
+/// switch; the index transaction makes that work resumable and idempotent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddingStatus {
+    pub provider: String,
+    pub model: String,
+    pub dimensions: usize,
+    /// Model recorded as active by the last indexing pass.
+    pub active_model: Option<String>,
+    /// The active provider differs from the recorded one: a reindex is due.
+    pub model_changed: bool,
+    pub memories: i64,
+    pub embedded: i64,
+    pub pending: i64,
+    /// Rows waiting in the incremental dirty set.
+    pub dirty: i64,
+    /// Every model with stored vectors, including inactive ones.
+    pub stored_models: Vec<StoredEmbeddingModel>,
+}
+
 impl Store {
     /// Incrementally synchronize FTS5 and local embeddings with authoritative
     /// memories. Only memories whose content hash changed are re-indexed.
@@ -84,12 +119,17 @@ impl Store {
         Ok(report)
     }
 
-    /// Drop all derived search data and rebuild it from authoritative memories.
+    /// Drop the active model's derived search data and rebuild it from
+    /// authoritative memories. Vectors from other models are kept: they are
+    /// the rollback path when a new model disappoints.
     pub fn rebuild_index(&mut self, embedder: &dyn Embedder) -> Result<IndexReport> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM memory_fts", [])?;
         tx.execute("DELETE FROM search_index", [])?;
-        tx.execute("DELETE FROM memory_embeddings", [])?;
+        tx.execute(
+            "DELETE FROM memory_embeddings WHERE model = ?1",
+            [embedder.model_id()],
+        )?;
         tx.execute("DELETE FROM index_dirty", [])?;
         tx.execute(
             "INSERT INTO index_dirty (memory_id) SELECT id FROM memories",
@@ -99,6 +139,88 @@ impl Store {
         let report = index_all(&tx, embedder)?;
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Embedding health for `embedder`, derived from stored state only.
+    pub fn embedding_status(&self, embedder: &dyn Embedder) -> Result<EmbeddingStatus> {
+        let active_model: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM index_meta WHERE key = ?1",
+                [META_MODEL],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let memories: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))?;
+        let embedded: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM memory_embeddings WHERE model = ?1",
+            [embedder.model_id()],
+            |row| row.get(0),
+        )?;
+        let pending: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories m WHERE NOT EXISTS ( \
+                 SELECT 1 FROM memory_embeddings e \
+                 JOIN search_index s ON s.memory_id = e.memory_id \
+                 WHERE e.memory_id = m.id AND e.model = ?1 \
+                   AND e.content_hash = s.content_hash)",
+            [embedder.model_id()],
+            |row| row.get(0),
+        )?;
+        let dirty: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM index_dirty", [], |row| row.get(0))?;
+        let mut stmt = self.conn.prepare(
+            "SELECT model, MAX(dim), COUNT(*), MAX(updated_at) \
+             FROM memory_embeddings GROUP BY model ORDER BY model",
+        )?;
+        let stored_models = stmt
+            .query_map([], |row| {
+                Ok(StoredEmbeddingModel {
+                    model: row.get(0)?,
+                    dimensions: row.get(1)?,
+                    vectors: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(EmbeddingStatus {
+            provider: if embedder.is_neural() {
+                "neural".to_string()
+            } else {
+                "hashing".to_string()
+            },
+            model: embedder.model_id().to_string(),
+            dimensions: embedder.dimensions(),
+            model_changed: active_model.as_deref() != Some(embedder.model_id()),
+            active_model,
+            memories,
+            embedded,
+            pending,
+            dirty,
+            stored_models,
+        })
+    }
+
+    /// Remove vectors from every model except `keep`. Explicit and reversible
+    /// only through backup; callers must confirm first.
+    pub fn prune_embeddings(&mut self, keep: &str) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute("DELETE FROM memory_embeddings WHERE model != ?1", [keep])?;
+        // The ANN index belongs to one model. If its vectors were pruned the
+        // centroids are meaningless, so drop the derived index instead of
+        // leaving a corrupt one behind.
+        let ann_model: Option<String> = tx
+            .query_row("SELECT model FROM ann_meta WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if ann_model.as_deref() != Some(keep) {
+            tx.execute("DELETE FROM ann_meta", [])?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 }
 
@@ -159,6 +281,7 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
     // Loaded once per pass; incremental assignment must not re-read centroids
     // for every changed memory.
     let ann = crate::ann::AssignmentContext::load(conn, embedder)?;
+    let mut pending: Vec<PendingEmbedding> = Vec::with_capacity(EMBED_BATCH);
 
     for id in dirty {
         report.memories_scanned += 1;
@@ -212,35 +335,36 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
             )
             .optional()?;
         if embedded_hash.as_deref() != Some(content_hash.as_str()) {
-            let vector = embedder.embed(&embedding_text(&memory));
-            let bytes = encode_vector(&vector);
-            conn.execute(
-                "INSERT INTO memory_embeddings \
-                     (memory_id, model, dim, vector, content_hash, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT(memory_id, model) DO UPDATE SET \
-                     dim = excluded.dim, \
-                     vector = excluded.vector, \
-                     content_hash = excluded.content_hash, \
-                     updated_at = excluded.updated_at",
-                params![
-                    memory.id,
+            pending.push(PendingEmbedding {
+                memory_id: memory.id.clone(),
+                content_hash,
+                text: embedding_text(&memory),
+            });
+            if pending.len() >= EMBED_BATCH {
+                flush_embeddings(
+                    conn,
+                    embedder,
+                    ann.as_ref(),
                     model,
-                    embedder.dimensions() as i64,
-                    bytes,
-                    content_hash,
-                    now,
-                ],
-            )?;
-            // The embedding row must exist first: the assignment has a
-            // composite foreign key to it.
-            if let Some(context) = &ann {
-                context.assign(conn, &memory.id, &vector)?;
+                    &now,
+                    &mut pending,
+                    &mut report,
+                )?;
             }
-            report.embeddings_updated += 1;
+            // `flush_embeddings` clears the dirty rows it handles.
+            continue;
         }
         conn.execute("DELETE FROM index_dirty WHERE memory_id = ?1", [&memory.id])?;
     }
+    flush_embeddings(
+        conn,
+        embedder,
+        ann.as_ref(),
+        model,
+        &now,
+        &mut pending,
+        &mut report,
+    )?;
     if ann.is_some() {
         // Deletes cascade assignments; keep the metadata count in step.
         conn.execute(
@@ -268,6 +392,82 @@ fn index_all(conn: &Connection, embedder: &dyn Embedder) -> Result<IndexReport> 
     conn.execute("DELETE FROM reindex_fts_removed", [])?;
 
     Ok(report)
+}
+
+/// One memory waiting for its embedding row.
+struct PendingEmbedding {
+    memory_id: String,
+    content_hash: String,
+    text: String,
+}
+
+/// Embed a batch, persist the vectors and clear their dirty rows.
+///
+/// Runs inside the caller's transaction: a failure rolls the whole pass back,
+/// so an interrupted job leaves no half-embedded state behind.
+fn flush_embeddings(
+    conn: &Connection,
+    embedder: &dyn Embedder,
+    ann: Option<&crate::ann::AssignmentContext>,
+    model: &str,
+    now: &str,
+    pending: &mut Vec<PendingEmbedding>,
+    report: &mut IndexReport,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let texts: Vec<&str> = pending.iter().map(|item| item.text.as_str()).collect();
+    let vectors = embedder.embed_batch(&texts);
+    if vectors.len() != pending.len() {
+        return Err(KhemnoraError::Invalid(format!(
+            "embedder returned {} vectors for {} documents",
+            vectors.len(),
+            pending.len()
+        )));
+    }
+    for (item, mut vector) in pending.drain(..).zip(vectors) {
+        if vector.len() != embedder.dimensions() {
+            return Err(KhemnoraError::Invalid(format!(
+                "embedder returned {} dimensions, expected {}",
+                vector.len(),
+                embedder.dimensions()
+            )));
+        }
+        // The trait contract says normalized; enforce it so stored vectors
+        // always satisfy the cosine/ANN invariants.
+        l2_normalize(&mut vector);
+        let bytes = encode_vector(&vector);
+        conn.execute(
+            "INSERT INTO memory_embeddings \
+                 (memory_id, model, dim, vector, content_hash, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(memory_id, model) DO UPDATE SET \
+                 dim = excluded.dim, \
+                 vector = excluded.vector, \
+                 content_hash = excluded.content_hash, \
+                 updated_at = excluded.updated_at",
+            params![
+                item.memory_id,
+                model,
+                embedder.dimensions() as i64,
+                bytes,
+                item.content_hash,
+                now,
+            ],
+        )?;
+        // The embedding row must exist first: the assignment has a
+        // composite foreign key to it.
+        if let Some(context) = ann {
+            context.assign(conn, &item.memory_id, &vector)?;
+        }
+        conn.execute(
+            "DELETE FROM index_dirty WHERE memory_id = ?1",
+            [&item.memory_id],
+        )?;
+        report.embeddings_updated += 1;
+    }
+    Ok(())
 }
 
 /// Stable digest of everything this module indexes for one memory: kind,
@@ -321,7 +521,7 @@ fn push_field(text: &mut String, field: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedding::HashingEmbedder;
+    use crate::embedding::{Embedder, HashingEmbedder};
     use crate::models::{MemoryKind, MemoryPatch, NewMemory};
 
     fn store() -> Store {
@@ -628,5 +828,161 @@ mod tests {
         assert!(stored_content.starts_with("จด ดจ จำ"), "{stored_content}");
         assert!(stored_content.contains("memory persists across sessions"));
         assert_eq!(stored_tags, "");
+    }
+
+    #[test]
+    fn embedding_status_tracks_pending_work_and_model_changes() {
+        let mut store = store();
+        create(&mut store, "first memory");
+        create(&mut store, "second memory");
+        let small = HashingEmbedder::new(128);
+
+        let before = store.embedding_status(&small).unwrap();
+        assert_eq!(before.memories, 2);
+        assert_eq!(before.embedded, 0);
+        assert_eq!(before.pending, 2);
+        assert!(before.model_changed);
+
+        store.reindex(&small).unwrap();
+        let after = store.embedding_status(&small).unwrap();
+        assert_eq!(after.embedded, 2);
+        assert_eq!(after.pending, 0);
+        assert!(!after.model_changed);
+        assert_eq!(after.active_model.as_deref(), Some(small.model_id()));
+        assert_eq!(after.stored_models.len(), 1);
+
+        // Another model is pending, not mixed into the active vectors.
+        let default = HashingEmbedder::default();
+        let switched = store.embedding_status(&default).unwrap();
+        assert!(switched.model_changed);
+        assert_eq!(switched.pending, 2);
+        assert_eq!(switched.stored_models.len(), 1);
+    }
+
+    #[test]
+    fn rebuild_keeps_other_models_vectors() {
+        let mut store = store();
+        create(&mut store, "first memory");
+        create(&mut store, "second memory");
+        let default = HashingEmbedder::default();
+        let small = HashingEmbedder::new(128);
+        store.reindex(&default).unwrap();
+        store.reindex(&small).unwrap();
+        assert_eq!(count(&store, "memory_embeddings"), 4);
+
+        store.rebuild_index(&small).unwrap();
+        assert_eq!(count(&store, "memory_embeddings"), 4);
+        let default_rows = embedding_rows(&store)
+            .into_iter()
+            .filter(|row| row.1 == default.model_id())
+            .count();
+        assert_eq!(default_rows, 2);
+    }
+
+    #[test]
+    fn prune_removes_inactive_models() {
+        let mut store = store();
+        create(&mut store, "first memory");
+        let default = HashingEmbedder::default();
+        let small = HashingEmbedder::new(128);
+        store.reindex(&default).unwrap();
+        store.reindex(&small).unwrap();
+        assert_eq!(count(&store, "memory_embeddings"), 2);
+
+        let removed = store.prune_embeddings(small.model_id()).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(count(&store, "memory_embeddings"), 1);
+        let remaining = embedding_rows(&store);
+        assert!(remaining.iter().all(|row| row.1 == small.model_id()));
+    }
+
+    /// Fails on the first batch by returning the wrong number of vectors.
+    #[derive(Debug)]
+    struct FailingEmbedder;
+
+    impl Embedder for FailingEmbedder {
+        fn model_id(&self) -> &str {
+            "failing-model"
+        }
+        fn dimensions(&self) -> usize {
+            16
+        }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            vec![0.0; 16]
+        }
+        fn embed_batch(&self, _texts: &[&str]) -> Vec<Vec<f32>> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn interrupted_embedding_pass_rolls_back_and_resumes() {
+        let mut store = store();
+        create(&mut store, "first memory");
+        create(&mut store, "second memory");
+
+        let error = store.reindex(&FailingEmbedder).unwrap_err();
+        assert!(error.to_string().contains("returned 0 vectors"), "{error}");
+        // The transaction rolled back: nothing half-embedded, dirty rows intact.
+        assert_eq!(count(&store, "memory_embeddings"), 0);
+        let dirty: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM index_dirty", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(dirty, 2);
+
+        // A working embedder picks up exactly the same work.
+        let report = store.reindex(&HashingEmbedder::default()).unwrap();
+        assert_eq!(report.embeddings_updated, 2);
+        assert_eq!(count(&store, "memory_embeddings"), 2);
+    }
+
+    /// Records how the index calls the embedder.
+    #[derive(Debug)]
+    struct RecordingEmbedder {
+        inner: HashingEmbedder,
+        batches: std::sync::atomic::AtomicUsize,
+        max_batch: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Embedder for RecordingEmbedder {
+        fn model_id(&self) -> &str {
+            self.inner.model_id()
+        }
+        fn dimensions(&self) -> usize {
+            self.inner.dimensions()
+        }
+        fn embed(&self, text: &str) -> Vec<f32> {
+            self.inner.embed(text)
+        }
+        fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+            self.batches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.max_batch
+                .fetch_max(texts.len(), std::sync::atomic::Ordering::SeqCst);
+            texts.iter().map(|text| self.inner.embed(text)).collect()
+        }
+    }
+
+    #[test]
+    fn indexing_embeds_in_batches() {
+        let mut store = store();
+        for index in 0..3 {
+            create(&mut store, &format!("memory {index}"));
+        }
+        let embedder = RecordingEmbedder {
+            inner: HashingEmbedder::default(),
+            batches: std::sync::atomic::AtomicUsize::new(0),
+            max_batch: std::sync::atomic::AtomicUsize::new(0),
+        };
+        store.reindex(&embedder).unwrap();
+        assert_eq!(
+            embedder.batches.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            embedder.max_batch.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
     }
 }

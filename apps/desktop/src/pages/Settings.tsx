@@ -5,6 +5,7 @@ import iconUrl from "../assets/khemnora-icon.svg";
 import type {
   AppConfig,
   DownloadProgress,
+  EmbeddingInfo,
   IndexReport,
   SystemDiagnostics,
   UpdateChannel,
@@ -114,6 +115,12 @@ export default function Settings() {
   const [report, setReport] = useState<IndexReport | null>(null);
   const [reindexError, setReindexError] = useState<string | null>(null);
 
+  const [embedding, setEmbedding] = useState<EmbeddingInfo | null>(null);
+  const [modelPath, setModelPath] = useState("");
+  const [configuringModel, setConfiguringModel] = useState(false);
+  const [embeddingError, setEmbeddingError] = useState<string | null>(null);
+  const [embeddingNotice, setEmbeddingNotice] = useState<string | null>(null);
+
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
@@ -138,6 +145,23 @@ export default function Settings() {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // The embedding status can load a local model on first call, so it is
+  // fetched once for the page rather than polled.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .embeddingInfo()
+      .then((info) => {
+        if (!cancelled) setEmbedding(info);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setEmbeddingError(String(err));
       });
     return () => {
       cancelled = true;
@@ -190,10 +214,29 @@ export default function Settings() {
     setReport(null);
     try {
       setReport(await api.reindex(kind === "rebuild"));
+      setEmbedding(await api.embeddingInfo());
     } catch (err) {
       setReindexError(String(err));
     } finally {
       setReindexing(null);
+    }
+  }
+
+  async function configureModel() {
+    const path = modelPath.trim();
+    if (!path) return;
+    setConfiguringModel(true);
+    setEmbeddingError(null);
+    setEmbeddingNotice(null);
+    try {
+      setReport(await api.embeddingConfigure(path));
+      setEmbedding(await api.embeddingInfo());
+      setEmbeddingNotice(t("settings.embedding.installed"));
+      setModelPath("");
+    } catch (err) {
+      setEmbeddingError(String(err));
+    } finally {
+      setConfiguringModel(false);
     }
   }
 
@@ -266,7 +309,7 @@ export default function Settings() {
                       <div className="about-name">KHEMNORA</div>
                       <div className="muted">{t("app.brandSub")}</div>
                       <div className="muted small">
-                        v{appVersion ?? "0.2.1"} · MIT
+                        v{appVersion ?? "0.2.2"} · MIT
                       </div>
                       <p className="muted small">
                         {t("settings.about.description")}
@@ -444,6 +487,72 @@ export default function Settings() {
                     </div>
                   ) : null}
                 </Card>
+
+                <Card title={t("settings.embedding.title")}>
+                  <p className="muted">{t("settings.embedding.description")}</p>
+                  {embedding ? (
+                    <>
+                      <dl className="kv">
+                        <dt>{t("settings.embedding.provider")}</dt>
+                        <dd>
+                          <Badge
+                            tone={
+                              embedding.status.provider === "neural" ? "good" : "neutral"
+                            }
+                          >
+                            {embedding.status.provider === "neural"
+                              ? t("settings.embedding.neural")
+                              : t("settings.embedding.hashing")}
+                          </Badge>
+                        </dd>
+                        <dt>{t("settings.embedding.model")}</dt>
+                        <dd className="mono">{embedding.status.model}</dd>
+                        <dt>{t("settings.embedding.dimensions")}</dt>
+                        <dd>{embedding.status.dimensions}</dd>
+                        <dt>{t("settings.embedding.vectors")}</dt>
+                        <dd>
+                          {t("settings.embedding.vectorsValue", {
+                            embedded: embedding.status.embedded,
+                            pending: embedding.status.pending,
+                          })}
+                        </dd>
+                      </dl>
+                      {embedding.fallback ? (
+                        <p className="muted small">{embedding.fallback}</p>
+                      ) : null}
+                      {embedding.status.model_changed ? (
+                        <Badge tone="warn">{t("settings.embedding.changed")}</Badge>
+                      ) : null}
+                      <Field label={t("settings.embedding.pathLabel")}>
+                        <input
+                          value={modelPath}
+                          onChange={(event) => setModelPath(event.target.value)}
+                          placeholder={t("settings.embedding.pathPlaceholder")}
+                          spellCheck={false}
+                        />
+                      </Field>
+                      <div className="pill-row">
+                        <Button
+                          onClick={configureModel}
+                          disabled={!modelPath.trim() || configuringModel}
+                        >
+                          {configuringModel
+                            ? t("settings.embedding.installing")
+                            : t("settings.embedding.install")}
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <Loading />
+                  )}
+                  {embeddingError ? <ErrorBanner message={embeddingError} /> : null}
+                  {embeddingNotice ? (
+                    <p className="muted small" role="status">
+                      {embeddingNotice}
+                    </p>
+                  ) : null}
+                  <p className="muted small">{t("settings.embedding.hint")}</p>
+                </Card>
               </>
             ) : null}
 
@@ -530,7 +639,7 @@ export default function Settings() {
                 <dl className="kv">
                   <dt>{t("settings.updates.currentVersion")}</dt>
                   <dd>
-                    <Badge tone="neutral">v{appVersion ?? "0.2.1"}</Badge>
+                    <Badge tone="neutral">v{appVersion ?? "0.2.2"}</Badge>
                   </dd>
                 </dl>
                 <div className="filter-row">
@@ -693,7 +802,7 @@ export default function Settings() {
                     <dt>{t("settings.vault.database")}</dt>
                     <dd className="mono">{vault.databasePath}</dd>
                     <dt>{t("health.version")}</dt>
-                    <dd>v{appVersion ?? "0.2.1"}</dd>
+                    <dd>v{appVersion ?? "0.2.2"}</dd>
                   </dl>
                 </Card>
                 <HealthPanel />

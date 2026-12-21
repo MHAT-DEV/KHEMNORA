@@ -87,6 +87,23 @@ export const settings = {
   "settings.index.fts": "{count} FTS updated",
   "settings.index.embeddings": "{count} embeddings updated",
 
+  "settings.embedding.title": "Embedding model",
+  "settings.embedding.description": "Local semantic search provider. Models stay on this machine; nothing is uploaded.",
+  "settings.embedding.provider": "Provider",
+  "settings.embedding.neural": "Neural (GGUF)",
+  "settings.embedding.hashing": "Lexical hashing",
+  "settings.embedding.model": "Model",
+  "settings.embedding.dimensions": "Dimensions",
+  "settings.embedding.vectors": "Vectors",
+  "settings.embedding.vectorsValue": "{embedded} embedded, {pending} pending",
+  "settings.embedding.changed": "The model changed; rebuild the index to finish switching.",
+  "settings.embedding.pathLabel": "GGUF model file",
+  "settings.embedding.pathPlaceholder": "C:\\models\\multilingual-e5-small.gguf",
+  "settings.embedding.install": "Install and use",
+  "settings.embedding.installing": "Embedding…",
+  "settings.embedding.installed": "Model installed and vault embedded.",
+  "settings.embedding.hint": "Download models with the CLI (`khem embeddings pull`) or choose a local GGUF file. Thai semantic search needs a multilingual model.",
+
   "settings.apiKeys.title": "API keys",
   "settings.apiKeys.description": "Provider API keys are read from the environment at startup. They are never displayed here and are not stored in the vault.",
 

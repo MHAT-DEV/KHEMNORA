@@ -16,13 +16,14 @@ use khemnora_core::organization::{
     CollectionPatch, MembershipView, SavedView, Space, SpaceDeletion, SpacePatch, TagUsage,
 };
 use khemnora_core::{
-    AssembledContext, AuditEntry, Config, ContextProfile, ContextRequest, Document, Entity,
-    GraphNeighborhood, HandoffPackage, HandoffRequest, HashingEmbedder, HeuristicTokenizer,
-    IndexReport, KhemnoraError, Memory, MemoryFilter, MemoryKind, MemoryPatch, MemoryRevision,
-    MemorySource, NewDocument, NewMemory, Relationship, RetrievalQuery, RetrievalResult, Stats,
-    Store, VerificationStatus,
+    AssembledContext, AuditEntry, Config, ContextProfile, ContextRequest, Document, Embedder,
+    EmbeddingPlan, EmbeddingStatus, Entity, GraphNeighborhood, HandoffPackage, HandoffRequest,
+    HeuristicTokenizer, IndexReport, KhemnoraError, LoadedEmbedder, Memory, MemoryFilter,
+    MemoryKind, MemoryPatch, MemoryRevision, MemorySource, NewDocument, NewMemory, Relationship,
+    RetrievalQuery, RetrievalResult, SearchMode, Stats, Store, VerificationStatus,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 /// Actor recorded for every write that originates in the desktop UI.
 pub const DESKTOP_ACTOR: &str = "desktop";
@@ -50,6 +51,12 @@ pub struct AppConfig {
     pub vault_dir: String,
     pub ai_configured: bool,
     pub ai_model: Option<String>,
+    /// Configured embedding provider: neural, hashing or auto.
+    pub embedding_provider: String,
+    /// Model name or file stem.
+    pub embedding_model: String,
+    /// True when a local model file exists and will be used.
+    pub embedding_installed: bool,
 }
 
 /// A memory together with its evidence sources and revision history.
@@ -115,6 +122,11 @@ pub struct SearchArgs {
     pub include_sources: bool,
     pub rerank: bool,
     pub limit: usize,
+    /// hybrid, lexical or semantic.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub min_similarity: Option<f64>,
 }
 
 /// `TimelineArgs` from `types.ts`.
@@ -307,6 +319,44 @@ fn path_string(path: &Path) -> String {
 
 // ---------------------------------------------------------------- vault
 
+/// Embedding health shown in Settings and search diagnostics.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingInfo {
+    pub configured_provider: String,
+    pub configured_model: String,
+    pub model_path: Option<String>,
+    pub installed: bool,
+    pub fallback: Option<String>,
+    pub status: EmbeddingStatus,
+}
+
+/// Lazily loaded embedding provider for one vault session.
+///
+/// Loading an 80 MB model on every command would make the desktop sluggish,
+/// so the first operation that needs vectors pays the cost once.
+struct EmbeddingRuntime {
+    plan: EmbeddingPlan,
+    loaded: OnceLock<LoadedEmbedder>,
+}
+
+impl EmbeddingRuntime {
+    fn new(config: &Config) -> Self {
+        Self {
+            plan: EmbeddingPlan::resolve(config),
+            loaded: OnceLock::new(),
+        }
+    }
+
+    fn loaded(&self) -> &LoadedEmbedder {
+        self.loaded.get_or_init(|| self.plan.load())
+    }
+
+    fn embedder(&self) -> &dyn Embedder {
+        self.loaded().as_ref()
+    }
+}
+
 /// One opened vault: its configuration and authoritative store.
 pub struct VaultState {
     pub config: Config,
@@ -314,6 +364,7 @@ pub struct VaultState {
     /// Unlocked key material when the vault is encrypted. Never exposed across
     /// the Tauri boundary; used for audit verification and vault diagnostics.
     pub vault: Option<khemnora_core::vault::Vault>,
+    embeddings: EmbeddingRuntime,
 }
 
 impl VaultState {
@@ -325,10 +376,12 @@ impl VaultState {
         // KHEMNORA_MASTER_KEY; plaintext vaults keep opening unchanged.
         let (mut store, vault) = khemnora_core::vault::open_session(&config)?;
         store.migrate()?;
+        let embeddings = EmbeddingRuntime::new(&config);
         Ok(Self {
             config,
             store,
             vault,
+            embeddings,
         })
     }
 
@@ -367,11 +420,79 @@ impl VaultState {
 
     /// Safe configuration view: never includes an API key.
     pub fn app_config(&self) -> AppConfig {
+        let plan = EmbeddingPlan::resolve(&self.config);
         AppConfig {
             vault_dir: path_string(&self.config.vault_dir),
             ai_configured: self.config.ai.is_some(),
             ai_model: self.config.ai.as_ref().map(|ai| ai.model.clone()),
+            embedding_provider: plan.provider.as_str().to_string(),
+            embedding_model: plan.model.clone(),
+            embedding_installed: plan
+                .model_path
+                .as_ref()
+                .map(|path| path.is_file())
+                .unwrap_or(false),
         }
+    }
+
+    /// Embedding provider, model file and stored vector health.
+    pub fn embedding_info(&self) -> Result<EmbeddingInfo, KhemnoraError> {
+        let loaded = self.embeddings.loaded();
+        let status = self.store.embedding_status(loaded.as_ref())?;
+        Ok(EmbeddingInfo {
+            configured_provider: self.embeddings.plan.provider.as_str().to_string(),
+            configured_model: self.embeddings.plan.model.clone(),
+            model_path: self
+                .embeddings
+                .plan
+                .model_path
+                .as_ref()
+                .map(|path| path_string(path)),
+            installed: self
+                .embeddings
+                .plan
+                .model_path
+                .as_ref()
+                .map(|path| path.is_file())
+                .unwrap_or(false),
+            fallback: loaded.fallback.clone(),
+            status,
+        })
+    }
+
+    /// Install and select a GGUF model, then re-embed the vault.
+    pub fn embedding_configure(&mut self, path: &str) -> Result<IndexReport, KhemnoraError> {
+        use khemnora_core::embedding_model::{configure_model, known_model};
+        let source = std::path::Path::new(path);
+        if !source.is_file() {
+            return Err(KhemnoraError::NotFound(format!("model file {path}")));
+        }
+        let spec = known_model(
+            source
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .as_deref()
+                .unwrap_or(""),
+        );
+        let mut updated = self.config.clone();
+        configure_model(&mut updated, source, spec)?;
+        let plan = EmbeddingPlan::resolve(&updated);
+        let loaded = plan.load();
+        if let Some(reason) = &loaded.fallback {
+            return Err(KhemnoraError::Provider(format!(
+                "model did not load: {reason}"
+            )));
+        }
+        updated.save()?;
+        self.config = updated;
+        self.embeddings = EmbeddingRuntime::new(&self.config);
+        let report = self.store.reindex(self.embeddings.embedder())?;
+        Ok(report)
+    }
+
+    /// Drop and rebuild the active model's vectors.
+    pub fn embedding_rebuild(&mut self) -> Result<IndexReport, KhemnoraError> {
+        self.store.rebuild_index(self.embeddings.embedder())
     }
 
     // ------------------------------------------------------------- memories
@@ -408,8 +529,12 @@ impl VaultState {
 
     /// Refresh the derived index, then run hybrid retrieval.
     pub fn search(&mut self, args: SearchArgs) -> Result<RetrievalResult, KhemnoraError> {
-        let embedder = HashingEmbedder::default();
-        self.store.reindex(&embedder)?;
+        let mode = args
+            .mode
+            .as_deref()
+            .and_then(SearchMode::parse)
+            .unwrap_or_default();
+        self.store.reindex(self.embeddings.embedder())?;
         self.store.hybrid_search(
             &RetrievalQuery {
                 text: args.text,
@@ -427,8 +552,12 @@ impl VaultState {
                 limit: args.limit,
                 candidate_pool: SEARCH_CANDIDATE_POOL,
                 use_ann: true,
+                mode,
+                min_similarity: args
+                    .min_similarity
+                    .or(Some(self.embeddings.plan.min_similarity).filter(|value| *value > 0.0)),
             },
-            &embedder,
+            self.embeddings.embedder(),
         )
     }
 
@@ -568,7 +697,7 @@ impl VaultState {
         args: ContextArgs,
     ) -> Result<AssembledContext, KhemnoraError> {
         // Keep the derived index fresh before retrieval.
-        self.reindex(false)?;
+        self.store.reindex(self.embeddings.embedder())?;
         let mut request = ContextRequest::new(args.task);
         if let Some(raw) = args.profile.as_deref() {
             if !raw.trim().is_empty() {
@@ -585,26 +714,26 @@ impl VaultState {
         request.query.entity_id = args.entity_id;
         request.include_sources = args.include_sources;
         self.store
-            .assemble_context(&request, &HeuristicTokenizer, &HashingEmbedder::default())
+            .assemble_context(&request, &HeuristicTokenizer, self.embeddings.embedder())
     }
 
     pub fn build_handoff(&mut self, args: HandoffArgs) -> Result<HandoffPackage, KhemnoraError> {
         // Keep the derived index fresh before retrieval.
-        self.reindex(false)?;
+        self.store.reindex(self.embeddings.embedder())?;
         let mut request = HandoffRequest::new(args.task).with_budget(args.budget);
         request.max_items = args.max_items;
         self.store
-            .build_handoff(&request, &HeuristicTokenizer, &HashingEmbedder::default())
+            .build_handoff(&request, &HeuristicTokenizer, self.embeddings.embedder())
     }
 
     // --------------------------------------------------------------- index
 
     pub fn reindex(&mut self, rebuild: bool) -> Result<IndexReport, KhemnoraError> {
-        let embedder = HashingEmbedder::default();
+        let embedder = self.embeddings.embedder();
         if rebuild {
-            self.store.rebuild_index(&embedder)
+            self.store.rebuild_index(embedder)
         } else {
-            self.store.reindex(&embedder)
+            self.store.reindex(embedder)
         }
     }
 
@@ -818,6 +947,16 @@ mod tests {
     }
 
     #[test]
+    fn embedding_info_reports_the_lexical_fallback() {
+        let (_dir, vault) = test_vault();
+        let info = vault.embedding_info().expect("embedding info");
+        assert_eq!(info.status.provider, "hashing");
+        assert_eq!(info.status.dimensions, 256);
+        assert!(!info.installed);
+        assert!(info.status.stored_models.is_empty());
+    }
+
+    #[test]
     fn vault_lifecycle_round_trip() {
         let (_dir, mut vault) = test_vault();
 
@@ -866,6 +1005,8 @@ mod tests {
                 include_sources: true,
                 rerank: true,
                 limit: 10,
+                mode: None,
+                min_similarity: None,
             })
             .expect("search");
         assert!(result.hits.iter().any(|hit| hit.memory.id == created.id));
@@ -1105,9 +1246,12 @@ mod tests {
 
         let value = serde_json::to_value(&config).expect("serialize app config");
         let object = value.as_object().expect("object");
-        assert_eq!(object.len(), 3);
+        assert_eq!(object.len(), 6);
         assert!(object.get("vaultDir").is_some());
         assert!(object.get("aiConfigured").is_some());
+        assert!(object.get("embeddingProvider").is_some());
+        assert!(object.get("embeddingModel").is_some());
+        assert!(object.get("embeddingInstalled").is_some());
         assert_eq!(
             object.get("aiModel").and_then(|model| model.as_str()),
             Some("local-model")

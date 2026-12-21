@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::embedding_model::EmbeddingConfig;
 use crate::error::{KhemnoraError, Result};
 
 pub const CONFIG_FILE_NAME: &str = "config.toml";
@@ -19,6 +20,9 @@ pub struct Config {
     /// Optional AI provider settings. Credentials are never stored here.
     #[serde(default)]
     pub ai: Option<AiConfig>,
+    /// Local embedding provider settings. Absent means automatic selection.
+    #[serde(default)]
+    pub embedding: EmbeddingConfig,
 }
 
 /// Optional OpenAI-compatible AI provider configuration.
@@ -79,6 +83,7 @@ impl Config {
                 vault_dir,
                 default_actor: default_actor(),
                 ai: None,
+                embedding: EmbeddingConfig::default(),
             })
         }
     }

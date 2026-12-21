@@ -1,9 +1,15 @@
 //! Local embedding support.
 //!
-//! KHEMNORA ships a deterministic, offline embedder based on feature hashing
-//! over word tokens and character trigrams. It requires no model download and
-//! no network access. The [`Embedder`] trait lets later phases plug in neural
-//! or provider-backed embedders without changing the index or retrieval code.
+//! KHEMNORA ships two local providers behind one [`Embedder`] trait:
+//!
+//! - [`HashingEmbedder`]: deterministic feature hashing over word tokens and
+//!   character trigrams. No model, no download, works for every script.
+//! - `NeuralEmbedder` (feature `neural`): real transformer embeddings from a
+//!   local GGUF model through llama.cpp. No network access at inference time.
+//!
+//! The trait is the provider seam: indexing, ANN and retrieval never care
+//! which implementation produced a vector, only that `model_id` identifies it
+//! and the vectors are L2-normalized.
 
 use std::fmt::Debug;
 
@@ -15,9 +21,27 @@ pub trait Embedder: Debug + Send + Sync {
 
     fn dimensions(&self) -> usize;
 
-    /// Embed text. Implementations should return an L2-normalized vector of
-    /// exactly [`Embedder::dimensions`] elements.
+    /// Embed a document for storage. Implementations should return an
+    /// L2-normalized vector of exactly [`Embedder::dimensions`] elements.
     fn embed(&self, text: &str) -> Vec<f32>;
+
+    /// Embed a search query. Defaults to [`Embedder::embed`]; asymmetric
+    /// models (for example E5 and Nomic) override it to add their query
+    /// instruction prefix.
+    fn embed_query(&self, text: &str) -> Vec<f32> {
+        self.embed(text)
+    }
+
+    /// Embed several documents. The default is a plain loop; providers with
+    /// batching support override it.
+    fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        texts.iter().map(|text| self.embed(text)).collect()
+    }
+
+    /// True for learned/neural providers. Diagnostics only.
+    fn is_neural(&self) -> bool {
+        false
+    }
 }
 
 /// Deterministic hashing embedder: word tokens plus character trigrams are

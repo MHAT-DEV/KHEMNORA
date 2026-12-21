@@ -1,9 +1,9 @@
-# KHEMNORA 0.2.1 - Known Limitations
+# KHEMNORA 0.2.2 - Known Limitations
 
-Honest limits of the 0.2.1 release (schema version 8 after the KHEMNORA
-Evolution organization migration), observed or documented in this repository
-as of 2026-12-21. The desktop application is
-release-verified on Windows x64 only; Linux x64 ships the CLI.
+Honest limits of the 0.2.2 release (schema version 8; the embedding work adds
+no schema migration), observed or documented in this repository as of
+2026-12-21. The desktop application is release-verified on Windows x64 only;
+Linux x64 ships the CLI.
 
 ## Encryption and keys
 
@@ -34,19 +34,32 @@ release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Retrieval and embeddings
 
-- Embeddings are **lexical feature hashing** (`HashingEmbedder`: hashed words and
-  character trigrams), not neural semantic embeddings. Paraphrases with no
-  shared vocabulary may not be retrieved through the vector channel. The
-  `Embedder` trait is the provider seam, but no neural embedding provider is
-  wired in.
-- There is **no neural embedding model**. Dense vector search uses lexical
-  feature hashing; latency grows with vault size. The ANN index is opt-in and
-  off by default (see below). The Phase 9/10 harness measures the actual cost
-  rather than extrapolating.
+- Neural embeddings are now available (`NeuralEmbedder`, local GGUF inference
+  through llama.cpp), but **no model weights are bundled**. Without an
+  installed model, `auto` keeps the lexical feature-hashing provider, so an
+  upgraded vault behaves exactly as in 0.2.1 until a model is added.
+- The curated `nomic-embed-text-v1.5` model is **English-first**. Measured Thai
+  semantic ranking was weaker than Thai lexical ranking; Thai meaning-based
+  search needs a multilingual GGUF model (for example multilingual-e5-small).
+  Mixed Thai/English retrieval stays usable because the hybrid mode keeps the
+  FTS bigram channel.
+- Model download from Hugging Face was **not executed** in the release
+  environment: the host blocks huggingface.co. Manual installation from a local
+  GGUF file, the offline fallback and the indexing lifecycle were tested.
+- GPU offload is a compile-time feature (`cuda`, `vulkan`, `metal`) plus
+  `gpu_layers`. It was **not built or measured** for this release; the CPU path
+  is what the measurements cover.
+- One llama.cpp context is shared per process, so embedding calls are
+  serialized. The first operation in a process pays the model load cost.
+- Input longer than the token window (512 by default) is truncated at the head.
+- Dense exact search still scans the bounded candidate set; the ANN index
+  remains opt-in and off by default (see below). The Phase 9/10 harness measures
+  the actual cost rather than extrapolating.
 - FTS5 uses the `unicode61` tokenizer. Thai, Chinese, Japanese and Korean runs
   are bigram-expanded in the index and in queries, so substrings can match
   without a dictionary; this is not linguistic segmentation and can produce
-  false positives.
+  false positives. English function words are dropped from the MATCH
+  expression unless the whole query is stopwords.
 - Graph-enhanced search expands through entities of top hits. Entity
   resolution is exact/alias based: ambiguous matches are an error, not a guess.
 - Contradiction detection is advisory and heuristic; candidates require human

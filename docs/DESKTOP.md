@@ -41,10 +41,12 @@ Navigation follows user goals, not internal modules:
 - **Home** - overview, search readiness, quick actions, recent activity.
 - **Knowledge** - memories, spaces (spaces, collections, memberships, tags,
   saved views), documents and projects.
-- **Search** - knowledge discovery and the context builder.
+- **Search** - knowledge discovery with hybrid, keyword-only or meaning-only
+  modes, and the context builder.
 - **Connections** - entities and their relationships.
 - **Activity** - recent changes and the audit log.
-- **Settings** - General, Language & appearance, Knowledge storage, Security &
+- **Settings** - General, Language & appearance, Knowledge storage (including
+  the local embedding provider, model status and vector rebuild), Security &
   encryption, Backup & recovery, Updates, External AI connections, Advanced &
   diagnostics.
 

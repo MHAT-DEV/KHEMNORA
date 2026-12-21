@@ -1,7 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useEventVersion } from "../events";
-import type { MemoryKind, RetrievalResult, SearchArgs, VerificationStatus } from "../types";
+import type {
+  MemoryKind,
+  RetrievalResult,
+  SearchArgs,
+  SearchMode,
+  VerificationStatus,
+} from "../types";
 import {
   Badge,
   Button,
@@ -40,6 +46,7 @@ const VERIFICATIONS: VerificationStatus[] = [
 export default function SearchExplorer() {
   const { t, tp, date } = useI18n();
   const [text, setText] = useState("");
+  const [mode, setMode] = useState<SearchMode>("hybrid");
   const [kind, setKind] = useState<MemoryKind | "">("");
   const [verification, setVerification] = useState<VerificationStatus | "">("");
   const [tag, setTag] = useState("");
@@ -96,11 +103,13 @@ export default function SearchExplorer() {
       includeSources,
       rerank,
       limit: safeLimit,
+      mode,
     });
   }
 
   function reset() {
     setText("");
+    setMode("hybrid");
     setKind("");
     setVerification("");
     setTag("");
@@ -136,6 +145,16 @@ export default function SearchExplorer() {
             />
           </Field>
           <div className="toolbar">
+            <Field label={t("search.mode")}>
+              <select
+                value={mode}
+                onChange={(event) => setMode(event.target.value as SearchMode)}
+              >
+                <option value="hybrid">{t("search.mode.hybrid")}</option>
+                <option value="lexical">{t("search.mode.lexical")}</option>
+                <option value="semantic">{t("search.mode.semantic")}</option>
+              </select>
+            </Field>
             <Field label={t("common.kind")}>
               <select
                 value={kind}

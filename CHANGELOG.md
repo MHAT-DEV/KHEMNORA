@@ -4,6 +4,63 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.2.2] - 2026-12-21
+
+Neural embeddings and semantic retrieval. No database schema change; existing
+vaults open unchanged.
+
+### Added
+
+- `NeuralEmbedder`: real transformer embeddings from a local GGUF model through
+  llama.cpp. CPU inference with optional GPU backend features, batch inference,
+  L2-normalized output, query/document instruction prefixes and a bounded token
+  window. No cloud API and no telemetry.
+- Model registry and provider selection in configuration (`auto`, `neural`,
+  `hashing`), model identity (file name, width, content fingerprint) and a
+  model directory under the vault.
+- Embedding lifecycle: per-model vector rows, model-change detection,
+  incremental re-embedding by content hash, batched indexing, embedding status
+  (embedded, pending, dirty, stored models) and explicit pruning of inactive
+  vectors.
+- CLI: `khem embeddings status|models|init|pull|rebuild|prune`, plus
+  `--mode hybrid|lexical|semantic` and `--min-similarity` on search.
+- Desktop: embedding status card in Settings, local GGUF installation and a
+  rebuild action; search mode selector on the Search page.
+- MCP: the configured embedder is used by search and indexing tools; search
+  results carry the embedding provider, model and dimensions, and per-hit
+  vector/graph scores.
+
+### Changed
+
+- Reciprocal rank fusion down-weights the lexical channel (0.6) relative to
+  dense, graph and cue channels, and English function words are dropped from
+  FTS expressions unless the whole query is stopwords.
+- Rebuilding the index now replaces only the active model's vectors; other
+  models remain available as a rollback path.
+- `RetrievalQuery` gained `mode` and `min_similarity`; `Embedder` gained
+  default `embed_query`, `embed_batch` and `is_neural` methods.
+- MCP `serve_stdio_*` entry points take the embedding provider explicitly.
+
+### Tests
+
+- Real-model harness (`KHEMNORA_TEST_MODEL`): determinism, unit norm, batch
+  equivalence, semantic similarity and Thai/mixed-text safety.
+- Index lifecycle: model switching preserves old vectors, rebuild is scoped,
+  pruning is explicit, an interrupted embedding pass rolls back and resumes,
+  and indexing uses the batch API.
+- Retrieval: search-mode channel selection, similarity floor, query-side
+  embedding and stopword handling.
+- Retrieval-quality benchmark over 20 labelled memories and 12 English/Thai
+  queries; results are recorded in `docs/EMBEDDINGS.md`.
+
+### Known limitations
+
+- No model weights are bundled. Nomic v1.5 is English-first; Thai semantic
+  search needs a multilingual model.
+- The Hugging Face download path was not exercised in the release environment;
+  manual local installation was.
+- GPU offload was not built or measured in this release.
+
 ## [0.2.1] - 2026-12-20
 
 Desktop feature accessibility patch. Existing 0.2.0 tags and release artifacts

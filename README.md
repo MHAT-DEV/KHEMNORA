@@ -57,6 +57,17 @@ proposes dense candidates inside the same filtered scope; the final dense score
 is exact, and a missing, stale, incompatible or corrupt index falls back to the
 exact scan.
 
+### Local neural embeddings
+
+Dense vectors can come from a real transformer running fully offline: any GGUF
+embedding model is loaded through llama.cpp on the CPU (optional GPU features),
+with no cloud API and no telemetry. Model identity, dimensions and a content
+fingerprint are stored beside every vector, so switching models never mixes
+incompatible vectors and never deletes the previous set. Search modes select
+`hybrid`, `lexical` or `semantic` channels. See
+[`docs/EMBEDDINGS.md`](docs/EMBEDDINGS.md) for model choices, licenses,
+installation and measured retrieval quality.
+
 ### Context and handoff
 
 Task-aware, budgeted context assembly with progressive retrieval,
@@ -224,6 +235,10 @@ a system SQLite. Vault keys fall back to protected key files on Linux; see
 [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md).
 
 ### Build from source
+
+Neural embeddings compile llama.cpp, so the build needs a C++ toolchain with
+CMake and libclang (set `LIBCLANG_PATH` if clang is not on the default search
+path). `cargo build --no-default-features` builds without neural support.
 
 ```powershell
 cargo build --workspace

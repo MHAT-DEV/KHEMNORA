@@ -14,6 +14,7 @@ pub mod context;
 pub mod db;
 pub mod diagnostics;
 pub mod embedding;
+pub mod embedding_model;
 pub mod entity_intelligence;
 pub mod error;
 pub mod evaluation;
@@ -27,6 +28,8 @@ pub mod lifecycle;
 pub mod mcp;
 pub mod migrations;
 pub mod models;
+#[cfg(feature = "neural")]
+pub mod neural;
 pub mod organization;
 pub mod provenance;
 pub mod provider;
@@ -58,6 +61,10 @@ pub use diagnostics::{
     CheckState, ClientSummary, DiagnosticCheck, VaultDiagnostics,
 };
 pub use embedding::{Embedder, HashingEmbedder};
+pub use embedding_model::{
+    EmbeddingConfig, EmbeddingPlan, EmbeddingProvider, InstalledModel, LoadedEmbedder, ModelSpec,
+    KNOWN_MODELS, MODEL_DIR_ENV, MODEL_FILE_ENV,
+};
 pub use entity_intelligence::{
     EntityAliasRecord, EntityCandidate, EntityMatchKind, EntityMergeOutcome, EntityMergeRecord,
     EntityResolution, EntityValidationIssue, MemoryEntityLink,
@@ -69,7 +76,7 @@ pub use evaluation::{
 };
 pub use graph::{normalize_entity_type, normalize_name, normalize_relation_type};
 pub use handoff::{HandoffEvidence, HandoffPackage, HandoffRequest};
-pub use indexing::IndexReport;
+pub use indexing::{EmbeddingStatus, IndexReport, StoredEmbeddingModel};
 pub use intelligence::{
     calibrate_confidence, score_memory, supersede_memory, temporal_state, DecayAction, DecayPolicy,
     DecayRecommendation, EvidenceQuality, MemoryExplanation, MemoryScore, MemorySynthesis,
@@ -100,6 +107,8 @@ pub use models::{
     MemorySource, NewDocument, NewEntity, NewMemory, NewRelationship, Relationship, Stats,
     VerificationStatus,
 };
+#[cfg(feature = "neural")]
+pub use neural::{NeuralConfig, NeuralEmbedder, Pooling};
 pub use provenance::{
     ConsolidationOutcome, DocumentEvidence, EvidenceLineage, MAX_JOB_BATCHES, MAX_JOB_BATCH_SIZE,
 };
@@ -107,7 +116,7 @@ pub use provider::{
     provider_from_config, CompletionRequest, CompletionResponse, LanguageProvider,
     OpenAICompatibleProvider, API_KEY_ENV,
 };
-pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult};
+pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult, SearchMode};
 pub use security::{resolve_within, validate_relative_path, Capability, PermissionPolicy};
 pub use tokens::{estimate, HeuristicTokenizer, TokenEstimate, Tokenizer};
 pub use vault::{

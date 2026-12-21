@@ -1,6 +1,38 @@
 use khemnora_core::embedding::{
     cosine_similarity, decode_vector, encode_vector, Embedder, HashingEmbedder,
 };
+#[cfg(feature = "neural")]
+use khemnora_core::{NeuralConfig, NeuralEmbedder};
+
+/// Optional real-model harness. Set `KHEMNORA_TEST_MODEL` to a GGUF file and
+/// run with `cargo test -p khemnora-core --test embedding -- --ignored`.
+#[cfg(feature = "neural")]
+fn test_model() -> Option<(NeuralEmbedder, String, String)> {
+    let path = std::env::var("KHEMNORA_TEST_MODEL").ok()?;
+    let path = std::path::PathBuf::from(path);
+    if !path.is_file() {
+        return None;
+    }
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let spec = khemnora_core::embedding_model::known_model(&stem);
+    let query_prefix = spec.map(|spec| spec.query_prefix).unwrap_or("");
+    let document_prefix = spec.map(|spec| spec.document_prefix).unwrap_or("");
+    let embedder = NeuralEmbedder::load(
+        &path,
+        &NeuralConfig::default(),
+        query_prefix,
+        document_prefix,
+    )
+    .expect("load test model");
+    Some((
+        embedder,
+        query_prefix.to_string(),
+        document_prefix.to_string(),
+    ))
+}
 
 #[test]
 fn embedding_is_deterministic_and_normalized() {
@@ -61,6 +93,80 @@ fn vector_encoding_roundtrip() {
     let mut padded = bytes.clone();
     padded.extend_from_slice(&[1, 2]);
     assert_eq!(decode_vector(&padded), vector);
+}
+
+#[cfg(feature = "neural")]
+#[test]
+#[ignore = "needs KHEMNORA_TEST_MODEL pointing at a GGUF model"]
+fn neural_embedding_is_normalized_and_repeatable() {
+    let Some((embedder, _, _)) = test_model() else {
+        return;
+    };
+    let first = embedder.embed("KHEMNORA stores knowledge locally");
+    let second = embedder.embed("KHEMNORA stores knowledge locally");
+    assert_eq!(first.len(), embedder.dimensions());
+    assert_eq!(first, second, "CPU inference should be deterministic");
+    let norm: f32 = first.iter().map(|value| value * value).sum::<f32>().sqrt();
+    assert!((norm - 1.0).abs() < 1e-4, "expected unit norm, got {norm}");
+}
+
+#[cfg(feature = "neural")]
+#[test]
+#[ignore = "needs KHEMNORA_TEST_MODEL pointing at a GGUF model"]
+fn neural_batch_matches_single_embeddings() {
+    let Some((embedder, _, _)) = test_model() else {
+        return;
+    };
+    let texts = [
+        "Bangkok is the capital of Thailand",
+        "Rust prevents data races",
+    ];
+    let batch = embedder.embed_batch(&texts);
+    assert_eq!(batch.len(), texts.len());
+    for (text, batched) in texts.iter().zip(batch) {
+        let single = embedder.embed(text);
+        let similarity = cosine_similarity(&single, &batched);
+        assert!(
+            similarity > 0.999,
+            "batch and single embeddings differ: {similarity}"
+        );
+    }
+}
+
+#[cfg(feature = "neural")]
+#[test]
+#[ignore = "needs KHEMNORA_TEST_MODEL pointing at a GGUF model"]
+fn neural_semantic_similarity_beats_unrelated_text() {
+    let Some((embedder, _, _)) = test_model() else {
+        return;
+    };
+    let query = embedder.embed_query("Which city is the capital of Thailand?");
+    let related = embedder.embed("Bangkok is the capital city of Thailand");
+    let unrelated = embedder.embed("Rust ownership prevents data races");
+    let related_score = cosine_similarity(&query, &related);
+    let unrelated_score = cosine_similarity(&query, &unrelated);
+    assert!(
+        related_score > unrelated_score,
+        "related {related_score} should beat unrelated {unrelated_score}"
+    );
+}
+
+#[cfg(feature = "neural")]
+#[test]
+#[ignore = "needs KHEMNORA_TEST_MODEL pointing at a GGUF model"]
+fn neural_thai_and_mixed_text_is_safe() {
+    let Some((embedder, _, _)) = test_model() else {
+        return;
+    };
+    for text in [
+        "กรุงเทพเป็นเมืองหลวงของประเทศไทย",
+        "ใช้ SQLite เก็บความจำถาวร",
+        "",
+    ] {
+        let vector = embedder.embed(text);
+        assert_eq!(vector.len(), embedder.dimensions());
+        assert!(vector.iter().all(|value| value.is_finite()));
+    }
 }
 
 #[test]

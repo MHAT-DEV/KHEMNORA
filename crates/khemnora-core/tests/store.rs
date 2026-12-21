@@ -239,6 +239,7 @@ fn config_roundtrip() {
         vault_dir: dir.path().join("vault"),
         default_actor: "tester".into(),
         ai: None,
+        embedding: Default::default(),
     };
     config.save().unwrap();
     let loaded = Config::load_from_dir(config.vault_dir.clone()).unwrap();

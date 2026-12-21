@@ -458,3 +458,73 @@ fn knowledge_claim_scan_and_consolidation_round_trip() {
         "{ran_text}"
     );
 }
+
+#[test]
+fn embeddings_status_and_models_work_without_a_model() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    assert!(run(&vault, &["init"]).status.success());
+
+    let status = run(&vault, &["--json", "embeddings", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let text = stdout(&status);
+    assert!(text.contains("\"provider\": \"hashing\""), "{text}");
+    assert!(text.contains("\"pending\": 0"), "{text}");
+
+    let models = run(&vault, &["embeddings", "models"]);
+    assert!(models.status.success(), "{}", stderr(&models));
+    let text = stdout(&models);
+    assert!(text.contains("nomic-embed-text-v1.5"), "{text}");
+    assert!(text.contains("multilingual-e5-small"), "{text}");
+    assert!(text.contains("(none)"), "{text}");
+}
+
+#[test]
+fn search_modes_round_trip() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    assert!(run(&vault, &["init"]).status.success());
+    assert!(run(
+        &vault,
+        &[
+            "mem",
+            "add",
+            "semantic",
+            "Bangkok is the capital of Thailand"
+        ]
+    )
+    .status
+    .success());
+
+    for mode in ["hybrid", "lexical", "semantic"] {
+        let output = run(&vault, &["search", "capital of Thailand", "--mode", mode]);
+        assert!(output.status.success(), "{mode}: {}", stderr(&output));
+        assert!(
+            stdout(&output).contains("Bangkok"),
+            "{mode}: {}",
+            stdout(&output)
+        );
+    }
+
+    let bad = run(&vault, &["search", "anything", "--mode", "telepathic"]);
+    assert!(!bad.status.success());
+    assert!(
+        stderr(&bad).contains("unknown search mode"),
+        "{}",
+        stderr(&bad)
+    );
+}
+
+#[test]
+fn embeddings_prune_requires_confirmation() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    assert!(run(&vault, &["init"]).status.success());
+
+    let refused = run(&vault, &["embeddings", "prune"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("--yes"), "{}", stderr(&refused));
+}

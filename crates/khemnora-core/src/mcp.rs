@@ -15,7 +15,7 @@ use crate::audit::AuditAttribution;
 use crate::auth::{revalidate, McpPrincipal};
 use crate::context::{ContextProfile, ContextRequest};
 use crate::db::{audit_attributed, Store};
-use crate::embedding::HashingEmbedder;
+use crate::embedding::{Embedder, HashingEmbedder};
 use crate::error::{KhemnoraError, Result};
 use crate::handoff::HandoffRequest;
 use crate::knowledge::{KnowledgeRelationFilter, KnowledgeSubjectKind, NewClaim};
@@ -52,6 +52,8 @@ pub struct McpServer {
     principal: Option<McpPrincipal>,
     /// True when every operation must carry an authenticated principal.
     require_auth: bool,
+    /// Embedding provider used by search and indexing tools.
+    embedder: Box<dyn Embedder>,
 }
 
 impl McpServer {
@@ -65,6 +67,7 @@ impl McpServer {
             permissions: PermissionPolicy::allow_all(),
             principal: None,
             require_auth: false,
+            embedder: Box::new(HashingEmbedder::default()),
         }
     }
 
@@ -75,6 +78,7 @@ impl McpServer {
             permissions,
             principal: None,
             require_auth: false,
+            embedder: Box::new(HashingEmbedder::default()),
         }
     }
 
@@ -90,7 +94,18 @@ impl McpServer {
             permissions,
             principal: Some(principal),
             require_auth: true,
+            embedder: Box::new(HashingEmbedder::default()),
         }
+    }
+
+    /// Use a specific embedding provider for this session.
+    pub fn with_embedder(mut self, embedder: Box<dyn Embedder>) -> Self {
+        self.embedder = embedder;
+        self
+    }
+
+    pub fn embedder(&self) -> &dyn Embedder {
+        self.embedder.as_ref()
     }
 
     pub fn store(&self) -> &Store {
@@ -143,7 +158,7 @@ impl McpServer {
     /// Refresh the derived index only when the caller may maintain it.
     ///
     /// A client with just `read` or `search` never writes through a read tool.
-    fn refresh_index(&mut self, embedder: &HashingEmbedder) -> std::result::Result<(), String> {
+    fn refresh_index(&mut self) -> std::result::Result<(), String> {
         if self.require_auth {
             let admin = self
                 .principal
@@ -155,6 +170,7 @@ impl McpServer {
                 return Ok(());
             }
         }
+        let embedder = self.embedder.as_ref();
         self.store.reindex(embedder).map_err(tool_error)?;
         Ok(())
     }
@@ -398,8 +414,7 @@ impl McpServer {
         let tag = optional_str(args, "tag")?;
         let limit = page_limit(args)?;
         let offset = optional_usize(args, "offset")?.unwrap_or(0);
-        let embedder = HashingEmbedder::default();
-        self.refresh_index(&embedder)?;
+        self.refresh_index()?;
         let fetch = offset.saturating_add(limit).saturating_add(1);
         let query = RetrievalQuery {
             text,
@@ -410,9 +425,10 @@ impl McpServer {
             use_ann: optional_bool(args, "ann")?.unwrap_or(RetrievalQuery::default().use_ann),
             ..RetrievalQuery::default()
         };
+        let embedder = self.embedder.as_ref();
         let result = self
             .store
-            .hybrid_search(&query, &embedder)
+            .hybrid_search(&query, embedder)
             .map_err(tool_error)?;
         let has_more = result.hits.len() > offset.saturating_add(limit);
         let items: Vec<Value> = result
@@ -422,7 +438,19 @@ impl McpServer {
             .take(limit)
             .map(hit_summary)
             .collect();
-        Ok(paginated(items, limit, offset, has_more))
+        let mut payload = paginated(items, limit, offset, has_more);
+        if let Value::Object(map) = &mut payload {
+            map.insert(
+                "embedding".to_string(),
+                json!({
+                    "provider": if embedder.is_neural() { "neural" } else { "hashing" },
+                    "model": embedder.model_id(),
+                    "dimensions": embedder.dimensions(),
+                    "ann_used": result.ann_used,
+                }),
+            );
+        }
+        Ok(payload)
     }
 
     fn tool_memory_recall(&mut self, args: &Value) -> ToolResult {
@@ -460,11 +488,11 @@ impl McpServer {
         if let Some(sources) = optional_bool(args, "sources")? {
             request.include_sources = sources;
         }
-        let embedder = HashingEmbedder::default();
-        self.refresh_index(&embedder)?;
+        self.refresh_index()?;
+        let embedder = self.embedder.as_ref();
         let assembled = self
             .store
-            .assemble_context(&request, &HeuristicTokenizer, &embedder)
+            .assemble_context(&request, &HeuristicTokenizer, embedder)
             .map_err(tool_error)?;
         serde_json::to_value(assembled).map_err(|error| error.to_string())
     }
@@ -643,8 +671,7 @@ impl McpServer {
         let valid_at = required_str(args, "valid_at")?;
         let kind = optional_kind(args, "kind")?;
         let limit = page_limit(args)?;
-        let embedder = HashingEmbedder::default();
-        self.refresh_index(&embedder)?;
+        self.refresh_index()?;
         let query = RetrievalQuery {
             valid_at: Some(valid_at.clone()),
             kind,
@@ -652,9 +679,10 @@ impl McpServer {
             candidate_pool: 200,
             ..RetrievalQuery::default()
         };
+        let embedder = self.embedder.as_ref();
         let result = self
             .store
-            .hybrid_search(&query, &embedder)
+            .hybrid_search(&query, embedder)
             .map_err(tool_error)?;
         let has_more = result.hits.len() > limit;
         let items: Vec<Value> = result.hits.iter().take(limit).map(hit_summary).collect();
@@ -682,11 +710,11 @@ impl McpServer {
         if let Some(max_memories) = optional_usize(args, "max_memories")? {
             request.max_memories = max_memories;
         }
-        let embedder = HashingEmbedder::default();
-        self.refresh_index(&embedder)?;
+        self.refresh_index()?;
+        let embedder = self.embedder.as_ref();
         let assembled = self
             .store
-            .assemble_context(&request, &HeuristicTokenizer, &embedder)
+            .assemble_context(&request, &HeuristicTokenizer, embedder)
             .map_err(tool_error)?;
         Ok(json!({
             "scope": { "tag": tag, "entity_id": entity_id },
@@ -703,11 +731,11 @@ impl McpServer {
         if let Some(max_items) = optional_usize(args, "max_items")? {
             request.max_items = max_items;
         }
-        let embedder = HashingEmbedder::default();
-        self.refresh_index(&embedder)?;
+        self.refresh_index()?;
+        let embedder = self.embedder.as_ref();
         let package = self
             .store
-            .build_handoff(&request, &HeuristicTokenizer, &embedder)
+            .build_handoff(&request, &HeuristicTokenizer, embedder)
             .map_err(tool_error)?;
         serde_json::to_value(package).map_err(|error| error.to_string())
     }
@@ -715,15 +743,15 @@ impl McpServer {
     fn tool_index_maintain(&mut self, args: &Value) -> ToolResult {
         let rebuild = optional_bool(args, "rebuild")?.unwrap_or(false);
         let ann_rebuild = optional_bool(args, "ann_rebuild")?.unwrap_or(false);
-        let embedder = HashingEmbedder::default();
+        let embedder = self.embedder.as_ref();
         let outcome = if rebuild {
-            self.store.rebuild_index(&embedder)
+            self.store.rebuild_index(embedder)
         } else {
-            self.store.reindex(&embedder)
+            self.store.reindex(embedder)
         };
         let report = outcome.map_err(tool_error)?;
         let ann = if ann_rebuild {
-            Some(self.store.rebuild_ann(&embedder).map_err(tool_error)?)
+            Some(self.store.rebuild_ann(embedder).map_err(tool_error)?)
         } else {
             None
         };
@@ -1141,7 +1169,15 @@ impl McpServer {
     fn tool_vault_stats(&mut self, _args: &Value) -> ToolResult {
         let stats = self.store.stats().map_err(tool_error)?;
         let schema_version = self.store.schema_version().map_err(tool_error)?;
-        Ok(json!({ "schema_version": schema_version, "stats": stats }))
+        let embedding = self
+            .store
+            .embedding_status(self.embedder.as_ref())
+            .map_err(tool_error)?;
+        Ok(json!({
+            "schema_version": schema_version,
+            "stats": stats,
+            "embedding": embedding,
+        }))
     }
 }
 
@@ -1152,16 +1188,27 @@ pub fn serve_stdio(store: Store) -> Result<()> {
     serve(store, stdin.lock(), stdout.lock())
 }
 
-/// Serve MCP on stdio until EOF with an explicit capability policy.
-pub fn serve_stdio_with_permissions(store: Store, permissions: PermissionPolicy) -> Result<()> {
+/// Serve MCP on stdio until EOF with an explicit capability policy and
+/// embedding provider.
+pub fn serve_stdio_with_permissions(
+    store: Store,
+    permissions: PermissionPolicy,
+    embedder: Box<dyn Embedder>,
+) -> Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    serve_with_permissions(store, permissions, stdin.lock(), stdout.lock())
+    serve_with_permissions(store, permissions, embedder, stdin.lock(), stdout.lock())
 }
 
 /// Newline-delimited JSON-RPC loop over arbitrary buffered streams.
 fn serve<R: BufRead, W: Write>(store: Store, input: R, output: W) -> Result<()> {
-    serve_with_permissions(store, PermissionPolicy::allow_all(), input, output)
+    serve_with_permissions(
+        store,
+        PermissionPolicy::allow_all(),
+        Box::new(HashingEmbedder::default()),
+        input,
+        output,
+    )
 }
 
 /// Serve an authenticated MCP session on stdio.
@@ -1169,11 +1216,12 @@ pub fn serve_stdio_authenticated(
     store: Store,
     principal: McpPrincipal,
     permissions: PermissionPolicy,
+    embedder: Box<dyn Embedder>,
 ) -> Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     serve_server(
-        McpServer::authenticated(store, principal, permissions),
+        McpServer::authenticated(store, principal, permissions).with_embedder(embedder),
         stdin.lock(),
         stdout.lock(),
     )
@@ -1182,11 +1230,12 @@ pub fn serve_stdio_authenticated(
 fn serve_with_permissions<R: BufRead, W: Write>(
     store: Store,
     permissions: PermissionPolicy,
+    embedder: Box<dyn Embedder>,
     input: R,
     output: W,
 ) -> Result<()> {
     serve_server(
-        McpServer::with_permissions(store, permissions),
+        McpServer::with_permissions(store, permissions).with_embedder(embedder),
         input,
         output,
     )
@@ -1867,6 +1916,8 @@ fn hit_summary(hit: &RetrievalHit) -> Value {
         "tags": memory.tags.clone(),
         "score": hit.score,
         "channels": hit.channels.clone(),
+        "vector_similarity": hit.vector_similarity,
+        "graph_score": hit.graph_score,
         "verification": memory.verification,
         "revision": memory.revision,
         "updated_at": memory.updated_at.clone(),

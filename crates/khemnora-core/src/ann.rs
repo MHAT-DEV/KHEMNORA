@@ -689,7 +689,7 @@ pub fn search(
             "ANN centroid metadata is inconsistent".to_string(),
         ));
     }
-    let query_vector = embedder.embed(text);
+    let query_vector = embedder.embed_query(text);
     if query_vector.len() != meta.dimensions.max(0) as usize {
         return Ok(AnnSearch::Unavailable(
             "query embedding dimension mismatch".to_string(),

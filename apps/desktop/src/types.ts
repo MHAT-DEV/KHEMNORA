@@ -199,6 +199,35 @@ export interface IndexReport {
   embeddings_updated: number;
 }
 
+export interface StoredEmbeddingModel {
+  model: string;
+  dimensions: number;
+  vectors: number;
+  updated_at: string | null;
+}
+
+export interface EmbeddingStatus {
+  provider: string;
+  model: string;
+  dimensions: number;
+  active_model: string | null;
+  model_changed: boolean;
+  memories: number;
+  embedded: number;
+  pending: number;
+  dirty: number;
+  stored_models: StoredEmbeddingModel[];
+}
+
+export interface EmbeddingInfo {
+  configuredProvider: string;
+  configuredModel: string;
+  modelPath: string | null;
+  installed: boolean;
+  fallback: string | null;
+  status: EmbeddingStatus;
+}
+
 export interface VaultInfo {
   vaultDir: string;
   databasePath: string;
@@ -322,6 +351,9 @@ export interface AppConfig {
   vaultDir: string;
   aiConfigured: boolean;
   aiModel: string | null;
+  embeddingProvider: string;
+  embeddingModel: string;
+  embeddingInstalled: boolean;
 }
 
 export type UpdateChannel = "stable" | "beta";
@@ -359,6 +391,8 @@ export interface MemoryListFilter {
   offset: number;
 }
 
+export type SearchMode = "hybrid" | "lexical" | "semantic";
+
 export interface SearchArgs {
   text?: string | null;
   kind?: MemoryKind | null;
@@ -373,6 +407,8 @@ export interface SearchArgs {
   includeSources: boolean;
   rerank: boolean;
   limit: number;
+  mode?: SearchMode | null;
+  minSimilarity?: number | null;
 }
 
 export interface TimelineArgs {

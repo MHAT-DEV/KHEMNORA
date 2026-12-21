@@ -87,6 +87,39 @@ pub(crate) fn filter_clause(
     (clauses.join(" AND "), values)
 }
 
+/// Which relevance channels a search may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchMode {
+    /// Lexical, dense, cue and graph channels fused together.
+    #[default]
+    Hybrid,
+    /// FTS5/BM25, cue and graph only. Works without any embedding model.
+    Lexical,
+    /// Dense vectors, cue and graph only. Best for paraphrase and cross-lingual
+    /// queries when a multilingual model is installed.
+    Semantic,
+}
+
+impl SearchMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hybrid" | "" => Some(SearchMode::Hybrid),
+            "lexical" | "fts" | "keyword" => Some(SearchMode::Lexical),
+            "semantic" | "vector" | "neural" => Some(SearchMode::Semantic),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SearchMode::Hybrid => "hybrid",
+            SearchMode::Lexical => "lexical",
+            SearchMode::Semantic => "semantic",
+        }
+    }
+}
+
 /// One retrieval request. All filters are optional and combine with AND.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RetrievalQuery {
@@ -122,6 +155,12 @@ pub struct RetrievalQuery {
     /// bounded exact path at 10K, 100K and 1M. Callers opt in explicitly.
     #[serde(default = "default_false")]
     pub use_ann: bool,
+    /// Relevance channels to use.
+    #[serde(default)]
+    pub mode: SearchMode,
+    /// Cosine floor for the dense channel. `None` keeps every positive match.
+    #[serde(default)]
+    pub min_similarity: Option<f64>,
 }
 
 fn default_false() -> bool {
@@ -146,6 +185,8 @@ impl Default for RetrievalQuery {
             limit: 10,
             candidate_pool: 200,
             use_ann: false,
+            mode: SearchMode::Hybrid,
+            min_similarity: None,
         }
     }
 }
@@ -268,9 +309,11 @@ impl Store {
         //    matches are added from their own indexed queries below. Otherwise
         //    an older memory that matches perfectly could never be retrieved
         //    once the vault outgrows the pool.
+        let lexical = query.mode != SearchMode::Semantic;
+        let semantic = query.mode != SearchMode::Lexical;
         let fts_entries = match query.text.as_deref() {
-            Some(text) => self.fts_scope_channel(text, query, pool)?,
-            None => Vec::new(),
+            Some(text) if lexical => self.fts_scope_channel(text, query, pool)?,
+            _ => Vec::new(),
         };
         lap("fts", &mut mark, &mut timings);
         let cue_entries = match query.cue.as_deref() {
@@ -278,7 +321,9 @@ impl Store {
             None => Vec::new(),
         };
         let (ann_ids, mut ann) = match query.text.as_deref() {
-            Some(text) if query.use_ann => self.ann_candidates(text, query, embedder, pool),
+            Some(text) if query.use_ann && semantic => {
+                self.ann_candidates(text, query, embedder, pool)
+            }
             _ => (Vec::new(), AnnDiagnostics::default()),
         };
         lap("ann", &mut mark, &mut timings);
@@ -322,11 +367,21 @@ impl Store {
         // candidates; the dense score is always exact cosine over them.
         let mut channels: Vec<(&'static str, Vec<(String, f64)>)> = Vec::new();
         if let Some(text) = query.text.as_deref() {
-            channels.push(("fts", fts_entries));
-            channels.push((
-                "vector",
-                self.vector_channel(text, embedder, &candidate_set, pool)?,
-            ));
+            if lexical {
+                channels.push(("fts", fts_entries));
+            }
+            if semantic {
+                channels.push((
+                    "vector",
+                    self.vector_channel(
+                        text,
+                        embedder,
+                        &candidate_set,
+                        pool,
+                        query.min_similarity,
+                    )?,
+                ));
+            }
         }
         lap("vector", &mut mark, &mut timings);
         if query.cue.is_some() {
@@ -647,11 +702,14 @@ impl Store {
         embedder: &dyn Embedder,
         candidates: &HashSet<&str>,
         pool: usize,
+        min_similarity: Option<f64>,
     ) -> Result<Vec<(String, f64)>> {
         let profile = std::env::var_os("KHEMNORA_RETRIEVAL_PROFILE").is_some();
         let mut mark = std::time::Instant::now();
-        let query_vector = embedder.embed(text);
+        // Asymmetric models (E5, Nomic) need their query instruction here.
+        let query_vector = embedder.embed_query(text);
         let embed_us = mark.elapsed().as_micros();
+        let floor = min_similarity.unwrap_or(0.0).max(0.0);
         mark = std::time::Instant::now();
         if query_vector.is_empty() || candidates.is_empty() {
             return Ok(Vec::new());
@@ -699,7 +757,7 @@ impl Store {
                 continue;
             }
             let similarity = cosine_similarity(&query_vector, &stored);
-            if similarity > 0.0 {
+            if similarity > 0.0 && similarity >= floor {
                 entries.push((memory_id, similarity));
             }
         }
@@ -816,7 +874,12 @@ fn fuse_channel(
 ) {
     for (index, (memory_id, value)) in entries.iter().enumerate() {
         let entry = fused.entry(memory_id.clone()).or_default();
-        entry.score += 1.0 / (RRF_K + index as f64 + 1.0);
+        // An OR-joined FTS query returns every memory sharing one token, so its
+        // tail is weaker evidence than a dense neighbor. Weighting the lexical
+        // channel below the dense one keeps exact matches strong without
+        // letting weak keyword overlap outrank a semantic hit.
+        let weight = if name == "fts" { 0.6 } else { 1.0 };
+        entry.score += weight / (RRF_K + index as f64 + 1.0);
         entry.channels.insert(name);
         match name {
             "fts" => entry.fts_rank = Some(*value),
@@ -841,28 +904,57 @@ fn top_fused_ids(fused: &HashMap<String, FusedEntry>, count: usize) -> Vec<Strin
         .collect()
 }
 
+/// English function words that add recall noise to an OR-joined FTS query.
+/// Thai bigram phrases are never filtered: they are already content-bearing.
+const FTS_STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can", "do", "does", "for",
+    "from", "had", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "may", "not",
+    "of", "on", "or", "our", "should", "so", "than", "that", "the", "their", "then", "there",
+    "these", "they", "this", "to", "was", "we", "were", "what", "when", "where", "which", "who",
+    "why", "will", "with", "would", "you", "your",
+];
+
+fn is_fts_stopword(token: &str) -> bool {
+    FTS_STOPWORDS
+        .binary_search(&token.to_ascii_lowercase().as_str())
+        .is_ok()
+}
+
 /// Turn arbitrary user input into a safe FTS5 MATCH expression.
 ///
 /// English words become quoted tokens; Thai runs become quoted bigram phrases
-/// (see [`crate::text`]). Groups are OR-joined, deduped and capped. Returns
-/// `None` when the input has no usable token.
+/// (see [`crate::text`]). Groups are OR-joined, deduped and capped. Common
+/// English function words are dropped so a single shared "the" cannot make an
+/// unrelated memory a lexical hit; when every token is a stopword they are
+/// kept. Returns `None` when the input has no usable token.
 fn fts_match_expression(input: &str) -> Option<String> {
     let mut seen = HashSet::new();
     let mut groups: Vec<String> = Vec::new();
+    let mut content_groups: Vec<String> = Vec::new();
     let mut token_count = 0usize;
 
     for unit in crate::text::search_units(input) {
         if token_count >= MAX_FTS_TOKENS {
             break;
         }
-        let (key, expression, count) = match unit {
+        let (key, expression, count, content) = match unit {
             crate::text::SearchUnit::Token(token) => {
                 let escaped = token.replace('"', "\"\"");
-                (token, format!("\"{escaped}\""), 1)
+                (
+                    token.clone(),
+                    format!("\"{escaped}\""),
+                    1,
+                    !is_fts_stopword(&token),
+                )
             }
             crate::text::SearchUnit::Prefix(token) => {
                 let escaped = token.replace('"', "\"\"");
-                (format!("prefix:{token}"), format!("\"{escaped}\"*"), 1)
+                (
+                    format!("prefix:{token}"),
+                    format!("\"{escaped}\"*"),
+                    1,
+                    !is_fts_stopword(&token),
+                )
             }
             crate::text::SearchUnit::Phrase(mut tokens) => {
                 tokens.truncate(MAX_FTS_TOKENS - token_count);
@@ -874,20 +966,30 @@ fn fts_match_expression(input: &str) -> Option<String> {
                     .map(|token| token.replace('"', "\"\""))
                     .collect();
                 let key = tokens.join(" ");
-                (key, format!("\"{}\"", quoted.join(" ")), quoted.len())
+                (key, format!("\"{}\"", quoted.join(" ")), quoted.len(), true)
             }
         };
         if !seen.insert(key) {
             continue;
         }
         token_count += count;
+        if content {
+            content_groups.push(expression.clone());
+        }
         groups.push(expression);
     }
 
-    if groups.is_empty() {
+    // If the query is all stopwords, keep the original groups: matching
+    // something is better than matching nothing.
+    let selected = if content_groups.is_empty() {
+        groups
+    } else {
+        content_groups
+    };
+    if selected.is_empty() {
         None
     } else {
-        Some(groups.join(" OR "))
+        Some(selected.join(" OR "))
     }
 }
 
@@ -1408,6 +1510,198 @@ mod tests {
         let many: String = (0..20).map(|i| format!("token{i} ")).collect();
         let capped = fts_match_expression(&many).unwrap();
         assert_eq!(capped.matches(" OR ").count(), MAX_FTS_TOKENS - 1);
+    }
+
+    #[test]
+    fn stopword_list_is_sorted_for_binary_search() {
+        let mut sorted = FTS_STOPWORDS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, FTS_STOPWORDS.to_vec());
+    }
+
+    #[test]
+    fn stopwords_are_dropped_but_all_stopword_queries_survive() {
+        let expression = fts_match_expression("which city is the capital of Thailand").unwrap();
+        assert_eq!(expression, "\"city\" OR \"capital\" OR \"thailand\"");
+        // A query made only of stopwords is kept rather than becoming empty.
+        assert_eq!(
+            fts_match_expression("to be or not to be").unwrap(),
+            "\"to\" OR \"be\" OR \"or\" OR \"not\""
+        );
+    }
+
+    #[test]
+    fn shared_stopword_does_not_make_unrelated_memory_a_lexical_hit() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        semantic(&mut store, "The cat sleeps on the warm windowsill");
+        store.reindex(&embedder).unwrap();
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("which city is the capital of Thailand")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(result.hits.is_empty(), "{:?}", result.hits);
+    }
+
+    #[test]
+    fn search_modes_select_channels() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let memory = semantic(&mut store, "Bangkok is the capital of Thailand");
+        seed_memory(&store, &memory, &embedder);
+
+        let lexical = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("Bangkok capital")
+                },
+                &embedder,
+            )
+            .expect("lexical search");
+        assert_eq!(lexical.hits[0].memory.id, memory.id);
+        assert!(lexical.hits[0].channels.iter().any(|c| c == "fts"));
+        assert!(!lexical.hits[0].channels.iter().any(|c| c == "vector"));
+
+        let semantic_only = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Semantic,
+                    ..RetrievalQuery::for_text("Bangkok capital")
+                },
+                &embedder,
+            )
+            .expect("semantic search");
+        assert_eq!(semantic_only.hits[0].memory.id, memory.id);
+        assert!(!semantic_only.hits[0].channels.iter().any(|c| c == "fts"));
+        assert!(semantic_only.hits[0].channels.iter().any(|c| c == "vector"));
+    }
+
+    /// Documents embed to `[1,0]`; the query is configurable. Every stored
+    /// memory then has a known cosine against the query.
+    #[derive(Debug)]
+    struct FixedProbe {
+        query: Vec<f32>,
+    }
+
+    impl Embedder for FixedProbe {
+        fn model_id(&self) -> &str {
+            "fixed-probe"
+        }
+        fn dimensions(&self) -> usize {
+            2
+        }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            vec![1.0, 0.0]
+        }
+        fn embed_query(&self, _text: &str) -> Vec<f32> {
+            self.query.clone()
+        }
+    }
+
+    fn seed_fixed_embedding(store: &Store, memory: &Memory, vector: &[f32]) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO memory_embeddings \
+                 (memory_id, model, dim, vector, content_hash, updated_at) \
+                 VALUES (?1, 'fixed-probe', 2, ?2, 'test', '2026-01-01T00:00:00Z')",
+                params![memory.id, encode_vector(vector)],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn min_similarity_filters_weak_dense_matches() {
+        let mut store = setup();
+        let first = semantic(&mut store, "first");
+        let second = semantic(&mut store, "second");
+        seed_fixed_embedding(&store, &first, &[1.0, 0.0]);
+        seed_fixed_embedding(&store, &second, &[0.0, 1.0]);
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        let probe = FixedProbe {
+            query: vec![diagonal, diagonal],
+        };
+
+        let open = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Semantic,
+                    min_similarity: Some(0.5),
+                    ..RetrievalQuery::for_text("anything")
+                },
+                &probe,
+            )
+            .expect("search");
+        assert_eq!(open.hits.len(), 2, "both memories sit at cosine 0.707");
+
+        let strict = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Semantic,
+                    min_similarity: Some(0.8),
+                    ..RetrievalQuery::for_text("anything")
+                },
+                &probe,
+            )
+            .expect("search");
+        assert!(strict.hits.is_empty(), "{:?}", strict.hits);
+    }
+
+    /// Query and document embeddings deliberately differ, so a vector hit
+    /// proves that the query-side method was used.
+    #[derive(Debug)]
+    struct AsymmetricProbe;
+
+    impl Embedder for AsymmetricProbe {
+        fn model_id(&self) -> &str {
+            "asymmetric-probe"
+        }
+        fn dimensions(&self) -> usize {
+            2
+        }
+        fn embed(&self, _text: &str) -> Vec<f32> {
+            vec![1.0, 0.0]
+        }
+        fn embed_query(&self, _text: &str) -> Vec<f32> {
+            vec![0.0, 1.0]
+        }
+    }
+
+    #[test]
+    fn dense_channel_embeds_queries_with_the_query_method() {
+        let mut store = setup();
+        let memory = semantic(&mut store, "probe text");
+        store
+            .conn
+            .execute(
+                "INSERT INTO memory_embeddings \
+                 (memory_id, model, dim, vector, content_hash, updated_at) \
+                 VALUES (?1, 'asymmetric-probe', 2, ?2, 'test', '2026-01-01T00:00:00Z')",
+                params![memory.id, encode_vector(&[1.0, 0.0])],
+            )
+            .unwrap();
+
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Semantic,
+                    ..RetrievalQuery::for_text("probe text")
+                },
+                &AsymmetricProbe,
+            )
+            .expect("search");
+        // Document vector is [1,0] and the query vector is [0,1]: orthogonal.
+        assert!(
+            result.hits.iter().all(|hit| hit.memory.id != memory.id),
+            "query embedding was not used"
+        );
     }
 
     #[test]

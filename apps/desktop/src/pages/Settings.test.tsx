@@ -12,6 +12,9 @@ vi.mock("../api", () => ({
     appConfig: vi.fn(),
     vaultInfo: vi.fn(),
     reindex: vi.fn(),
+    embeddingInfo: vi.fn(),
+    embeddingConfigure: vi.fn(),
+    embeddingRebuild: vi.fn(),
     appVersion: vi.fn(),
     checkUpdate: vi.fn(),
     installUpdate: vi.fn(),
@@ -40,6 +43,35 @@ beforeEach(() => {
     vaultDir: "G:/vaults/khemnora",
     aiConfigured: false,
     aiModel: null,
+    embeddingProvider: "auto",
+    embeddingModel: "khemnora-hash-v1-256",
+    embeddingInstalled: false,
+  });
+  apiMock.embeddingInfo.mockResolvedValue({
+    configuredProvider: "auto",
+    configuredModel: "khemnora-hash-v1-256",
+    modelPath: null,
+    installed: false,
+    fallback: null,
+    status: {
+      provider: "hashing",
+      model: "khemnora-hash-v1-256",
+      dimensions: 256,
+      active_model: "khemnora-hash-v1-256",
+      model_changed: false,
+      memories: 120,
+      embedded: 120,
+      pending: 0,
+      dirty: 0,
+      stored_models: [
+        {
+          model: "khemnora-hash-v1-256",
+          dimensions: 256,
+          vectors: 120,
+          updated_at: null,
+        },
+      ],
+    },
   });
   apiMock.vaultInfo.mockResolvedValue({
     vaultDir: "G:/vaults/khemnora",
