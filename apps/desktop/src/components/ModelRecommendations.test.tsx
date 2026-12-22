@@ -11,6 +11,7 @@ const apiMock = vi.hoisted(() => ({
   modelDisconnectIdentity: vi.fn(),
   modelDownload: vi.fn(),
   modelCancelDownload: vi.fn(),
+  modelPauseDownload: vi.fn(),
 }));
 
 vi.mock("../api", () => ({ api: apiMock }));
@@ -42,8 +43,13 @@ const recommendation: ModelRecommendation = {
   hardware: {
     os: "windows",
     arch: "x86_64",
+    cpu: "Test CPU",
     cpus: 8,
     totalMemoryBytes: 16 * 1024 ** 3,
+    availableMemoryBytes: 12 * 1024 ** 3,
+    gpus: [],
+    acceleration: "cpu",
+    gpuUsable: false,
   },
   installed: [],
   explanation: "These models publish a GGUF file for the local runtime.",
@@ -60,9 +66,12 @@ describe("ModelRecommendations", () => {
     });
     apiMock.modelInstalled.mockResolvedValue([]);
     apiMock.modelDownload.mockResolvedValue({
+      status: "completed",
       path: "C:/vault/models/model.gguf",
       bytes: 1_048_576,
       sha256: "abc",
+      integrity: "verified_sha256",
+      resumedFrom: 0,
     });
   });
 

@@ -1373,6 +1373,14 @@ enum EmbeddingsCommand {
         #[command(subcommand)]
         action: HfAuthCommand,
     },
+    /// Show detected CPU, memory, GPU and backend acceleration
+    Hardware,
+    /// Load a model and verify real embedding inference, storing the evidence
+    Verify {
+        /// Model file; defaults to the active or first installed model
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
     /// Download one GGUF file from Hugging Face after explicit confirmation
     Download {
         /// Repository id, for example owner/model
@@ -4102,6 +4110,105 @@ fn run_embeddings(
                 }
             }
         },
+        EmbeddingsCommand::Hardware => {
+            let hardware = khemnora_core::hardware_profile();
+            if json {
+                print_json(&hardware)?;
+            } else {
+                println!("platform:    {} {}", hardware.os, hardware.arch);
+                println!(
+                    "cpu:         {} ({} logical cores)",
+                    hardware
+                        .cpu
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    hardware.cpus
+                );
+                println!(
+                    "memory:      {}{}",
+                    human_size(hardware.total_memory_bytes),
+                    hardware
+                        .available_memory_bytes
+                        .map(|bytes| format!(" ({} available)", human_size(Some(bytes))))
+                        .unwrap_or_default()
+                );
+                if hardware.gpus.is_empty() {
+                    println!("gpu:         not detected");
+                } else {
+                    for gpu in &hardware.gpus {
+                        println!(
+                            "gpu:         {} ({}){}",
+                            gpu.name,
+                            gpu.vendor
+                                .clone()
+                                .unwrap_or_else(|| "vendor unknown".to_string()),
+                            gpu.vram_bytes
+                                .map(|bytes| format!(", {} VRAM", human_size(Some(bytes))))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+                println!(
+                    "acceleration: {} (gpu usable: {})",
+                    hardware.acceleration, hardware.gpu_usable
+                );
+                if hardware.acceleration == "cpu" && !hardware.gpus.is_empty() {
+                    println!("note:        this build is CPU-only; the detected GPU is not used.");
+                }
+            }
+        }
+        EmbeddingsCommand::Verify { path } => {
+            use khemnora_core::neural::{NeuralConfig, Pooling};
+            let plan = EmbeddingPlan::resolve(config);
+            let target = match path {
+                Some(path) => path,
+                None => plan
+                    .model_path
+                    .clone()
+                    .filter(|path| path.is_file())
+                    .or_else(|| {
+                        khemnora_core::embedding_model::installed_models(config)
+                            .into_iter()
+                            .next()
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "no model is installed to verify; run `khem embeddings recommend`"
+                        )
+                    })?,
+            };
+            if !target.is_file() {
+                bail!("model file not found: {}", target.display());
+            }
+            let neural_config = NeuralConfig {
+                max_tokens: plan.max_tokens,
+                threads: plan.threads,
+                gpu_layers: plan.gpu_layers,
+                pooling: plan.pooling.as_deref().and_then(Pooling::from_name),
+                expected_dimensions: plan.dimensions,
+            };
+            let evidence = khemnora_core::verify_embedding_model(
+                &target,
+                &neural_config,
+                &plan.query_prefix,
+                &plan.document_prefix,
+            );
+            if json {
+                print_json(&evidence)?;
+            } else {
+                println!("model:      {}", evidence.model_file);
+                println!("status:     {}", evidence.status.as_str());
+                if let Some(dimensions) = evidence.dimensions {
+                    println!("dimensions: {dimensions}");
+                }
+                println!("backend:    {}", evidence.backend_version);
+                println!("detail:     {}", evidence.detail);
+                println!("elapsed:    {} ms", evidence.elapsed_ms);
+            }
+            if evidence.status == khemnora_core::RuntimeStatus::LoadFailed {
+                bail!("the model failed to load");
+            }
+        }
         EmbeddingsCommand::Download { repo, file, yes } => {
             let client = HfClient::from_user_identity()?;
             let details = client.details(&repo)?;
@@ -4144,6 +4251,8 @@ fn run_embeddings(
             let mut notice = ModelDownloadNotice::new(file_name);
             notice.start(store);
             let cancel = std::sync::atomic::AtomicBool::new(false);
+            let pause = std::sync::atomic::AtomicBool::new(false);
+            let control = khemnora_core::model_hub::DownloadControl::new(&cancel, &pause);
             let mut reporter = |done: u64, total: Option<u64>| {
                 notice.report(store, done, total);
             };
@@ -4152,12 +4261,12 @@ fn run_embeddings(
                 &repo,
                 &chosen.name,
                 chosen.sha256.as_deref(),
-                &cancel,
+                &control,
                 &mut reporter,
             );
             notice.close(store);
             match result {
-                Ok(outcome) => {
+                Ok(khemnora_core::model_hub::DownloadOutcome::Completed(outcome)) => {
                     notice.succeeded(
                         store,
                         format!(
@@ -4170,11 +4279,22 @@ fn run_embeddings(
                     } else {
                         println!("downloaded: {}", outcome.path.display());
                         println!("sha256:     {}", outcome.sha256);
+                        println!("integrity:  {:?}", outcome.integrity);
+                        if outcome.resumed_from > 0 {
+                            println!(
+                                "resumed:    {} bytes from a partial file",
+                                outcome.resumed_from
+                            );
+                        }
                         println!(
                             "next:       khem embeddings init --path {}",
                             outcome.path.display()
                         );
                     }
+                }
+                Ok(other) => {
+                    notice.failed(store, format!("{file_name} did not complete: {other:?}"));
+                    bail!("the download did not complete; run the command again to resume");
                 }
                 Err(error) => {
                     notice.failed(store, format!("{file_name} was not downloaded: {error}"));

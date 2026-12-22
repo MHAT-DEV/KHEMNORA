@@ -107,6 +107,48 @@ it on the command line.
 - Model downloads do not bypass capability checks, revision checks or the
   notification policy.
 
+## Runtime verification (0.4.6)
+
+Metadata compatibility is not runtime compatibility. `khem embeddings verify`
+loads a GGUF through the real llama.cpp runtime and runs structural smoke
+checks: the vector has the model's declared width, every value is finite, the
+vector is not all zeros, Thai and empty input are handled, and different texts
+produce different vectors.
+
+The evidence is stored beside the model (`<file>.runtime.json`) with the file
+size, content fingerprint, backend version, dimensions, elapsed time and
+status. It is ignored when the model file changes or a different backend
+version runs. Statuses: `runtime_unknown`, `load_verified`,
+`inference_verified`, `load_failed`, `unsupported` (plus metadata-only
+compatibility in the recommendation layer).
+
+The current llama.cpp integration supports **embeddings only**; text
+generation is not implemented and is not reported as available.
+
+## Hardware awareness
+
+`khem embeddings hardware` reports the platform, CPU identifier, logical
+cores, total and available RAM, display adapters with VRAM (Windows display
+class registry), the compiled backend and whether that backend can use the
+detected GPU. On this machine, for example, an RTX 3080 Ti is detected while
+`acceleration` is `cpu`: the build is CPU-only, and the app says so instead of
+implying GPU speed.
+
+GPU/VRAM detection is hardware information only. Memory figures are estimates
+from file size, and no model is promised to fit.
+
+## Download resume, pause and integrity (0.4.6)
+
+- A transfer writes `<file>.part` plus `<file>.part.json` (URL, ETag, total).
+- A resume sends `Range`/`If-Range`; a `206` response is validated against the
+  expected offset. A server that answers `200` restarts the file from zero.
+- Pause keeps the partial file; cancel deletes it; an interrupted connection
+  keeps it so the next attempt resumes.
+- Disk space is checked before writing when the size is known.
+- Integrity levels are explicit: `verified_sha256`, `size_only`, `unavailable`.
+  The GGUF signature is always checked, and a checksum mismatch deletes the
+  partial file.
+
 ## Limits
 
 - Recommendations depend on what Hugging Face publishes at request time; the

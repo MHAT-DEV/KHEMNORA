@@ -144,8 +144,20 @@ export function ModelRecommendations({
         file.sha256,
         true,
       );
-      setDownloaded(outcome.path);
-      setInstalled(await api.modelInstalled());
+      if (outcome.status === "completed") {
+        setDownloaded(outcome.path);
+        setInstalled(await api.modelInstalled());
+      } else if (outcome.status === "paused") {
+        setDownloadError(
+          t("models.paused", { done: formatBytes(outcome.downloaded) }),
+        );
+      } else if (outcome.status === "interrupted") {
+        setDownloadError(
+          t("models.interrupted", { done: formatBytes(outcome.downloaded) }),
+        );
+      } else {
+        setDownloadError(t("models.cancelled"));
+      }
     } catch (downloadFailure) {
       setDownloadError(String(downloadFailure));
     } finally {
@@ -182,6 +194,16 @@ export function ModelRecommendations({
         ) : recommendation ? (
           <div className="model-hub">
             <p className="muted">{recommendation.explanation}</p>
+            <p className="muted small">
+              {t("models.hardware", {
+                cpus: recommendation.hardware.cpus,
+                memory: formatBytes(recommendation.hardware.totalMemoryBytes),
+                gpu:
+                  recommendation.hardware.gpus[0]?.name ?? t("models.noGpu"),
+                acceleration: recommendation.hardware.acceleration,
+              })}
+            </p>
+            <p className="muted small">{t("models.metadataOnly")}</p>
 
             <div className="model-identity">
               <div>
@@ -317,12 +339,20 @@ export function ModelRecommendations({
                     total: formatBytes(progress?.total),
                   })}
                 </span>
-                <Button
-                  variant="ghost"
-                  onClick={() => void api.modelCancelDownload()}
-                >
-                  {t("common.cancel")}
-                </Button>
+                <div className="row-actions">
+                  <Button
+                    variant="ghost"
+                    onClick={() => void api.modelPauseDownload()}
+                  >
+                    {t("models.pause")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => void api.modelCancelDownload()}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                </div>
               </div>
             ) : null}
             {downloadError ? <ErrorBanner message={downloadError} /> : null}

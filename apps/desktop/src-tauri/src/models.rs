@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use khemnora_core::config::Config;
 use khemnora_core::model_hub::{
-    hf_connect_user, hf_disconnect_user, hf_identity_status, HfClient, HfIdentity, HfModelInfo,
-    ModelDownloadNotice, ModelDownloadOutcome, ModelFeature, ModelRecommendation,
+    hf_connect_user, hf_disconnect_user, hf_identity_status, DownloadControl, DownloadOutcome,
+    HfClient, HfIdentity, HfModelInfo, ModelDownloadNotice, ModelFeature, ModelRecommendation,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -19,10 +19,11 @@ use crate::vault::AppState;
 
 pub const MODEL_PROGRESS_EVENT: &str = "model://progress";
 
-/// One download at a time; the token also lets the UI cancel it.
+/// One download at a time; the flags let the UI pause or cancel it.
 #[derive(Default)]
 pub struct ModelDownloadState {
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
 }
 
@@ -103,6 +104,12 @@ pub fn model_cancel_download(state: State<'_, ModelDownloadState>) {
     state.cancel.store(true, Ordering::SeqCst);
 }
 
+/// Stop the transfer and keep the partial file for a later resume.
+#[tauri::command]
+pub fn model_pause_download(state: State<'_, ModelDownloadState>) {
+    state.pause.store(true, Ordering::SeqCst);
+}
+
 /// Explicit, confirmed download. The transfer runs on the blocking pool and
 /// never holds the vault lock; only coalesced notification writes touch it.
 #[tauri::command]
@@ -114,7 +121,7 @@ pub async fn model_download(
     file: String,
     expected_sha256: Option<String>,
     confirm: bool,
-) -> Result<ModelDownloadOutcome, String> {
+) -> Result<DownloadOutcome, String> {
     if !confirm {
         return Err("The download was not confirmed.".to_string());
     }
@@ -127,12 +134,14 @@ pub async fn model_download(
     }
     let running = Arc::clone(&state.running);
     let cancel = Arc::clone(&state.cancel);
+    let pause = Arc::clone(&state.pause);
     cancel.store(false, Ordering::SeqCst);
+    pause.store(false, Ordering::SeqCst);
     let vault_directory = vault
         .vault_dir()
         .ok_or_else(|| "no vault is open".to_string())?;
 
-    tauri::async_runtime::spawn_blocking(move || -> Result<ModelDownloadOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<DownloadOutcome, String> {
         let _guard = RunningGuard(running);
         let config = Config::load(Some(vault_directory)).map_err(|error| error.to_string())?;
         let client = HfClient::from_user_identity().map_err(|error| error.to_string())?;
@@ -165,12 +174,13 @@ pub async fn model_download(
             });
         };
 
+        let control = DownloadControl::new(&cancel, &pause);
         let result = client.download(
             &config,
             &repo,
             &file,
             expected_sha256.as_deref(),
-            &cancel,
+            &control,
             &mut reporter,
         );
         {
@@ -180,20 +190,54 @@ pub async fn model_download(
                 Ok(())
             });
         }
+        let vault = app.state::<AppState>();
         match result {
-            Ok(outcome) => {
-                let vault = app.state::<AppState>();
+            Ok(outcome @ DownloadOutcome::Completed(_)) => {
                 let _ = vault.with_vault(|vault| {
-                    notice.succeeded(
-                        &mut vault.store,
-                        format!("{file_name} downloaded and verified."),
-                    );
+                    notice.succeeded(&mut vault.store, format!("{file_name} downloaded."));
                     Ok(())
                 });
                 Ok(outcome)
             }
+            Ok(DownloadOutcome::Paused { downloaded }) => {
+                let _ = vault.with_vault(|vault| {
+                    notice.note(
+                        &mut vault.store,
+                        khemnora_core::NotificationSeverity::Info,
+                        "Model download paused",
+                        format!(
+                            "{file_name} stopped at {downloaded} bytes; download again to resume."
+                        ),
+                    );
+                    Ok(())
+                });
+                Ok(DownloadOutcome::Paused { downloaded })
+            }
+            Ok(DownloadOutcome::Interrupted { downloaded, total }) => {
+                let _ = vault.with_vault(|vault| {
+                    notice.note(
+                        &mut vault.store,
+                        khemnora_core::NotificationSeverity::Warning,
+                        "Model download interrupted",
+                        format!("{file_name} kept {downloaded} bytes; download again to resume."),
+                    );
+                    Ok(())
+                });
+                Ok(DownloadOutcome::Interrupted { downloaded, total })
+            }
+            Ok(DownloadOutcome::Cancelled) => {
+                let _ = vault.with_vault(|vault| {
+                    notice.note(
+                        &mut vault.store,
+                        khemnora_core::NotificationSeverity::Info,
+                        "Model download cancelled",
+                        format!("{file_name} was not kept."),
+                    );
+                    Ok(())
+                });
+                Ok(DownloadOutcome::Cancelled)
+            }
             Err(error) => {
-                let vault = app.state::<AppState>();
                 let _ = vault.with_vault(|vault| {
                     notice.failed(
                         &mut vault.store,

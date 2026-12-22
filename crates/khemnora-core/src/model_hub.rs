@@ -47,42 +47,149 @@ const MAX_DESCRIPTION_CHARS: usize = 600;
 
 // ------------------------------------------------------------------ hardware
 
+/// One display adapter as reported by the OS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuInfo {
+    pub name: String,
+    /// Derived from the adapter name, not from a driver query.
+    pub vendor: Option<String>,
+    /// Reported VRAM. Absent for adapters that do not publish a size.
+    pub vram_bytes: Option<u64>,
+}
+
 /// What the local machine offers, from the standard library and the OS.
 ///
-/// GPU/VRAM is deliberately absent: it is not reliably detectable without a
-/// heavyweight dependency, and KHEMNORA never assumes a GPU exists.
+/// GPU entries are hardware only. Whether llama.cpp can use them depends on
+/// the compiled backend (`acceleration`), never on the adapter name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareProfile {
     pub os: String,
     pub arch: String,
+    /// `PROCESSOR_IDENTIFIER` on Windows; absent elsewhere.
+    pub cpu: Option<String>,
     pub cpus: usize,
     pub total_memory_bytes: Option<u64>,
+    pub available_memory_bytes: Option<u64>,
+    pub gpus: Vec<GpuInfo>,
+    /// Backend compiled into this build: `cpu`, `cuda`, `vulkan` or `metal`.
+    pub acceleration: String,
+    /// True only when a GPU is detected *and* this build has a GPU backend.
+    pub gpu_usable: bool,
 }
 
 pub fn hardware_profile() -> HardwareProfile {
+    let (total_memory_bytes, available_memory_bytes) = memory_status();
+    let gpus = detect_gpus();
+    let acceleration = acceleration_backend().to_string();
+    let gpu_usable = acceleration != "cpu" && !gpus.is_empty();
     HardwareProfile {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
+        cpu: std::env::var("PROCESSOR_IDENTIFIER").ok(),
         cpus: std::thread::available_parallelism()
             .map(|count| count.get())
             .unwrap_or(1),
-        total_memory_bytes: total_memory_bytes(),
+        total_memory_bytes,
+        available_memory_bytes,
+        gpus,
+        acceleration,
+        gpu_usable,
+    }
+}
+
+/// Which llama.cpp backend this build carries.
+pub fn acceleration_backend() -> &'static str {
+    if cfg!(feature = "cuda") {
+        "cuda"
+    } else if cfg!(feature = "vulkan") {
+        "vulkan"
+    } else if cfg!(feature = "metal") {
+        "metal"
+    } else {
+        "cpu"
     }
 }
 
 #[cfg(windows)]
-fn total_memory_bytes() -> Option<u64> {
+fn memory_status() -> (Option<u64>, Option<u64>) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-    (ok != 0).then_some(status.ullTotalPhys)
+    if ok == 0 {
+        (None, None)
+    } else {
+        (Some(status.ullTotalPhys), Some(status.ullAvailPhys))
+    }
 }
 
 #[cfg(not(windows))]
-fn total_memory_bytes() -> Option<u64> {
-    None
+fn memory_status() -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
+/// Display adapters from the Windows display class registry key.
+#[cfg(windows)]
+fn detect_gpus() -> Vec<GpuInfo> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    const DISPLAY_CLASS: &str =
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(class) = hklm.open_subkey_with_flags(DISPLAY_CLASS, KEY_READ) else {
+        return Vec::new();
+    };
+    let mut gpus = Vec::new();
+    for key_name in class.enum_keys().flatten() {
+        let Ok(adapter) = class.open_subkey_with_flags(&key_name, KEY_READ) else {
+            continue;
+        };
+        let Ok(name) = adapter.get_value::<String, _>("DriverDesc") else {
+            continue;
+        };
+        let name = name.trim().to_string();
+        let lower = name.to_ascii_lowercase();
+        if name.is_empty()
+            || lower.contains("basic render")
+            || lower.contains("remote display")
+            || lower.contains("virtual")
+        {
+            continue;
+        }
+        let vram_bytes = adapter
+            .get_value::<u64, _>("HardwareInformation.qwMemorySize")
+            .ok()
+            .or_else(|| {
+                adapter
+                    .get_value::<u32, _>("HardwareInformation.MemorySize")
+                    .ok()
+                    .map(u64::from)
+            })
+            .filter(|bytes| *bytes > 0);
+        let vendor = if lower.contains("nvidia") {
+            Some("NVIDIA")
+        } else if lower.contains("amd") || lower.contains("radeon") || lower.contains("ati ") {
+            Some("AMD")
+        } else if lower.contains("intel") {
+            Some("Intel")
+        } else {
+            None
+        };
+        gpus.push(GpuInfo {
+            name,
+            vendor: vendor.map(str::to_string),
+            vram_bytes,
+        });
+    }
+    gpus
+}
+
+#[cfg(not(windows))]
+fn detect_gpus() -> Vec<GpuInfo> {
+    Vec::new()
 }
 
 // ------------------------------------------------------------------- feature
@@ -424,8 +531,11 @@ impl HfClient {
                 .primary_gguf()
                 .and_then(|file| file.size)
                 .map(|size| estimate_memory_bytes(size, feature));
-            let fits_memory = match (hardware.total_memory_bytes, estimated_memory_bytes) {
-                (Some(total), Some(needed)) => Some(needed < total / 2),
+            let headroom = hardware
+                .available_memory_bytes
+                .or(hardware.total_memory_bytes);
+            let fits_memory = match (headroom, estimated_memory_bytes) {
+                (Some(available), Some(needed)) => Some(needed < available / 2),
                 _ => None,
             };
             assessments.push(ModelAssessment {
@@ -470,15 +580,20 @@ impl HfClient {
 
     /// Download one GGUF file from a repository into the application-managed
     /// model directory. The user must call this explicitly.
+    ///
+    /// The transfer is resumable: a paused or interrupted transfer keeps its
+    /// `.part` file and a small metadata sidecar, and the next call asks the
+    /// server for the remaining range. A server that ignores the range restarts
+    /// the file from zero instead of assembling an invalid one.
     pub fn download(
         &self,
         config: &Config,
         repo: &str,
         file: &str,
         expected_sha256: Option<&str>,
-        cancel: &AtomicBool,
+        control: &DownloadControl<'_>,
         reporter: &mut dyn FnMut(u64, Option<u64>),
-    ) -> Result<ModelDownloadOutcome> {
+    ) -> Result<DownloadOutcome> {
         validate_repo_id(repo)?;
         validate_model_file(file)?;
         let file_name = file
@@ -492,94 +607,326 @@ impl HfClient {
                 destination.display()
             )));
         }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let partial = partial_path(&destination);
+        let meta_path = partial_meta_path(&destination);
         let url = format!("{}/{repo}/resolve/main/{file}?download=true", self.endpoint);
+
+        // Reuse a partial file only when it belongs to this exact URL.
+        let previous: Option<PartialMeta> = std::fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let mut existing = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        if existing > 0
+            && previous
+                .as_ref()
+                .map(|meta| meta.url != url)
+                .unwrap_or(true)
+        {
+            // Unknown origin: never assemble an invalid file.
+            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_file(&meta_path);
+            existing = 0;
+        }
+
         let mut request = self.agent.get(&url);
         if let Some(authorization) = self.authorization(&url) {
             request = request.set("Authorization", &authorization);
         }
+        if existing > 0 {
+            request = request.set("Range", &format!("bytes={existing}-"));
+            if let Some(etag) = previous.as_ref().and_then(|meta| meta.etag.as_deref()) {
+                request = request.set("If-Range", etag);
+            }
+        }
         let response = request
             .call()
             .map_err(|error| KhemnoraError::Provider(format!("model download failed: {error}")))?;
-        let total: Option<u64> = response
-            .header("Content-Length")
-            .and_then(|value| value.parse().ok());
-        if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temporary = destination.with_extension("gguf.part");
-        let result = (|| -> Result<(u64, String)> {
-            let mut reader = response.into_reader();
-            let mut file = std::fs::File::create(&temporary)?;
-            let mut hasher = Sha256::new();
-            let mut buffer = vec![0u8; 256 * 1024];
-            let mut written = 0u64;
-            loop {
-                if cancel.load(Ordering::SeqCst) {
-                    return Err(KhemnoraError::Conflict(
-                        "model download was cancelled".to_string(),
-                    ));
-                }
-                let read = reader.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(&buffer[..read]);
-                file.write_all(&buffer[..read])?;
-                written += read as u64;
-                reporter(written, total);
+        let status = response.status();
+        let etag = response.header("ETag").map(str::to_string);
+        let (existing, total) = if status == 206 {
+            let (start, total) = response
+                .header("Content-Range")
+                .and_then(parse_content_range)
+                .ok_or_else(|| {
+                    KhemnoraError::Provider(
+                        "Hugging Face returned an invalid partial response".to_string(),
+                    )
+                })?;
+            if start != existing {
+                let _ = std::fs::remove_file(&partial);
+                let _ = std::fs::remove_file(&meta_path);
+                return Err(KhemnoraError::Provider(format!(
+                    "the server resumed at byte {start}, expected {existing}; the partial file was discarded, retry"
+                )));
             }
-            file.flush()?;
-            file.sync_all()?;
-            if written == 0 {
-                return Err(KhemnoraError::Provider(
-                    "model download returned an empty file".to_string(),
-                ));
-            }
-            if let Some(total) = total {
-                if written != total {
+            (existing, total)
+        } else {
+            // The server ignored the range (or this is a first download): the
+            // body is the whole file, so any old partial data is discarded.
+            (
+                0,
+                response
+                    .header("Content-Length")
+                    .and_then(|value| value.parse().ok()),
+            )
+        };
+
+        if let Some(total) = total {
+            if let Some(free) = available_disk_bytes(&destination) {
+                let remaining = total.saturating_sub(existing);
+                if free < remaining + 64 * 1024 * 1024 {
                     return Err(KhemnoraError::Provider(format!(
-                        "model download incomplete: {written} of {total} bytes"
+                        "not enough free disk space: {remaining} bytes are needed, {free} are available"
                     )));
                 }
             }
-            let digest = hex::encode(hasher.finalize());
-            if let Some(expected) = expected_sha256 {
+        }
+
+        let meta = PartialMeta {
+            url: url.clone(),
+            etag,
+            total,
+        };
+        std::fs::write(&meta_path, serde_json::to_vec(&meta)?)?;
+
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(existing > 0)
+            .truncate(existing == 0)
+            .open(&partial)?;
+        let mut reader = response.into_reader();
+        let mut buffer = vec![0u8; 256 * 1024];
+        let mut written = existing;
+        let mut hasher = Sha256::new();
+        // A resumed file must hash its existing prefix too.
+        if existing > 0 {
+            let mut prefix = std::fs::File::open(&partial)?;
+            let mut prefix_buffer = vec![0u8; 256 * 1024];
+            let mut hashed = 0u64;
+            while hashed < existing {
+                let read = prefix.read(&mut prefix_buffer)?;
+                if read == 0 {
+                    break;
+                }
+                hashed += read as u64;
+                hasher.update(&prefix_buffer[..read]);
+            }
+            if hashed != existing {
+                return Err(KhemnoraError::Provider(
+                    "the partial model file changed while resuming".to_string(),
+                ));
+            }
+        }
+        loop {
+            if control.cancel.load(Ordering::SeqCst) {
+                drop(file);
+                let _ = std::fs::remove_file(&partial);
+                let _ = std::fs::remove_file(&meta_path);
+                return Ok(DownloadOutcome::Cancelled);
+            }
+            if control.pause.load(Ordering::SeqCst) {
+                file.flush()?;
+                file.sync_all()?;
+                return Ok(DownloadOutcome::Paused {
+                    downloaded: written,
+                });
+            }
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            file.write_all(&buffer[..read])?;
+            written += read as u64;
+            reporter(written, total);
+        }
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+
+        if written == 0 {
+            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_file(&meta_path);
+            return Err(KhemnoraError::Provider(
+                "model download returned an empty file".to_string(),
+            ));
+        }
+        if let Some(total) = total {
+            if written != total {
+                // Keep the partial file: this is exactly the resumable case.
+                return Ok(DownloadOutcome::Interrupted {
+                    downloaded: written,
+                    total: Some(total),
+                });
+            }
+        }
+
+        // Integrity: a published checksum is authoritative, otherwise the
+        // size and the GGUF signature are the only honest evidence.
+        let sha256 = hex::encode(hasher.finalize());
+        let integrity = match expected_sha256 {
+            Some(expected) => {
                 let expected = expected
                     .trim()
                     .trim_start_matches("sha256:")
                     .to_ascii_lowercase();
-                if !expected.is_empty() && digest != expected {
+                if !expected.is_empty() && sha256 != expected {
+                    let _ = std::fs::remove_file(&partial);
+                    let _ = std::fs::remove_file(&meta_path);
                     return Err(KhemnoraError::Invalid(
-                        "the downloaded model failed its SHA-256 integrity check".to_string(),
+                        "the downloaded model failed its SHA-256 integrity check; the partial file was removed"
+                            .to_string(),
                     ));
                 }
+                IntegrityStatus::VerifiedSha256
             }
-            Ok((written, digest))
-        })();
-        match result {
-            Ok((bytes, sha256)) => {
-                std::fs::rename(&temporary, &destination)?;
-                Ok(ModelDownloadOutcome {
-                    path: destination,
-                    bytes,
-                    sha256,
-                })
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&temporary);
-                Err(error)
-            }
+            None if total.is_some() => IntegrityStatus::SizeOnly,
+            None => IntegrityStatus::Unavailable,
+        };
+        if !has_gguf_magic(&partial)? {
+            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_file(&meta_path);
+            return Err(KhemnoraError::Invalid(
+                "the downloaded file is not a GGUF model; the partial file was removed".to_string(),
+            ));
         }
+        std::fs::rename(&partial, &destination)?;
+        let _ = std::fs::remove_file(&meta_path);
+        Ok(DownloadOutcome::Completed(ModelDownloadOutcome {
+            path: destination,
+            bytes: written,
+            sha256,
+            integrity,
+            resumed_from: existing,
+        }))
     }
 }
 
-/// Evidence for a completed, verified download.
+/// How strongly a completed download was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrityStatus {
+    /// The published SHA-256 matched the downloaded bytes.
+    VerifiedSha256,
+    /// No checksum was published; the size and GGUF signature matched.
+    SizeOnly,
+    /// No checksum and no size were available; only the GGUF signature.
+    Unavailable,
+}
+
+/// Evidence for a completed download.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDownloadOutcome {
     pub path: PathBuf,
     pub bytes: u64,
     pub sha256: String,
+    pub integrity: IntegrityStatus,
+    /// Bytes reused from a previous partial transfer.
+    pub resumed_from: u64,
+}
+
+/// Result of one transfer attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum DownloadOutcome {
+    Completed(ModelDownloadOutcome),
+    /// Stopped by the user; the partial file is kept for a resume.
+    Paused {
+        downloaded: u64,
+    },
+    /// Stopped by the user; the partial file was removed.
+    Cancelled,
+    /// Connection ended before the expected size; the partial file is kept.
+    Interrupted {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+}
+
+/// Cooperative controls for one transfer. The flags live with the caller so a
+/// UI command can set them while the transfer runs.
+#[derive(Debug)]
+pub struct DownloadControl<'a> {
+    pub cancel: &'a AtomicBool,
+    pub pause: &'a AtomicBool,
+}
+
+impl<'a> DownloadControl<'a> {
+    pub fn new(cancel: &'a AtomicBool, pause: &'a AtomicBool) -> Self {
+        Self { cancel, pause }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PartialMeta {
+    url: String,
+    etag: Option<String>,
+    total: Option<u64>,
+}
+
+fn partial_path(destination: &std::path::Path) -> PathBuf {
+    let mut name = destination.as_os_str().to_os_string();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+fn partial_meta_path(destination: &std::path::Path) -> PathBuf {
+    let mut name = destination.as_os_str().to_os_string();
+    name.push(".part.json");
+    PathBuf::from(name)
+}
+
+/// `bytes START-END/TOTAL` from a 206 response.
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    let start = start.trim().parse().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        value => Some(value.parse().ok()?),
+    };
+    Some((start, total))
+}
+
+fn has_gguf_magic(path: &std::path::Path) -> Result<bool> {
+    let mut header = [0u8; 4];
+    let mut file = std::fs::File::open(path)?;
+    let read = file.read(&mut header)?;
+    Ok(read == 4 && &header == b"GGUF")
+}
+
+#[cfg(windows)]
+fn available_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let directory = path.parent()?;
+    let wide: Vec<u16> = directory
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+fn available_disk_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
 }
 
 /// One durable notification per model file, updated in place as a download
@@ -691,6 +1038,17 @@ impl ModelDownloadNotice {
     /// fresh: a retry after a failure must not inherit the old severity.
     pub fn close(&self, store: &mut crate::db::Store) {
         let _ = store.dismiss_notifications_by_dedup(&self.dedup_key);
+    }
+
+    /// Record a non-terminal state (paused, interrupted, cancelled).
+    pub fn note(
+        &self,
+        store: &mut crate::db::Store,
+        severity: NotificationSeverity,
+        title: &str,
+        message: String,
+    ) {
+        self.record(store, severity, title, message, None);
     }
 
     pub fn succeeded(&self, store: &mut crate::db::Store, message: String) {

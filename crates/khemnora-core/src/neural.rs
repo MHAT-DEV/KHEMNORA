@@ -134,9 +134,15 @@ impl NeuralEmbedder {
         let max_tokens = config.max_tokens.clamp(16, MAX_TOKENS_LIMIT);
 
         let params = LlamaModelParams::default().with_n_gpu_layers(config.gpu_layers);
-        let model = LlamaModel::load_from_file(backend, path, &params).map_err(|error| {
-            KhemnoraError::Provider(format!("cannot load embedding model: {error}"))
-        })?;
+        // One process-wide model per identity: loading the same file again must
+        // not leak another copy of its weights.
+        let fingerprint = crate::embedding_model::model_fingerprint(path)?;
+        let key = format!(
+            "{}:{fingerprint}:{}",
+            path.to_string_lossy(),
+            config.gpu_layers
+        );
+        let model = shared_model(backend, path, &params, key)?;
         let dimensions = usize::try_from(model.n_embd_out())
             .map_err(|_| KhemnoraError::Provider("invalid embedding width".to_string()))?;
         if dimensions == 0 {
@@ -152,9 +158,6 @@ impl NeuralEmbedder {
             }
         }
 
-        // The context borrows the model. Leaking both gives the context a
-        // 'static lifetime; one model per process is the intended design.
-        let model: &'static LlamaModel = Box::leak(Box::new(model));
         let mut context_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(max_tokens))
             .with_n_batch(max_tokens)
@@ -176,7 +179,6 @@ impl NeuralEmbedder {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model.gguf".to_string());
-        let fingerprint = crate::embedding_model::model_fingerprint(path)?;
         Ok(Self {
             model_id: format!("neural:{file_name}:{dimensions}:{fingerprint}"),
             dimensions,
@@ -326,6 +328,39 @@ fn prepare_text(prefix: &str, text: &str) -> String {
     } else {
         format!("{prefix}{text}")
     }
+}
+
+/// One retained model per process. The llama.cpp context borrows its model, so
+/// the model is kept for the process lifetime; loading the same identity again
+/// reuses it instead of leaking another copy. Switching models retains the
+/// previous one until the process exits (documented limitation).
+struct SharedModel {
+    key: String,
+    model: &'static LlamaModel,
+}
+
+fn shared_model(
+    backend: &'static LlamaBackend,
+    path: &Path,
+    params: &LlamaModelParams,
+    key: String,
+) -> Result<&'static LlamaModel> {
+    static SHARED: OnceLock<Mutex<Option<SharedModel>>> = OnceLock::new();
+    let slot = SHARED.get_or_init(|| Mutex::new(None));
+    let mut guard = slot
+        .lock()
+        .map_err(|_| KhemnoraError::Provider("model cache lock poisoned".to_string()))?;
+    if let Some(shared) = guard.as_ref() {
+        if shared.key == key {
+            return Ok(shared.model);
+        }
+    }
+    let model = LlamaModel::load_from_file(backend, path, params).map_err(|error| {
+        KhemnoraError::Provider(format!("cannot load embedding model: {error}"))
+    })?;
+    let model: &'static LlamaModel = Box::leak(Box::new(model));
+    *guard = Some(SharedModel { key, model });
+    Ok(model)
 }
 
 /// Shared process-wide backend. llama.cpp allows exactly one initialization.

@@ -30,6 +30,7 @@ pub mod lifecycle;
 pub mod mcp;
 pub mod migrations;
 pub mod model_hub;
+pub mod model_runtime;
 pub mod models;
 #[cfg(feature = "neural")]
 pub mod neural;
@@ -138,8 +139,13 @@ pub use mcp::{
 pub use migrations::{MigrationOutcome, MigrationStatus, PendingMigration};
 pub use model_hub::{
     assess, hardware_profile, hf_connect_user, hf_disconnect_user, hf_identity_status,
-    Compatibility, HardwareProfile, HfClient, HfIdentity, HfModelInfo, ModelAssessment,
-    ModelDownloadOutcome, ModelFeature, ModelFile, ModelRecommendation,
+    Compatibility, DownloadControl, DownloadOutcome, GpuInfo, HardwareProfile, HfClient,
+    HfIdentity, HfModelInfo, IntegrityStatus, ModelAssessment, ModelDownloadOutcome, ModelFeature,
+    ModelFile, ModelRecommendation,
+};
+pub use model_runtime::{
+    backend_version, load_evidence, runtime_status, verify_embedding_model, RuntimeEvidence,
+    RuntimeStatus,
 };
 pub use models::{
     AuditEntry, ContradictionCandidate, Document, DuplicateGroup, Entity, GraphIssue,

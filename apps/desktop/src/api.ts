@@ -511,6 +511,7 @@ export const api = {
       confirm,
     }),
   modelCancelDownload: () => invoke<void>("model_cancel_download"),
+  modelPauseDownload: () => invoke<void>("model_pause_download"),
 };
 
 export type Api = typeof api;

@@ -487,11 +487,22 @@ export interface ModelAssessment {
   fitsMemory: boolean | null;
 }
 
+export interface GpuInfo {
+  name: string;
+  vendor: string | null;
+  vramBytes: number | null;
+}
+
 export interface HardwareProfile {
   os: string;
   arch: string;
+  cpu: string | null;
   cpus: number;
   totalMemoryBytes: number | null;
+  availableMemoryBytes: number | null;
+  gpus: GpuInfo[];
+  acceleration: string;
+  gpuUsable: boolean;
 }
 
 export interface HfIdentity {
@@ -508,11 +519,20 @@ export interface ModelRecommendation {
   identity: HfIdentity;
 }
 
-export interface ModelDownloadOutcome {
-  path: string;
-  bytes: number;
-  sha256: string;
-}
+export type IntegrityStatus = "verified_sha256" | "size_only" | "unavailable";
+
+export type ModelDownloadOutcome =
+  | {
+      status: "completed";
+      path: string;
+      bytes: number;
+      sha256: string;
+      integrity: IntegrityStatus;
+      resumedFrom: number;
+    }
+  | { status: "paused"; downloaded: number }
+  | { status: "cancelled" }
+  | { status: "interrupted"; downloaded: number; total: number | null };
 
 export interface ModelProgress {
   downloaded: number;

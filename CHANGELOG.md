@@ -4,6 +4,44 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.6] - 2026-12-22
+
+Internal development milestone: real model-runtime verification, hardware
+awareness and resumable downloads. Schema stays v12. Not a public release.
+
+### Added
+
+- Runtime verification of GGUF models: a real load plus embedding smoke checks
+  (dimensions, finite values, non-zero vector, Thai and empty input, distinct
+  vectors), persisted beside the model with the backend version and file
+  identity. Verification is invalidated when the file or backend changes.
+- `khem embeddings verify` and `khem embeddings hardware`.
+- Hardware profile: CPU identifier, logical cores, total and available RAM,
+  display adapters with VRAM (Windows display-class registry), compiled backend
+  acceleration and whether that backend can use the detected GPU.
+- Resumable model downloads with a partial file and metadata sidecar, HTTP
+  Range/If-Range, 206 validation, safe restart when a server ignores ranges,
+  pause, cancel, disk-space preflight and explicit integrity levels (SHA-256
+  verified, size only, unavailable).
+- One retained llama.cpp model per process identity: repeated loads no longer
+  leak another copy of the weights.
+
+### Changed
+
+- Model downloads integrate pause, cancel and terminal states with the
+  Notifications Hub.
+- The recommendation dialog shows the detected hardware and states that
+  metadata compatibility is not runtime verification.
+
+### Notes
+
+- Text generation is not implemented: the llama.cpp integration in this
+  repository exposes embeddings only. It is not claimed as supported.
+- GPU acceleration is not claimed: the release build is CPU-only even when a
+  GPU is detected.
+- Internal milestone: no tag, GitHub Release, installer, signature or updater
+  manifest is published.
+
 ## [0.4.5] - 2026-12-22
 
 Internal development milestone: contextual Hugging Face model discovery,

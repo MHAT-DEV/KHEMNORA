@@ -555,6 +555,8 @@ checks.
 0.4.5 adds contextual Hugging Face model discovery: feature-specific
 recommendations, compatibility assessment, user-owned identity and explicitly
 confirmed downloads ([`docs/MODEL_HUB.md`](docs/MODEL_HUB.md)).
+0.4.6 adds real runtime verification of GGUF models, hardware awareness and
+resumable downloads with explicit integrity levels.
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

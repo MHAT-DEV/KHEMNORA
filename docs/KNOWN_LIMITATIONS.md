@@ -1,6 +1,6 @@
-# KHEMNORA 0.4.5 - Known Limitations
+# KHEMNORA 0.4.6 - Known Limitations
 
-Honest limits of the 0.4.5 development milestone (schema version 12, an
+Honest limits of the 0.4.6 development milestone (schema version 12, an
 additive migration from 11), observed or documented in this repository as of
 2026-12-22. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
@@ -410,11 +410,34 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   an unsupported architecture), and that is reported at load time.
 - Only the smallest GGUF file of a repository is offered by default.
 - Gated repositories require the user's own accepted access on Hugging Face.
-- Downloads can be cancelled but not paused; a cancelled transfer removes its
-  partial file.
-- GPU and VRAM are not detected, so no GPU recommendations are made.
+- Downloads can be paused (the partial file is kept and resumed) or cancelled
+  (the partial file is removed). A resume is only possible while the server
+  supports range requests; otherwise the file restarts from zero.
+- Display adapters and VRAM are detected on Windows, but this build is CPU-only
+  (no CUDA/Vulkan/Metal), so no GPU acceleration is claimed or recommended.
 - The Hugging Face identity is per installation in the OS credential store, not
   part of the vault, and does not follow a backup.
 - The user-owned token flow is covered by automated tests and token-isolation
   checks, not by a real Hugging Face account: this repository's tests never use
   private credentials.
+
+## Model runtime and hardware (0.4.6)
+
+- The llama.cpp integration supports **embeddings only**. Text generation,
+  token streaming and generation cancellation are not implemented, and the
+  runtime reports that honestly.
+- GPU acceleration is not available in the shipped build: llama.cpp is compiled
+  CPU-only. A detected NVIDIA/AMD/Intel adapter is hardware information, not a
+  promise that inference uses it.
+- Model unload is limited: the loaded model stays memory-mapped for the process
+  lifetime, and switching models retains the previous one until exit. Repeated
+  loads of the same file are shared, not duplicated.
+- A loaded model file cannot be replaced or deleted on Windows until the
+  process exits (it is memory-mapped).
+- Runtime verification is structural (dimensions, finite values, non-zero,
+  Thai/empty input, distinct vectors), not a quality benchmark.
+- Context-window memory overhead is not precisely estimated: the memory figure
+  is file size times a labelled factor.
+- Download pause/resume was verified against a local range-capable HTTP stub,
+  not against Hugging Face itself (its network is intermittent here).
+- Physical power-loss and kernel-crash tests were not performed.
