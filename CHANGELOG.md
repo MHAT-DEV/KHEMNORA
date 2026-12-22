@@ -4,6 +4,70 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.10] - 2026-12-22
+
+Internal development milestone: memory intelligence and knowledge-quality
+improvements. No schema change (stays v13). Not a public release.
+
+### Added
+
+- Optional model-assisted pair comparison for quality issues. It runs on one
+  explicit pair at a time, never automatically over the vault, is cancellable
+  through the shared AI job control, and returns an advisory assessment
+  (`same_fact`, `additional_information`, `complementary`, `conflict` or
+  `uncertain`) with evidence, confidence and model name.
+- `khem knowledge quality compare <issue-id>` and the desktop
+  `quality_ai_compare` command. The desktop Quality tab has a "Compare with AI"
+  action, a Stop button while it runs, and labels the result as an AI-assisted
+  suggestion.
+- `khem benchmark --baseline <report.json>` compares per group and exits
+  non-zero on any regression, missing group or incomparable embedder.
+- Quality issues now carry an assessment separate from their kind:
+  `exact_duplicate`, `near_duplicate`, `explicit_contradiction`,
+  `possible_contradiction`, `possible_supersession`, `uncertain` or
+  `weak_provenance`. Complementary claim pairs are not raised as issues, but
+  the AI pair comparison can report `complementary`. A newer claim is never
+  assumed correct.
+- Quality scan reports `open_total`, the number of open issues even when the
+  returned page is bounded.
+- Retrieval regression comparison (`compare_benchmark_reports`): per-group
+  regressions are listed separately, missing groups count as regressions, and
+  runs with a different mode, search option or embedder are marked
+  incomparable instead of being compared silently.
+- Pinned v0.4.9 per-group retrieval floors for the built-in corpus with the
+  hashing hybrid pipeline.
+
+### Changed
+
+- Claim review distinguishes explicit contradictions from possible ones by
+  evidence strength, reports disjoint-time differing claims as possible
+  supersession, and no longer calls identical assertions at different times
+  "outdated".
+- Contradiction issues include both claim statements with their valid-time
+  ranges and an explicit reminder that a newer record is not automatically
+  correct.
+- The Knowledge Quality tab shows the unresolved total, filters by issue type
+  and status, sorts by confidence or type, opens both source records side by
+  side, filters related issues for one memory, and marks deterministic versus
+  AI-assisted results.
+- CLI quality decisions and comparisons now take the near-duplicate threshold
+  used by the scan (`--near-threshold`), so an issue found at 0.3 can be
+  reviewed instead of failing with "rescan". The scan default is now 0.6, the
+  same as the desktop and the core.
+
+### Verified
+
+- Rust workspace: 717 passed, 0 failed, 25 ignored across 60 suites.
+- Real local-model suites: 11 generation, 3 embedding and 1 CLI inference test.
+- Frontend: 178 passed in 37 files; TypeScript, the production build,
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Packaged desktop UI Automation: search without AI, quality scan, source
+  comparison, filters, sort, related issues, resolve/dismiss/reopen, theme and
+  language switch, clean exit, and decision persistence across a restart.
+- Retrieval benchmark: the hashing hybrid is unchanged from 0.4.9
+  (Recall@10 0.857, MRR 0.679, NDCG@10 0.720). Nomic runs stayed below it and
+  varied between repeats (Recall@10 0.667-0.762), so no ranking change was made.
+
 ## [0.4.9] - 2026-12-22
 
 Internal development milestone: knowledge quality, multilingual retrieval

@@ -771,6 +771,30 @@ textarea {
   gap: 8px;
 }
 
+/* Side-by-side memory records in the quality review. */
+.memory-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.memory-compare article {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--bg-panel);
+  min-width: 0;
+}
+
+.memory-compare article > * {
+  overflow-wrap: anywhere;
+}
+
+.memory-compare .memory-content {
+  white-space: pre-wrap;
+}
+
 /* ------------------------------------------------------------ notifications */
 
 .notification-toolbar {

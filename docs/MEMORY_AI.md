@@ -161,12 +161,47 @@ The quality view aggregates the deterministic detectors that already exist:
 - uncertain claim relations,
 - model-derived memories with no attached source.
 
-Every issue reports its certainty (`definite` or `candidate`), confidence,
-affected memory and claim ids, and the evidence that produced it. Dismiss and
-resolve decisions are stored in the additive v13 table
+Every issue reports its certainty (`definite` or `candidate`), an assessment,
+confidence, affected memory and claim ids, and the evidence that produced it.
+The assessment is separate from the issue kind:
+
+| Assessment | Meaning |
+| --- | --- |
+| `exact_duplicate` | Byte- or normalization-identical content |
+| `near_duplicate` | Similar wording or claims; a human decides |
+| `explicit_contradiction` | Incompatible assertions with overlapping time and compatible scope/unit evidence |
+| `possible_contradiction` | Incompatible assertion, but time, scope or unit evidence is incomplete |
+| `possible_supersession` | Older record may be replaced by a newer one; never assumed correct |
+| `complementary` | Different aspects that can both be true |
+| `uncertain` | Not enough context to decide |
+| `weak_provenance` | Model-derived memory with no attached source |
+
+Pairs that are merely complementary are not raised as issues. A newer claim is
+never assumed correct: disjoint valid times only produce a possible-supersession
+issue, and the explanation repeats that scope, time and context must be checked.
+
+Dismiss and resolve decisions are stored in the additive v13 table
 `memory_quality_decisions` and audited. A decision never merges, rewrites or
 deletes a memory; editing and merging stay in the ordinary memory views, which
 preserve revisions and provenance.
+
+### Optional AI pair comparison
+
+The deterministic scan comes first. A model comparison is only started by an
+explicit user action on one issue, through `compare_memory_pair`. It asks the
+model whether the two memories state the same fact, add information, complement
+each other, conflict, or cannot be judged. It is bounded to that pair, runs
+through the shared single-request AI control (cancellable between tokens), and
+returns an advisory assessment. Placeholder relations are rejected, and a reply
+without evidence has its confidence capped at 0.5. The result is never written
+into either memory and never merges anything. The Quality tab shows a Stop
+button while the comparison runs.
+
+If no model is configured, the deterministic scan and review still work; the AI
+action reports the provider error. Measured with the available 135M SmolLM2
+instruct model, the pair comparison returned no JSON object and was reported as
+a provider error rather than being guessed. A larger instruction-tuned model is
+required for a useful verdict.
 
 ```powershell
 khem knowledge quality scan
@@ -174,11 +209,13 @@ khem knowledge quality scan --include-decided
 khem knowledge quality dismiss <issue-id> --note "intentional repetition"
 khem knowledge quality resolve <issue-id>
 khem knowledge quality reopen <issue-id>
+khem knowledge quality compare <issue-id>
 khem knowledge quality decisions
 ```
 
-The Knowledge area has a Quality tab with the same review actions and an
-"open memory" handoff to the memory explorer.
+The Knowledge area has a Quality tab with the same review actions, an "open
+memory" handoff, filters, confidence sorting, side-by-side source records and
+the same optional AI comparison.
 
 ## CLI
 
@@ -203,6 +240,9 @@ The benchmark is reproducible and uses a disposable in-memory vault:
 khem benchmark
 khem benchmark --mode lexical
 khem benchmark --deduplicate --diversify
+# Save a JSON report once, then fail on any per-group regression later:
+khem --json benchmark > baseline.json
+khem benchmark --baseline baseline.json
 ```
 
 It measures Recall@5, Recall@10, Precision@5, MRR, NDCG@10, top-5 context
@@ -220,7 +260,7 @@ multilingual embedding model installed), hybrid mode:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Lexical | 0.667 | 0.171 | 0.643 | 0.649 | 0.540 | 0.048 | 0.86 ms |
 | Hybrid | 0.857 | 0.190 | 0.679 | 0.720 | 0.206 | 0.028 | 1.41 ms |
-| Hybrid + nomic-embed-text-v1.5 (768d) | 0.762 | 0.171 | 0.629 | 0.659 | 0.171 | 0.052 | 13.56 ms |
+| Hybrid + nomic-embed-text-v1.5 (768d), 3 runs | 0.667–0.762 | 0.171 | 0.629–0.677 | 0.660–0.695 | 0.171 | 0.048–0.052 | 13.6–15.0 ms |
 
 Cross-language groups, hybrid mode:
 
@@ -230,11 +270,18 @@ Cross-language groups, hybrid mode:
 | English query, Thai doc (`en->th`) | 3 | 0.333 | 0.042 | 0.105 |
 
 With the real nomic-embed-text-v1.5 model (English-first, 768 dimensions), the
-cross-language groups were `th->en` Recall@10 0.333, MRR 0.033, NDCG@10 0.096
-and `en->th` Recall@10 0.333, MRR 0.033, NDCG@10 0.096. Indexing took 166 ms and
-the vectors occupied 55,296 bytes. This is a real semantic embedder, but it is
-not multilingual: it did not improve Thai/English cross-language retrieval and
-slightly lowered overall hybrid recall on this corpus.
+cross-language groups were `th->en` Recall@10 0.000, MRR 0.000, NDCG@10 0.000
+and `en->th` Recall@10 0.333, MRR 0.033, NDCG@10 0.096. Indexing took 166-260 ms
+and the vectors occupied 55,296 bytes. This is a real semantic embedder, but it
+is not multilingual: it did not improve Thai/English cross-language retrieval
+and its overall hybrid Recall@10 (0.667-0.762) stayed below the hashing hybrid
+(0.857). Ranking logic was not changed because no reproducible gain was
+measured.
+
+The neural numbers are not bit-reproducible: three runs of the same corpus and
+model gave different overall scores. The hashing embedder is deterministic and
+is the one used for the pinned regression floors. Treat neural comparisons as
+noisy evidence and repeat runs before claiming a change.
 
 Interpretation: the hashing embedder is word/character-n-gram based. It cannot
 translate, so these cross-language numbers are lexical artifacts, not semantic
@@ -247,6 +294,13 @@ corpus duplicate documents are labelled relevant, so recall can fall.
 Ranking explanations come from `RetrievalHit::explanation()`: they list the
 channels (BM25, cosine similarity, graph proximity, cue, filter) and the fused
 score. No reranking model is claimed or simulated.
+
+Regression protection: `compare_benchmark_reports` compares a run with a
+recorded baseline per group and per metric. It reports each regression
+separately instead of collapsing them into one average, counts a missing
+language group as a regression, and marks runs with a different mode, search
+options or embedder as incomparable. The core test suite pins the measured
+v0.4.9 hashing-hybrid floors, including `th->en` and `en->th`.
 
 ## Privacy
 
@@ -277,9 +331,11 @@ score. No reranking model is claimed or simulated.
   is installed and that entry has no download source, so semantic cross-language
   quality is not measured.
 - Quality detection is deterministic and lexical/claim-based. Paraphrased
-  duplicates with little shared vocabulary are missed; the labelled evaluation
-  reports those false negatives instead of hiding them. No model-assisted
-  quality detection is claimed.
+  duplicates with little shared vocabulary are still missed unless the user
+  explicitly runs the optional AI comparison on that pair; the labelled
+  evaluation reports those false negatives instead of hiding them. The AI
+  comparison is an advisory model suggestion, not verified fact, and it can be
+  wrong in either direction.
 - Quality decisions are advisory records. Nothing is merged or deleted
   automatically, and a "resolved" decision does not itself modify a memory.
 - Bounded soak tests exist; multi-hour stability is not claimed.

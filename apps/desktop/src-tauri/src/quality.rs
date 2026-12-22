@@ -4,11 +4,14 @@
 //! Nothing here merges, rewrites or deletes a memory; editing and merging stay
 //! on the ordinary memory commands, which keep revisions and audit entries.
 
+use khemnora_core::memory_ai::{compare_memory_pair, MemoryPairAssessment};
+use khemnora_core::provider::provider_for_vault_with_cancel;
 use khemnora_core::quality_review::{
     QualityDecision, QualityDecisionStatus, QualityScanOptions, QualityScanReport,
 };
 use tauri::State;
 
+use crate::memory_ai::MemoryAiState;
 use crate::vault::{AppState, DESKTOP_ACTOR};
 
 /// Detect duplicate, conflict, outdated and provenance issues.
@@ -74,4 +77,25 @@ pub fn quality_decide(
 #[tauri::command]
 pub fn quality_reopen(vault: State<'_, AppState>, issue_id: String) -> Result<bool, String> {
     vault.with_vault(|state| state.store.clear_quality_decision(&issue_id, DESKTOP_ACTOR))
+}
+
+/// Explicitly ask the local model to compare the two memories of one issue.
+///
+/// This is one bounded pair, never a whole-vault pass. It returns an advisory
+/// assessment and writes nothing; accepting or rejecting stays a separate
+/// decision. Vault data is only read under the lock; inference runs unlocked.
+#[tauri::command]
+pub fn quality_ai_compare(
+    vault: State<'_, AppState>,
+    ai: State<'_, MemoryAiState>,
+    issue_id: String,
+) -> Result<MemoryPairAssessment, String> {
+    ai.run(|cancel| {
+        let (left, right, provider) = vault.with_vault(|state| {
+            let (_, left, right) = state.store.quality_pair_memories(&issue_id, 0.6)?;
+            let provider = provider_for_vault_with_cancel(&state.config, Some(cancel.clone()))?;
+            Ok((left, right, provider))
+        })?;
+        compare_memory_pair(provider.as_ref(), &left, &right).map_err(|error| error.to_string())
+    })
 }

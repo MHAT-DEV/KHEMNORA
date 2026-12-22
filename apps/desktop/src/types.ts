@@ -769,6 +769,33 @@ export type QualityIssueKind =
 export type QualityCertainty = "definite" | "candidate";
 export type QualityDecisionStatus = "dismissed" | "resolved";
 
+export type QualityAssessment =
+  | "exact_duplicate"
+  | "near_duplicate"
+  | "explicit_contradiction"
+  | "possible_contradiction"
+  | "possible_supersession"
+  | "complementary"
+  | "uncertain"
+  | "weak_provenance";
+
+export type PairRelation =
+  | "same_fact"
+  | "additional_information"
+  | "complementary"
+  | "conflict"
+  | "uncertain";
+
+/** Advisory model comparison of two memories; it changes nothing. */
+export interface MemoryPairAssessment {
+  leftId: string;
+  rightId: string;
+  relation: PairRelation;
+  confidence: number;
+  evidence: string[];
+  model: string;
+}
+
 export interface QualityDecision {
   issueId: string;
   kind: string;
@@ -784,6 +811,7 @@ export interface QualityIssue {
   id: string;
   kind: QualityIssueKind;
   certainty: QualityCertainty;
+  assessment: QualityAssessment;
   confidence: number;
   memoryIds: string[];
   claimIds: string[];
@@ -795,6 +823,7 @@ export interface QualityIssue {
 
 export interface QualityScanReport {
   issues: QualityIssue[];
+  openTotal: number;
   duplicateGroups: number;
   nearPairs: number;
   claimPairs: number;

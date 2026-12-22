@@ -481,6 +481,32 @@ fn components_and_retrieval_benchmark_are_inspectable() {
     assert!(lexical.status.success(), "{}", stderr(&lexical));
     let value: serde_json::Value = serde_json::from_str(&stdout(&lexical)).expect("benchmark json");
     assert_eq!(value["mode"], "lexical");
+
+    // A saved report is a regression baseline; a lowered group score fails.
+    let baseline_path = dir.path().join("benchmark-baseline.json");
+    let baseline = run(&vault, &["--json", "benchmark"]);
+    assert!(baseline.status.success(), "{}", stderr(&baseline));
+    std::fs::write(&baseline_path, stdout(&baseline)).expect("write baseline");
+    let clean = run(
+        &vault,
+        &["benchmark", "--baseline", baseline_path.to_str().unwrap()],
+    );
+    assert!(clean.status.success(), "{}", stderr(&clean));
+
+    let mut tampered: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&baseline_path).unwrap()).unwrap();
+    tampered["by_language"]["th"]["recall_at_10"] = serde_json::json!(1.1);
+    std::fs::write(&baseline_path, serde_json::to_string(&tampered).unwrap()).unwrap();
+    let regressed = run(
+        &vault,
+        &["benchmark", "--baseline", baseline_path.to_str().unwrap()],
+    );
+    assert!(!regressed.status.success());
+    assert!(
+        stderr(&regressed).contains("REGRESSION"),
+        "{}",
+        stderr(&regressed)
+    );
 }
 
 #[test]

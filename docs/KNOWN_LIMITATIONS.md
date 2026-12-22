@@ -514,3 +514,46 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   accept/reject, Stop, live network capture, installer/upgrade isolation,
   multi-DPI and screen-reader behavior remain unverified. The machine has no
   admin session, one monitor and no disposable Windows VM.
+
+## Memory intelligence and quality review (0.4.10)
+
+- AI pair comparison is optional and explicit: one issue at a time, never an
+  automatic whole-vault pass. It depends on the installed model. With the 135M
+  SmolLM2 instruct model the verdict can be wrong, generic or unparseable; a
+  reply without evidence is capped at 0.5 confidence and the UI labels every
+  result as an AI-assisted suggestion.
+- `explicit_contradiction` means the deterministic evidence is strong (known
+  overlapping time plus unit or scope evidence). It is not proof that both
+  memories are accurate; a human still decides.
+- A newer memory is never treated as correct. Disjoint-time differing claims
+  are only `possible_supersession`.
+- Paraphrase detection without AI is still lexical. Low-overlap paraphrases
+  are missed unless the user runs the AI comparison on that pair.
+- Retrieval regression floors are pinned per language group for the built-in
+  corpus and the hashing embedder. Floors are corpus-specific: they detect a
+  regression in this benchmark, not general retrieval quality.
+- Nomic still underperforms the hashing hybrid on this small corpus (overall
+  Recall@10 0.667-0.762 vs 0.857 over three runs). The corpus queries share
+  exact vocabulary with the documents, which favours lexical matching; Nomic is
+  English-first and did not help Thai cross-language cases. Neural scores
+  varied between identical runs, so they are noisy evidence, not a regression
+  signal. Ranking logic was not changed because no reproducible gain was
+  measured.
+- No schema change in 0.4.10; the vault stays at v13.
+- Packaged 0.4.10 verification (UI Automation against the release
+  `khemnora-desktop.exe`): launch, existing-vault open, memory search and
+  browse without AI, Quality scan, source-record comparison, issue-type filter,
+  confidence sort, related-issue filter, resolve and dismiss with in-session
+  reopen, theme switch (measured mean brightness 29 dark vs 248 light),
+  Thai/English switch and clean exit passed. After a restart, a dismissed
+  decision was still listed and was reopened from the UI; the vault listed its
+  memories again. Working set was 32-35 MB.
+- AI comparison in the packaged app ran with the 135M SmolLM2 model but returned
+  no JSON object, which was shown as a provider error. There was no AI proposal
+  to accept or reject, and the Stop button could not be observed before that
+  fast failure. Stop/cancel behavior is covered by frontend and core tests, not
+  by a packaged cancellation with a real model. A larger instruction-tuned
+  model is required.
+- NOT TESTED in the packaged app: installer/upgrade isolation, multi-DPI,
+  screen reader, live network capture and physical power loss. The machine has
+  a non-admin session, one monitor and no disposable Windows VM.

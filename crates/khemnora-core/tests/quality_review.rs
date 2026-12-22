@@ -283,3 +283,267 @@ fn invalid_threshold_is_rejected() {
         .expect_err("must reject");
     assert!(error.to_string().contains("between 0 and 1"));
 }
+
+#[test]
+fn bounded_scan_counts_every_open_issue_but_returns_one_page() {
+    let mut store = setup();
+    add(&mut store, "Repeated one.");
+    add(&mut store, "Repeated one.");
+    add(&mut store, "Repeated two.");
+    add(&mut store, "Repeated two.");
+    add(&mut store, "Repeated three.");
+    add(&mut store, "Repeated three.");
+    add_ai_memory(&mut store, "Model text one without a source.");
+    add_ai_memory(&mut store, "Model text two without a source.");
+    add_ai_memory(&mut store, "Model text three without a source.");
+    let report = store
+        .scan_quality_issues(&QualityScanOptions {
+            limit: 2,
+            near_duplicate_threshold: 0.3,
+            ..Default::default()
+        })
+        .expect("scan");
+    assert_eq!(report.issues.len(), 2);
+    assert!(report.bounded);
+    assert!(
+        report.open_total > report.issues.len(),
+        "open_total={} page={}",
+        report.open_total,
+        report.issues.len()
+    );
+}
+
+#[test]
+fn pair_lookup_is_re_derived_and_rejects_unknown_or_single_memory_issues() {
+    let mut store = setup();
+    add(&mut store, "Pair content.");
+    let pair_id = add(&mut store, "Pair content.");
+    add_ai_memory(&mut store, "A model wrote this with no source.");
+    let report = store
+        .scan_quality_issues(&Default::default())
+        .expect("scan");
+    let duplicate = report
+        .issues
+        .iter()
+        .find(|issue| issue.memory_ids.len() == 2)
+        .expect("duplicate pair");
+    let (issue, left, right) = store
+        .quality_pair_memories(&duplicate.id, 0.6)
+        .expect("pair");
+    assert_eq!(issue.id, duplicate.id);
+    assert!(left.id != right.id);
+    assert!(left.id == pair_id || right.id == pair_id);
+
+    let single = report
+        .issues
+        .iter()
+        .find(|issue| issue.memory_ids.len() == 1)
+        .expect("single-memory issue");
+    let error = store
+        .quality_pair_memories(&single.id, 0.6)
+        .expect_err("reject");
+    assert!(
+        error.to_string().contains("exactly two memories"),
+        "{error}"
+    );
+
+    let error = store
+        .quality_pair_memories("duplicate:does-not-exist", 0.6)
+        .expect_err("unknown");
+    assert!(error.to_string().contains("rescan"), "{error}");
+}
+
+#[test]
+fn pair_lookup_uses_the_same_threshold_as_the_scan() {
+    let mut store = setup();
+    add(&mut store, "The deployment database is SQLite.");
+    add(&mut store, "Our deployment stores its database in SQLite.");
+    let report = store
+        .scan_quality_issues(&QualityScanOptions {
+            near_duplicate_threshold: 0.3,
+            ..Default::default()
+        })
+        .expect("scan");
+    let issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.kind == QualityIssueKind::NearDuplicate)
+        .expect("near duplicate at 0.3");
+    assert!(
+        store.quality_pair_memories(&issue.id, 0.6).is_err(),
+        "a stricter threshold must not silently claim the issue"
+    );
+    let (found, _, _) = store
+        .quality_pair_memories(&issue.id, 0.3)
+        .expect("same threshold finds it");
+    assert_eq!(found.id, issue.id);
+}
+
+#[test]
+fn decided_issue_stays_comparable_and_decisions_are_not_memories() {
+    let mut store = setup();
+    add(&mut store, "Decided pair.");
+    add(&mut store, "Decided pair.");
+    let report = store
+        .scan_quality_issues(&Default::default())
+        .expect("scan");
+    let issue = report.issues.first().expect("issue").clone();
+    let before = store
+        .get_memory(&issue.memory_ids[0])
+        .expect("get")
+        .expect("exists");
+    store
+        .record_quality_decision(
+            &issue.id,
+            issue.kind,
+            &issue.memory_ids,
+            QualityDecisionStatus::Resolved,
+            None,
+            "tester",
+        )
+        .expect("decide");
+    let (decided, left, _) = store.quality_pair_memories(&issue.id, 0.6).expect("pair");
+    assert!(decided.decision.is_some());
+    assert_eq!(left.content, before.content);
+    assert_eq!(left.revision, before.revision);
+}
+
+fn claim_with_time(
+    store: &mut Store,
+    subject: &str,
+    predicate: &str,
+    object: &str,
+    number: f64,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> String {
+    let draft = NewClaim::new(subject, predicate, object)
+        .with_number(number, "people")
+        .with_validity(from.map(str::to_string), to.map(str::to_string));
+    store.add_claim(&draft, "test").expect("claim").id
+}
+
+fn issue_for_claims(
+    report: &khemnora_core::quality_review::QualityScanReport,
+    left: &str,
+    right: &str,
+) -> Option<khemnora_core::quality_review::QualityIssue> {
+    report
+        .issues
+        .iter()
+        .find(|issue| {
+            issue.claim_ids.iter().any(|id| id == left)
+                && issue.claim_ids.iter().any(|id| id == right)
+        })
+        .cloned()
+}
+
+#[test]
+fn claim_issues_distinguish_explicit_possible_and_complementary_relations() {
+    use khemnora_core::quality_review::QualityAssessment;
+
+    let mut store = setup();
+    let explicit_a = claim_with_time(
+        &mut store,
+        "ExplicitCo",
+        "employees",
+        "120",
+        120.0,
+        Some("2024-01-01T00:00:00Z"),
+        Some("2024-12-31T00:00:00Z"),
+    );
+    let explicit_b = claim_with_time(
+        &mut store,
+        "ExplicitCo",
+        "employees",
+        "80",
+        80.0,
+        Some("2024-01-01T00:00:00Z"),
+        Some("2024-12-31T00:00:00Z"),
+    );
+    let possible_a = claim_with_time(
+        &mut store,
+        "PossibleCo",
+        "employees",
+        "120",
+        120.0,
+        None,
+        None,
+    );
+    let possible_b = claim_with_time(
+        &mut store,
+        "PossibleCo",
+        "employees",
+        "80",
+        80.0,
+        None,
+        None,
+    );
+    let old_a = claim_with_time(
+        &mut store,
+        "OldCo",
+        "employees",
+        "120",
+        120.0,
+        Some("2023-01-01T00:00:00Z"),
+        Some("2023-12-31T00:00:00Z"),
+    );
+    let old_b = claim_with_time(
+        &mut store,
+        "OldCo",
+        "employees",
+        "80",
+        80.0,
+        Some("2024-01-01T00:00:00Z"),
+        Some("2024-12-31T00:00:00Z"),
+    );
+    let same_a = claim_with_time(
+        &mut store,
+        "SameCo",
+        "employees",
+        "120",
+        120.0,
+        Some("2023-01-01T00:00:00Z"),
+        Some("2023-12-31T00:00:00Z"),
+    );
+    let same_b = claim_with_time(
+        &mut store,
+        "SameCo",
+        "employees",
+        "120 staff",
+        120.0,
+        Some("2024-01-01T00:00:00Z"),
+        Some("2024-12-31T00:00:00Z"),
+    );
+
+    let report = store
+        .scan_quality_issues(&QualityScanOptions {
+            near_duplicate_threshold: 0.3,
+            ..Default::default()
+        })
+        .expect("scan");
+
+    let explicit = issue_for_claims(&report, &explicit_a, &explicit_b).expect("explicit issue");
+    assert_eq!(
+        explicit.assessment,
+        QualityAssessment::ExplicitContradiction
+    );
+    assert_eq!(explicit.kind, QualityIssueKind::Contradiction);
+
+    let possible = issue_for_claims(&report, &possible_a, &possible_b).expect("possible issue");
+    assert_eq!(
+        possible.assessment,
+        QualityAssessment::PossibleContradiction
+    );
+
+    let old = issue_for_claims(&report, &old_a, &old_b).expect("supersession issue");
+    assert_eq!(old.assessment, QualityAssessment::PossibleSupersession);
+    assert_eq!(old.kind, QualityIssueKind::Outdated);
+    assert!(old.explanation.contains("not assumed correct"));
+
+    let same_issue = issue_for_claims(&report, &same_a, &same_b);
+    assert!(
+        same_issue.is_none(),
+        "same assertion at different times is complementary, not an issue: {same_issue:?}"
+    );
+}

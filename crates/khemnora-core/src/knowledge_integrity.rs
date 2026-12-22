@@ -58,6 +58,7 @@ pub struct ClaimRelationCandidate {
     pub scope_compatible: bool,
     pub unit_compatible: bool,
     pub polarity_compatible: bool,
+    pub object_compatible: bool,
 }
 
 /// Result of one bounded, resumable integrity pass.
@@ -415,6 +416,7 @@ fn classify_claims(left: &Claim, right: &Claim) -> ClaimRelationCandidate {
         scope_compatible: scope_ok,
         unit_compatible: unit_ok,
         polarity_compatible: polarity_ok,
+        object_compatible: same_object,
     }
 }
 

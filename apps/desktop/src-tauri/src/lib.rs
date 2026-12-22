@@ -887,6 +887,7 @@ pub fn run() {
             quality::quality_decide,
             quality::quality_decisions,
             quality::quality_reopen,
+            quality::quality_ai_compare,
             retrieval_benchmark,
             updater::app_version,
             updater::check_update,

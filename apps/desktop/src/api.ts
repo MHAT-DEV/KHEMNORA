@@ -78,6 +78,7 @@ import type {
   QualityScanReport,
   QualityDecision,
   QualityDecisionStatus,
+  MemoryPairAssessment,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
@@ -187,6 +188,8 @@ export const api = {
     }),
   qualityReopen: (issueId: string) =>
     invoke<boolean>("quality_reopen", { issueId }),
+  qualityAiCompare: (issueId: string) =>
+    invoke<MemoryPairAssessment>("quality_ai_compare", { issueId }),
   createMemory: (input: NewMemoryArgs) =>
     invoke<Memory>("create_memory", { input }),
   updateMemory: (id: string, patch: MemoryPatchArgs) =>

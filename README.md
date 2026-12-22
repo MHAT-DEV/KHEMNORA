@@ -571,6 +571,11 @@ resumable downloads with explicit integrity levels.
 benchmark reporting, reviewable memory-quality issues with persisted decisions,
 and desktop review surfaces. It is an internal milestone: no tag, installer or
 public release is produced ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.10 improves the quality review: optional one-pair-at-a-time local-model
+comparison, explicit versus possible contradiction and supersession labels,
+per-group retrieval regression comparison, and a filterable Quality tab with
+side-by-side source records. It is also an internal milestone with no public
+release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

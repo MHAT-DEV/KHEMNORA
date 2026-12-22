@@ -29,7 +29,10 @@ pub struct MemoryAiState {
 }
 
 impl MemoryAiState {
-    fn run<T>(&self, job: impl FnOnce(CancelToken) -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn run<T>(
+        &self,
+        job: impl FnOnce(CancelToken) -> Result<T, String>,
+    ) -> Result<T, String> {
         if self.running.swap(true, Ordering::SeqCst) {
             return Err("an AI request is already running".to_string());
         }

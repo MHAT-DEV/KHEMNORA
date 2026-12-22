@@ -67,6 +67,47 @@ impl QualityCertainty {
     }
 }
 
+/// Human-facing classification of the relationship behind an issue.
+///
+/// This separates strong evidence from guesses: a newer memory is not
+/// automatically treated as correct, and a different value is not a
+/// contradiction without compatible scope, time and context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityAssessment {
+    /// Byte- or normalization-identical memories.
+    ExactDuplicate,
+    /// Similar wording or claims; a human must decide.
+    NearDuplicate,
+    /// Incompatible assertions with overlapping time and compatible scope.
+    ExplicitContradiction,
+    /// Incompatible assertions with incomplete time, scope or unit evidence.
+    PossibleContradiction,
+    /// Older record may be replaced by a newer one; never assumed correct.
+    PossibleSupersession,
+    /// Different aspects that can both be true.
+    Complementary,
+    /// Not enough context to decide.
+    Uncertain,
+    /// Model-derived memory without an attached source.
+    WeakProvenance,
+}
+
+impl QualityAssessment {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            QualityAssessment::ExactDuplicate => "exact_duplicate",
+            QualityAssessment::NearDuplicate => "near_duplicate",
+            QualityAssessment::ExplicitContradiction => "explicit_contradiction",
+            QualityAssessment::PossibleContradiction => "possible_contradiction",
+            QualityAssessment::PossibleSupersession => "possible_supersession",
+            QualityAssessment::Complementary => "complementary",
+            QualityAssessment::Uncertain => "uncertain",
+            QualityAssessment::WeakProvenance => "weak_provenance",
+        }
+    }
+}
+
 /// A user decision about one issue. Decisions never change memories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +159,8 @@ pub struct QualityIssue {
     pub id: String,
     pub kind: QualityIssueKind,
     pub certainty: QualityCertainty,
+    /// What relationship the evidence supports, separate from the issue kind.
+    pub assessment: QualityAssessment,
     /// 0..1; 1.0 for deterministic matches.
     pub confidence: f64,
     pub memory_ids: Vec<String>,
@@ -164,6 +207,8 @@ impl Default for QualityScanOptions {
 #[serde(rename_all = "camelCase")]
 pub struct QualityScanReport {
     pub issues: Vec<QualityIssue>,
+    /// Open issues detected, even when the list is truncated.
+    pub open_total: usize,
     pub duplicate_groups: usize,
     pub near_pairs: usize,
     pub claim_pairs: usize,
@@ -174,8 +219,9 @@ pub struct QualityScanReport {
 }
 
 impl QualityScanReport {
+    /// Open issues detected, including ones beyond the returned page.
     pub fn open_count(&self) -> usize {
-        self.issues.iter().filter(|issue| issue.is_open()).count()
+        self.open_total
     }
 }
 
@@ -210,6 +256,7 @@ impl Store {
                 id: format!("duplicate:{}", ids.join(",")),
                 kind: QualityIssueKind::Duplicate,
                 certainty: QualityCertainty::Definite,
+                assessment: QualityAssessment::ExactDuplicate,
                 confidence: 1.0,
                 memory_ids: ids.clone(),
                 claim_ids: Vec::new(),
@@ -228,6 +275,7 @@ impl Store {
                 id: format!("normalized:{}", ids.join(",")),
                 kind: QualityIssueKind::Duplicate,
                 certainty: QualityCertainty::Definite,
+                assessment: QualityAssessment::ExactDuplicate,
                 confidence: 0.95,
                 memory_ids: ids.clone(),
                 claim_ids: Vec::new(),
@@ -257,6 +305,7 @@ impl Store {
                 id: format!("near_duplicate:{}", ids.join(",")),
                 kind: QualityIssueKind::NearDuplicate,
                 certainty: QualityCertainty::Candidate,
+                assessment: QualityAssessment::NearDuplicate,
                 confidence: pair.similarity,
                 memory_ids: ids,
                 claim_ids: Vec::new(),
@@ -305,6 +354,7 @@ impl Store {
                         id: format!("weak_provenance:{}", memory.id),
                         kind: QualityIssueKind::WeakProvenance,
                         certainty: QualityCertainty::Candidate,
+                        assessment: QualityAssessment::WeakProvenance,
                         confidence: 0.5,
                         memory_ids: vec![memory.id.clone()],
                         claim_ids: Vec::new(),
@@ -332,10 +382,12 @@ impl Store {
             kept.push(issue);
         }
         let bounded = kept.len() > limit;
+        let open_total = kept.iter().filter(|issue| issue.is_open()).count();
         kept.truncate(limit);
 
         Ok(QualityScanReport {
             issues: kept,
+            open_total,
             duplicate_groups,
             near_pairs,
             claim_pairs,
@@ -343,6 +395,49 @@ impl Store {
             bounded,
             by_kind,
         })
+    }
+
+    /// One current issue by id, re-derived from the vault, plus its two
+    /// memories. Used by explicit AI comparison; the caller can drop the vault
+    /// lock before running inference on the returned values.
+    pub fn quality_pair_memories(
+        &self,
+        issue_id: &str,
+        near_duplicate_threshold: f64,
+    ) -> Result<(QualityIssue, crate::models::Memory, crate::models::Memory)> {
+        if !(0.0..=1.0).contains(&near_duplicate_threshold) {
+            return Err(KhemnoraError::Invalid(
+                "near-duplicate threshold must be between 0 and 1".to_string(),
+            ));
+        }
+        let report = self.scan_quality_issues(&QualityScanOptions {
+            near_duplicate_threshold,
+            include_decided: true,
+            ..Default::default()
+        })?;
+        let issue = report
+            .issues
+            .into_iter()
+            .find(|issue| issue.id == issue_id)
+            .ok_or_else(|| {
+                KhemnoraError::NotFound(format!(
+                    "quality issue {issue_id}; rescan to get current ids"
+                ))
+            })?;
+        if issue.memory_ids.len() != 2 {
+            return Err(KhemnoraError::Invalid(format!(
+                "quality issue {issue_id} does not reference exactly two memories \
+                 ({} found); repeat the scan to see current data",
+                issue.memory_ids.len()
+            )));
+        }
+        let left = self
+            .get_memory(&issue.memory_ids[0])?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("memory {}", issue.memory_ids[0])))?;
+        let right = self
+            .get_memory(&issue.memory_ids[1])?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("memory {}", issue.memory_ids[1])))?;
+        Ok((issue, left, right))
     }
 
     /// All persisted quality decisions, newest first.
@@ -514,38 +609,66 @@ fn ordered_pair(left: &str, right: &str) -> (String, String) {
 
 /// Map one classified claim pair to a reviewable issue, or `None` when the
 /// relation is merely informational.
+///
+/// A newer claim is never assumed correct: disjoint valid times only produce a
+/// possible-supersession issue, and identical assertions at different times are
+/// complementary rather than outdated.
 fn claim_issue(
     candidate: &crate::knowledge_integrity::ClaimRelationCandidate,
 ) -> Option<QualityIssue> {
-    let (kind, certainty, title) = match candidate.relation {
+    let (kind, certainty, assessment, title) = match candidate.relation {
         KnowledgeRelationKind::Duplicate | KnowledgeRelationKind::NormalizedDuplicate => (
             QualityIssueKind::Duplicate,
             QualityCertainty::Definite,
+            QualityAssessment::ExactDuplicate,
             "Claims say the same thing",
         ),
         KnowledgeRelationKind::NearDuplicate => (
             QualityIssueKind::NearDuplicate,
             QualityCertainty::Candidate,
+            QualityAssessment::NearDuplicate,
             "Claims are similar",
         ),
-        KnowledgeRelationKind::Contradicts => (
-            QualityIssueKind::Contradiction,
-            QualityCertainty::Candidate,
-            "Claims may contradict each other",
-        ),
+        KnowledgeRelationKind::Contradicts => {
+            if candidate.score >= 0.8 {
+                (
+                    QualityIssueKind::Contradiction,
+                    QualityCertainty::Candidate,
+                    QualityAssessment::ExplicitContradiction,
+                    "Claims contradict each other",
+                )
+            } else {
+                (
+                    QualityIssueKind::Contradiction,
+                    QualityCertainty::Candidate,
+                    QualityAssessment::PossibleContradiction,
+                    "Claims may contradict each other",
+                )
+            }
+        }
         KnowledgeRelationKind::Supersedes => (
             QualityIssueKind::Outdated,
             QualityCertainty::Candidate,
-            "One claim supersedes another",
+            QualityAssessment::PossibleSupersession,
+            "One claim may supersede another",
         ),
-        KnowledgeRelationKind::TemporallyDistinct => (
-            QualityIssueKind::Outdated,
-            QualityCertainty::Candidate,
-            "Claims are valid at different times",
-        ),
+        KnowledgeRelationKind::TemporallyDistinct => {
+            if candidate.object_compatible && candidate.polarity_compatible {
+                // Same assertion at different times: complementary, not a
+                // quality problem.
+                return None;
+            }
+            (
+                QualityIssueKind::Outdated,
+                QualityCertainty::Candidate,
+                QualityAssessment::PossibleSupersession,
+                "Claims differ and are valid at different times",
+            )
+        }
         KnowledgeRelationKind::Uncertain => (
             QualityIssueKind::Uncertain,
             QualityCertainty::Candidate,
+            QualityAssessment::Uncertain,
             "Claims cannot be compared confidently",
         ),
         KnowledgeRelationKind::Related => return None,
@@ -564,6 +687,24 @@ fn claim_issue(
     let mut claim_ids = vec![candidate.left.id.clone(), candidate.right.id.clone()];
     claim_ids.sort();
 
+    let mut evidence = candidate.reasons.clone();
+    evidence.push(format!(
+        "claim A: {} {} {} (valid {}..{})",
+        candidate.left.subject_text,
+        candidate.left.predicate,
+        candidate.left.object_text,
+        candidate.left.valid.from.as_deref().unwrap_or("?"),
+        candidate.left.valid.to.as_deref().unwrap_or("?")
+    ));
+    evidence.push(format!(
+        "claim B: {} {} {} (valid {}..{})",
+        candidate.right.subject_text,
+        candidate.right.predicate,
+        candidate.right.object_text,
+        candidate.right.valid.from.as_deref().unwrap_or("?"),
+        candidate.right.valid.to.as_deref().unwrap_or("?")
+    ));
+
     Some(QualityIssue {
         id: format!(
             "claim:{}:{}",
@@ -572,17 +713,20 @@ fn claim_issue(
         ),
         kind,
         certainty,
+        assessment,
         confidence: candidate.score,
         memory_ids,
         claim_ids,
         title: title.to_string(),
         explanation: format!(
-            "{} vs {}: {}",
+            "{} vs {}: {} ({}). A newer record is not assumed correct; check \
+             scope, time and context before acting.",
             candidate.left.subject_text,
             candidate.right.subject_text,
-            candidate.relation.as_str()
+            candidate.relation.as_str(),
+            assessment.as_str()
         ),
-        evidence: candidate.reasons.clone(),
+        evidence,
         decision: None,
     })
 }

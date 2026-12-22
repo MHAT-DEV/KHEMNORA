@@ -187,6 +187,9 @@ enum Command {
         /// Apply maximal marginal relevance to the result page
         #[arg(long)]
         diversify: bool,
+        /// Previously saved JSON report; exit non-zero on any per-group regression
+        #[arg(long)]
+        baseline: Option<PathBuf>,
     },
     /// Run the MCP server on stdio
     Mcp,
@@ -344,7 +347,7 @@ enum KnowledgeCommand {
 enum KnowledgeQualityCommand {
     /// Detect quality issues (read-only)
     Scan {
-        #[arg(long, default_value_t = 0.5)]
+        #[arg(long, default_value_t = 0.6)]
         near_threshold: f64,
         #[arg(long, default_value_t = 200)]
         limit: usize,
@@ -359,15 +362,28 @@ enum KnowledgeQualityCommand {
         issue: String,
         #[arg(long)]
         note: Option<String>,
+        /// Near-duplicate threshold used when the issue was detected
+        #[arg(long, default_value_t = 0.6)]
+        near_threshold: f64,
     },
     /// Mark one issue resolved after handling it
     Resolve {
         issue: String,
         #[arg(long)]
         note: Option<String>,
+        /// Near-duplicate threshold used when the issue was detected
+        #[arg(long, default_value_t = 0.6)]
+        near_threshold: f64,
     },
     /// Remove a decision and reopen the issue
     Reopen { issue: String },
+    /// Explicitly compare one issue's memories with the local model (advisory)
+    Compare {
+        issue: String,
+        /// Near-duplicate threshold used when the issue was detected
+        #[arg(long, default_value_t = 0.6)]
+        near_threshold: f64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2555,7 +2571,7 @@ fn run_cli() -> Result<()> {
         Command::Ann(cmd) => run_ann(&mut store, cmd, &config, cli.json)?,
         Command::Embeddings(cmd) => run_embeddings(&mut store, cmd, &mut config, cli.json)?,
         Command::Generation(cmd) => run_generation(&config, cmd, cli.json)?,
-        Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, cli.json)?,
+        Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, &config, cli.json)?,
         Command::Cognitive(cmd) => run_cognitive(&mut store, cmd, &actor, &config, cli.json)?,
         Command::Config => {
             let embedding = EmbeddingPlan::resolve(&config);
@@ -3014,6 +3030,7 @@ fn run_cli() -> Result<()> {
             mode,
             deduplicate,
             diversify,
+            baseline,
         } => {
             let mode = SearchMode::parse(&mode)
                 .ok_or_else(|| anyhow::anyhow!("unknown benchmark mode `{mode}`"))?;
@@ -3039,6 +3056,41 @@ fn run_cli() -> Result<()> {
                 mode,
                 &options,
             )?;
+            if let Some(path) = baseline {
+                let raw = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read baseline {}", path.display()))?;
+                let baseline_report: khemnora_core::RetrievalBenchmarkReport =
+                    serde_json::from_str(&raw)
+                        .with_context(|| format!("parse baseline {}", path.display()))?;
+                let comparison = khemnora_core::retrieval_evaluation::compare_benchmark_reports(
+                    &report,
+                    &baseline_report,
+                    0.01,
+                );
+                if let Some(reason) = &comparison.incomparable {
+                    bail!("baseline is not comparable: {reason}");
+                }
+                if !comparison.regressions.is_empty() {
+                    for regression in &comparison.regressions {
+                        match regression.current {
+                            Some(current) => eprintln!(
+                                "REGRESSION {} {}: {:.4} -> {:.4}",
+                                regression.group, regression.metric, regression.baseline, current
+                            ),
+                            None => eprintln!(
+                                "REGRESSION {} {}: group missing (baseline {:.4})",
+                                regression.group, regression.metric, regression.baseline
+                            ),
+                        }
+                    }
+                    bail!(
+                        "{} retrieval regression(s) against {}",
+                        comparison.regressions.len(),
+                        path.display()
+                    );
+                }
+                eprintln!("baseline: no regressions");
+            }
             if cli.json {
                 print_json(&report)?;
             } else {
@@ -5893,6 +5945,7 @@ fn run_knowledge(
     store: &mut Store,
     command: KnowledgeCommand,
     actor: &str,
+    config: &Config,
     json: bool,
 ) -> Result<()> {
     use khemnora_core::{
@@ -5905,7 +5958,7 @@ fn run_knowledge(
         KnowledgeCommand::Consolidate(cmd) => run_knowledge_consolidate(store, cmd, actor, json),
         KnowledgeCommand::Proposal(cmd) => run_knowledge_proposal(store, cmd, actor, json),
         KnowledgeCommand::Job(cmd) => run_knowledge_job(store, cmd, actor, json),
-        KnowledgeCommand::Quality(cmd) => run_knowledge_quality(store, cmd, actor, json),
+        KnowledgeCommand::Quality(cmd) => run_knowledge_quality(store, cmd, actor, config, json),
         KnowledgeCommand::Scan {
             near_threshold,
             limit,
@@ -6002,6 +6055,7 @@ fn run_knowledge_quality(
     store: &mut Store,
     command: KnowledgeQualityCommand,
     actor: &str,
+    config: &Config,
     json: bool,
 ) -> Result<()> {
     use khemnora_core::quality_review::{QualityDecisionStatus, QualityScanOptions};
@@ -6027,10 +6081,11 @@ fn run_knowledge_quality(
                 }
                 for issue in &report.issues {
                     println!(
-                        "{} [{} {}] {}",
+                        "{} [{} {} {}] {}",
                         issue.id,
                         issue.kind.as_str(),
                         issue.certainty.as_str(),
+                        issue.assessment.as_str(),
                         issue.title
                     );
                     println!("    {}", issue.explanation);
@@ -6068,22 +6123,32 @@ fn run_knowledge_quality(
                 }
             }
         }
-        KnowledgeQualityCommand::Dismiss { issue, note } => {
+        KnowledgeQualityCommand::Dismiss {
+            issue,
+            note,
+            near_threshold,
+        } => {
             record_quality_decision(
                 store,
                 &issue,
                 QualityDecisionStatus::Dismissed,
                 note.as_deref(),
+                near_threshold,
                 actor,
                 json,
             )?;
         }
-        KnowledgeQualityCommand::Resolve { issue, note } => {
+        KnowledgeQualityCommand::Resolve {
+            issue,
+            note,
+            near_threshold,
+        } => {
             record_quality_decision(
                 store,
                 &issue,
                 QualityDecisionStatus::Resolved,
                 note.as_deref(),
+                near_threshold,
                 actor,
                 json,
             )?;
@@ -6098,6 +6163,30 @@ fn run_knowledge_quality(
                 println!("no decision stored for {issue}");
             }
         }
+        KnowledgeQualityCommand::Compare {
+            issue,
+            near_threshold,
+        } => {
+            let (_, left, right) = store.quality_pair_memories(&issue, near_threshold)?;
+            let provider = provider_for_vault(config)?;
+            let assessment =
+                khemnora_core::memory_ai::compare_memory_pair(provider.as_ref(), &left, &right)?;
+            if json {
+                print_json(&assessment)?;
+            } else {
+                println!(
+                    "{} vs {}: {} (confidence {:.2})",
+                    assessment.left_id,
+                    assessment.right_id,
+                    assessment.relation.as_str(),
+                    assessment.confidence
+                );
+                for line in &assessment.evidence {
+                    println!("  {line}");
+                }
+                println!("model: {} - advisory only", assessment.model);
+            }
+        }
     }
     Ok(())
 }
@@ -6109,11 +6198,13 @@ fn record_quality_decision(
     issue_id: &str,
     status: khemnora_core::quality_review::QualityDecisionStatus,
     note: Option<&str>,
+    near_threshold: f64,
     actor: &str,
     json: bool,
 ) -> Result<()> {
     use khemnora_core::quality_review::QualityScanOptions;
     let report = store.scan_quality_issues(&QualityScanOptions {
+        near_duplicate_threshold: near_threshold,
         include_decided: true,
         ..Default::default()
     })?;

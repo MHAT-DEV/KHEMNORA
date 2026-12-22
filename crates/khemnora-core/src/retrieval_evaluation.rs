@@ -149,6 +149,33 @@ pub struct RetrievalBenchmarkOptions {
     pub diversify: bool,
 }
 
+/// One measured metric that fell below a recorded baseline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkRegression {
+    /// `overall` or the language group label, for example `th->en`.
+    pub group: String,
+    pub metric: String,
+    pub baseline: f64,
+    /// `None` when the group is missing from the current report.
+    pub current: Option<f64>,
+}
+
+/// Result of comparing a run with a baseline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkComparison {
+    /// Every regression, per group, never collapsed into one score.
+    pub regressions: Vec<BenchmarkRegression>,
+    /// Set when mode, options or embedder differ: the numbers are then not
+    /// comparable and no regression claim should be made.
+    pub incomparable: Option<String>,
+}
+
+impl BenchmarkComparison {
+    pub fn is_clean(&self) -> bool {
+        self.incomparable.is_none() && self.regressions.is_empty()
+    }
+}
+
 impl Default for RetrievalBenchmarkOptions {
     fn default() -> Self {
         Self {
@@ -381,6 +408,122 @@ pub fn evaluate_retrieval_benchmark_with(
 
 /// The checked-in Thai/English corpus: unspaced Thai, compounds, mixed
 /// scripts, English, and one exact duplicate pair.
+/// Compare a run with a baseline, per group and per metric.
+///
+/// Relevance metrics are higher-is-better; duplicate rate is lower-is-better.
+/// A language group that disappeared from the current run is reported as a
+/// regression instead of being silently dropped. Reports with a different
+/// mode, search options or embedder are marked incomparable.
+pub fn compare_benchmark_reports(
+    current: &RetrievalBenchmarkReport,
+    baseline: &RetrievalBenchmarkReport,
+    tolerance: f64,
+) -> BenchmarkComparison {
+    let tolerance = tolerance.max(0.0);
+    let mut incomparable = None;
+    if current.mode != baseline.mode {
+        incomparable = Some(format!(
+            "different search mode: {} vs {}",
+            current.mode, baseline.mode
+        ));
+    } else if current.options != baseline.options {
+        incomparable = Some("different search options".to_string());
+    } else if current.embedding != baseline.embedding {
+        incomparable = Some(format!(
+            "different embedder: {:?} vs {:?}",
+            current.embedding, baseline.embedding
+        ));
+    }
+    if incomparable.is_some() {
+        return BenchmarkComparison {
+            regressions: Vec::new(),
+            incomparable,
+        };
+    }
+
+    let mut regressions = Vec::new();
+    compare_metrics(
+        "overall",
+        &current.overall,
+        &baseline.overall,
+        tolerance,
+        &mut regressions,
+    );
+    for (group, baseline_metrics) in &baseline.by_language {
+        match current.by_language.get(group) {
+            Some(current_metrics) => compare_metrics(
+                group,
+                current_metrics,
+                baseline_metrics,
+                tolerance,
+                &mut regressions,
+            ),
+            None => {
+                for metric in RELEVANCE_METRICS {
+                    regressions.push(BenchmarkRegression {
+                        group: group.clone(),
+                        metric: metric.to_string(),
+                        baseline: metric_of(baseline_metrics, metric),
+                        current: None,
+                    });
+                }
+            }
+        }
+    }
+    BenchmarkComparison {
+        regressions,
+        incomparable: None,
+    }
+}
+
+const RELEVANCE_METRICS: [&str; 5] = [
+    "recall_at_5",
+    "recall_at_10",
+    "mrr",
+    "precision_at_5",
+    "ndcg_at_10",
+];
+
+fn metric_of(metrics: &RetrievalBenchmarkMetrics, metric: &str) -> f64 {
+    match metric {
+        "recall_at_5" => metrics.recall_at_5,
+        "recall_at_10" => metrics.recall_at_10,
+        "mrr" => metrics.mrr,
+        "precision_at_5" => metrics.precision_at_5,
+        "ndcg_at_10" => metrics.ndcg_at_10,
+        _ => 0.0,
+    }
+}
+
+fn compare_metrics(
+    group: &str,
+    current: &RetrievalBenchmarkMetrics,
+    baseline: &RetrievalBenchmarkMetrics,
+    tolerance: f64,
+    regressions: &mut Vec<BenchmarkRegression>,
+) {
+    for metric in RELEVANCE_METRICS {
+        let before = metric_of(baseline, metric);
+        let after = metric_of(current, metric);
+        if after + tolerance < before {
+            regressions.push(BenchmarkRegression {
+                group: group.to_string(),
+                metric: metric.to_string(),
+                baseline: before,
+                current: Some(after),
+            });
+        }
+    }
+    if current.duplicate_retrieval_rate > baseline.duplicate_retrieval_rate + tolerance {
+        regressions.push(BenchmarkRegression {
+            group: group.to_string(),
+            metric: "duplicate_retrieval_rate".to_string(),
+            baseline: baseline.duplicate_retrieval_rate,
+            current: Some(current.duplicate_retrieval_rate),
+        });
+    }
+}
+
 pub fn builtin_thai_english_benchmark() -> RetrievalBenchmark {
     let document = |key: &str, content: &str| RetrievalBenchmarkDocument {
         key: key.to_string(),
@@ -479,5 +622,141 @@ mod tests {
         assert!(lexical.overall.recall_at_10 > 0.0);
         assert!(hybrid.overall.recall_at_10 > 0.0);
         assert!(lexical.by_language.contains_key("th"));
+    }
+
+    fn metrics(recall10: f64, mrr: f64) -> RetrievalBenchmarkMetrics {
+        RetrievalBenchmarkMetrics {
+            queries: 2,
+            recall_at_5: recall10,
+            recall_at_10: recall10,
+            mrr,
+            context_relevance: recall10,
+            precision_at_5: recall10 / 5.0,
+            ndcg_at_10: recall10,
+            duplicate_retrieval_rate: 0.0,
+            mean_latency_ms: 1.0,
+            misses: Vec::new(),
+        }
+    }
+
+    fn report(
+        overall: RetrievalBenchmarkMetrics,
+        th: RetrievalBenchmarkMetrics,
+    ) -> RetrievalBenchmarkReport {
+        let mut by_language = BTreeMap::new();
+        by_language.insert("th".to_string(), th);
+        RetrievalBenchmarkReport {
+            benchmark: "test".to_string(),
+            mode: "hybrid".to_string(),
+            options: RetrievalBenchmarkOptions::default(),
+            embedding: Some(BenchmarkEmbedding {
+                model_id: "hashing".to_string(),
+                dimensions: 256,
+                semantic: false,
+            }),
+            indexing_latency_ms: 1.0,
+            embedding_storage_bytes: 100,
+            overall,
+            by_language,
+        }
+    }
+
+    #[test]
+    fn identical_reports_compare_clean() {
+        let baseline = report(metrics(0.8, 0.7), metrics(0.6, 0.5));
+        let comparison = compare_benchmark_reports(&baseline, &baseline, 0.0);
+        assert!(comparison.is_clean(), "{comparison:?}");
+    }
+
+    #[test]
+    fn a_group_regression_is_reported_even_when_the_average_improves() {
+        let baseline = report(metrics(0.5, 0.5), metrics(0.8, 0.8));
+        let current = report(metrics(0.9, 0.9), metrics(0.4, 0.2));
+        let comparison = compare_benchmark_reports(&current, &baseline, 0.01);
+        assert!(comparison.incomparable.is_none());
+        assert!(
+            comparison
+                .regressions
+                .iter()
+                .all(|regression| regression.group == "th"),
+            "overall improved; only the th group regressed: {:?}",
+            comparison.regressions
+        );
+        assert!(comparison
+            .regressions
+            .iter()
+            .any(
+                |regression| regression.metric == "recall_at_10" && regression.current == Some(0.4)
+            ));
+    }
+
+    #[test]
+    fn a_missing_group_is_a_regression_not_a_silent_drop() {
+        let baseline = report(metrics(0.8, 0.7), metrics(0.6, 0.5));
+        let mut current = report(metrics(0.8, 0.7), metrics(0.6, 0.5));
+        current.by_language.clear();
+        let comparison = compare_benchmark_reports(&current, &baseline, 0.0);
+        assert!(!comparison.regressions.is_empty());
+        assert!(comparison
+            .regressions
+            .iter()
+            .all(|regression| regression.group == "th" && regression.current.is_none()));
+    }
+
+    #[test]
+    fn different_embedders_are_incomparable() {
+        let baseline = report(metrics(0.8, 0.7), metrics(0.6, 0.5));
+        let mut current = report(metrics(0.8, 0.7), metrics(0.6, 0.5));
+        current.embedding = Some(BenchmarkEmbedding {
+            model_id: "nomic-embed-text-v1.5".to_string(),
+            dimensions: 768,
+            semantic: true,
+        });
+        let comparison = compare_benchmark_reports(&current, &baseline, 0.0);
+        assert!(comparison.regressions.is_empty());
+        assert!(comparison
+            .incomparable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("different embedder")));
+    }
+
+    /// v0.4.9 baseline with the hashing embedder. Floors are slightly below the
+    /// measured values so formatting noise cannot fail the build, but a real
+    /// per-group regression does.
+    #[test]
+    fn builtin_hashing_hybrid_keeps_v049_group_floors() {
+        let benchmark = builtin_thai_english_benchmark();
+        let embedder = HashingEmbedder::default();
+        let report =
+            evaluate_retrieval_benchmark(&benchmark, &embedder, SearchMode::Hybrid).unwrap();
+        let floor = |group: Option<&str>, metric: &str, minimum: f64| {
+            let metrics = match group {
+                Some(group) => report.by_language.get(group).unwrap_or_else(|| {
+                    panic!(
+                        "missing group {group}; have {:?}",
+                        report.by_language.keys()
+                    )
+                }),
+                None => &report.overall,
+            };
+            let value = metric_of(metrics, metric);
+            assert!(
+                value >= minimum,
+                "{} {metric} regressed: {value:.4} < {minimum:.4}",
+                group.unwrap_or("overall")
+            );
+        };
+        floor(None, "recall_at_5", 0.75);
+        floor(None, "recall_at_10", 0.85);
+        floor(None, "mrr", 0.66);
+        floor(None, "ndcg_at_10", 0.70);
+        floor(Some("en"), "recall_at_10", 0.79);
+        floor(Some("th"), "recall_at_10", 0.99);
+        floor(Some("th"), "mrr", 0.99);
+        floor(Some("th->en"), "recall_at_10", 0.99);
+        floor(Some("th->en"), "mrr", 0.20);
+        floor(Some("en->th"), "recall_at_10", 0.32);
+        floor(Some("en->th"), "mrr", 0.03);
+        floor(Some("mixed"), "recall_at_10", 0.99);
     }
 }
