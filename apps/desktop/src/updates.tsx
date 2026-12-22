@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { api } from "./api";
-import type { ReleaseInfo, UpdateChannel } from "./types";
+import type { ReleaseInfo, UpdateChannel, UpdateCheck } from "./types";
 
 export const UPDATE_CHANNEL_KEY = "khemnora.update.channel";
 export const UPDATE_AUTO_KEY = "khemnora.update.auto";
@@ -25,6 +25,8 @@ interface UpdateContextValue {
   checking: boolean;
   error: string | null;
   lastChecked: number | null;
+  /** Full result, including cached/stale metadata when GitHub is unreachable. */
+  result: UpdateCheck | null;
   check: (manual?: boolean) => Promise<void>;
 }
 
@@ -67,6 +69,7 @@ const fallback: UpdateContextValue = {
   checking: false,
   error: null,
   lastChecked: null,
+  result: null,
   check: async () => {},
 };
 
@@ -77,12 +80,14 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastChecked, setLastChecked] = useState<number | null>(readLastCheck);
+  const [result, setResult] = useState<UpdateCheck | null>(null);
   const checkingRef = useRef(false);
 
   const setChannel = useCallback((next: UpdateChannel) => {
     setChannelState(next);
     setAvailable(null);
     setError(null);
+    setResult(null);
     setLastChecked(null);
     try {
       window.localStorage.setItem(UPDATE_CHANNEL_KEY, next);
@@ -102,14 +107,17 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const check = useCallback(
-    async (manual = false) => {
+    async (_manual = false) => {
       if (checkingRef.current) return;
       checkingRef.current = true;
       setChecking(true);
       setError(null);
       try {
-        const result = await api.checkUpdate(channel);
-        setAvailable(result.available);
+        const checked = await api.checkUpdate(channel);
+        setResult(checked);
+        setAvailable(checked.available);
+        // A cached answer carries the reason the live check failed.
+        setError(checked.warning);
         const now = Date.now();
         setLastChecked(now);
         try {
@@ -118,7 +126,8 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
           // Timestamp is only used to throttle automatic checks.
         }
       } catch (checkError) {
-        if (manual) setError(String(checkError));
+        // The Settings card shows this inline; no dialog is raised.
+        setError(String(checkError));
       } finally {
         checkingRef.current = false;
         setChecking(false);
@@ -147,6 +156,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       checking,
       error,
       lastChecked,
+      result,
       check,
     }),
     [
@@ -158,6 +168,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       checking,
       error,
       lastChecked,
+      result,
       check,
     ],
   );

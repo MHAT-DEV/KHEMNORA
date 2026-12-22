@@ -5,7 +5,7 @@ import { api } from "../api";
 import { LanguageProvider } from "../i18n";
 import { ThemeProvider } from "../theme";
 import { UpdateProvider, UPDATE_AUTO_KEY } from "../updates";
-import type { Stats } from "../types";
+import type { Stats, UpdateCheck } from "../types";
 
 vi.mock("../api", () => ({
   api: {
@@ -21,10 +21,40 @@ vi.mock("../api", () => ({
     checkUpdate: vi.fn(),
     installUpdate: vi.fn(),
     restartApp: vi.fn(),
+    openReleasesPage: vi.fn(),
   },
 }));
 
 const apiMock = vi.mocked(api);
+
+function updateCheck(overrides: Partial<UpdateCheck> = {}): UpdateCheck {
+  return {
+    currentVersion: "0.1.0",
+    channel: "stable",
+    available: null,
+    latestVersion: null,
+    checkedAt: 1_766_000_000,
+    cached: false,
+    stale: false,
+    cacheAgeSeconds: null,
+    source: "github-api",
+    warning: null,
+    diagnostic: null,
+    ...overrides,
+  };
+}
+
+const release020 = {
+  version: "0.2.0",
+  tag: "v0.2.0",
+  name: "KHEMNORA v0.2.0",
+  notes: "Faster retrieval and a new graph view.",
+  publishedAt: "2026-12-19T00:00:00Z",
+  prerelease: false,
+  htmlUrl: "https://github.com/MHAT-DEV/KHEMNORA/releases/tag/v0.2.0",
+  manifestUrl:
+    "https://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.2.0/latest.json",
+};
 
 const stats: Stats = {
   memories_total: 120,
@@ -187,21 +217,9 @@ describe("Settings", () => {
 
   it("checks the update channel and installs an available release", async () => {
     window.localStorage.setItem(UPDATE_AUTO_KEY, "false");
-    apiMock.checkUpdate.mockResolvedValue({
-      currentVersion: "0.1.0",
-      channel: "stable",
-      available: {
-        version: "0.2.0",
-        tag: "v0.2.0",
-        name: "KHEMNORA v0.2.0",
-        notes: "Faster retrieval and a new graph view.",
-        publishedAt: "2026-12-19T00:00:00Z",
-        prerelease: false,
-        htmlUrl: "https://github.com/MHAT-DEV/KHEMNORA/releases/tag/v0.2.0",
-        manifestUrl:
-          "https://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.2.0/latest.json",
-      },
-    });
+    apiMock.checkUpdate.mockResolvedValue(
+      updateCheck({ available: release020, latestVersion: "0.2.0" }),
+    );
     apiMock.installUpdate.mockResolvedValue(undefined);
 
     render(
@@ -239,11 +257,9 @@ describe("Settings", () => {
 
   it("reports when the app is already up to date", async () => {
     window.localStorage.setItem(UPDATE_AUTO_KEY, "false");
-    apiMock.checkUpdate.mockResolvedValue({
-      currentVersion: "0.1.0",
-      channel: "stable",
-      available: null,
-    });
+    apiMock.checkUpdate.mockResolvedValue(
+      updateCheck({ latestVersion: "0.1.0" }),
+    );
     renderSettings();
     fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
 
@@ -252,6 +268,45 @@ describe("Settings", () => {
     expect(
       await screen.findByText("You are on the latest version."),
     ).toBeInTheDocument();
+  });
+
+  it("shows cached release information when GitHub is unreachable", async () => {
+    window.localStorage.setItem(UPDATE_AUTO_KEY, "false");
+    apiMock.checkUpdate.mockResolvedValue(
+      updateCheck({
+        available: release020,
+        latestVersion: "0.2.0",
+        cached: true,
+        stale: true,
+        cacheAgeSeconds: 90_000,
+        warning: "Cannot reach GitHub: the connection timed out.",
+        diagnostic: "connect-timeout: timed out after 30s",
+      }),
+    );
+    renderSettings();
+    fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+
+    expect(
+      await screen.findByText("Showing cached release information"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Version 0.2.0 is available.")).toBeInTheDocument();
+    expect(
+      screen.getByText("The cached information is more than a day old."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Technical details")).toBeInTheDocument();
+    expect(screen.getByText(/Latest discovered v0\.2\.0/)).toBeInTheDocument();
+    // A cached answer is not a failed check banner, and the action is Retry.
+    expect(screen.queryByText(/Update check failed/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("opens the GitHub release page", async () => {
+    renderSettings();
+    fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open release page" }));
+    await waitFor(() => expect(apiMock.openReleasesPage).toHaveBeenCalled());
   });
 
   it("surfaces update check failures", async () => {
@@ -269,11 +324,9 @@ describe("Settings", () => {
 
   it("checks the selected beta channel and clears stale check state", async () => {
     window.localStorage.setItem(UPDATE_AUTO_KEY, "false");
-    apiMock.checkUpdate.mockResolvedValue({
-      currentVersion: "0.1.0",
-      channel: "stable",
-      available: null,
-    });
+    apiMock.checkUpdate.mockResolvedValue(
+      updateCheck({ latestVersion: "0.1.0" }),
+    );
     renderSettings();
     fireEvent.click(await screen.findByRole("tab", { name: "Updates" }));
 

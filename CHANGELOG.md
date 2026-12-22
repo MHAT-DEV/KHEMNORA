@@ -4,6 +4,47 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.2] - 2026-12-22
+
+Resilient GitHub update checks: bounded retries, clearer diagnostics, a safe
+metadata cache and a stable-channel fallback. No vault or schema change.
+
+### Fixed
+
+- An update check no longer fails on the first transient connection error. It
+  retries up to three attempts with exponential backoff and jitter for
+  transient network failures and GitHub 5xx responses.
+- A failed check no longer looks like "up to date". The Settings card shows the
+  cached last-known release information with its age and a Retry action, or a
+  clear error with guidance when nothing is cached.
+- Release metadata is cached atomically, and a failed or malformed response
+  never overwrites a valid cache.
+- The stable channel falls back to the updater manifest at
+  `releases/latest/download/latest.json` when the GitHub API is unreachable.
+- The update card shows the current version, latest discovered version, last
+  successful check, cache status, technical diagnostics and a release-page
+  action.
+
+### Changed
+
+- Update-check HTTP requests use a 10 s connect timeout and a 30 s request
+  timeout, honor `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` with `NO_PROXY`, and keep
+  TLS certificate verification enabled.
+- Transport failures are classified (DNS, connect timeout, refused connection,
+  TLS, proxy, request timeout, rate limit) with practical guidance instead of
+  one generic message.
+- Concurrent update checks in one process are refused instead of duplicating
+  network work.
+
+### Notes
+
+- On a network that cannot reach GitHub at all, the check still fails after
+  bounded retries and shows cached information when available. The application
+  cannot repair an unreachable network.
+- The live GitHub check could not be confirmed on the development machine
+  because connections to both `api.github.com` and `github.com` timed out
+  there; mocked HTTP tests cover the code paths.
+
 ## [0.4.1] - 2026-12-22
 
 Maintenance release: faster retrieval, safer process lifecycle and a clearer

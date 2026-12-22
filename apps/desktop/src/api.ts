@@ -458,6 +458,7 @@ export const api = {
   installUpdate: (manifestUrl: string, version: string) =>
     invoke<void>("install_update", { manifestUrl, version }),
   restartApp: () => invoke<void>("restart_app"),
+  openReleasesPage: () => invoke<void>("open_releases_page"),
 };
 
 export type Api = typeof api;

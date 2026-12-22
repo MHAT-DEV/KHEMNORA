@@ -23,6 +23,42 @@ A release is a prerelease when its tag contains a hyphen. Windows Installer
 accordingly and `stable` ignores those releases. The release title can still
 say "Beta 1".
 
+## Update check resilience (0.4.2)
+
+Discovery no longer fails on the first connection error.
+
+1. The GitHub Releases API is requested with a 10 s connect timeout, a 30 s
+   request timeout and up to three attempts. Only transient failures are
+   retried (DNS, connect/read timeouts, unreachable network, GitHub 5xx), with
+   exponential backoff and jitter capped at 4 s. HTTP 4xx, TLS, proxy and
+   malformed-response errors are reported immediately.
+2. On the stable channel, if the API is unreachable, the updater manifest at
+   `https://github.com/MHAT-DEV/KHEMNORA/releases/latest/download/latest.json`
+   is used as a fallback. It yields the same release shape (version, notes,
+   date, signed installer reference), and installation still verifies the
+   Tauri signature.
+3. Every successful result is cached in `update-cache.json` next to the window
+   state (`%APPDATA%\dev.khemnora.desktop`). The cache records the retrieval
+   time and source. It is shown when GitHub is unreachable, marked as cached
+   when older than 24 hours, and ignored entirely after 30 days or when
+   malformed. Writes go through a temporary file, so a failed check can never
+   truncate a valid cache.
+
+The HTTP client honors `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (and lowercase
+forms) with `NO_PROXY`. TLS certificate verification stays enabled.
+
+Failures are classified and explained: DNS resolution, connection timeout,
+refused connection, TLS handshake, proxy configuration, request timeout,
+GitHub rate limiting (with `Retry-After` when provided), GitHub server errors
+and invalid responses. Settings → Updates shows the current version, latest
+discovered version, last successful check, the cached-status notice, technical
+details and actions to retry or open the release page. A failed check is never
+displayed as "up to date", and no intrusive dialog is raised.
+
+A network that cannot reach GitHub at all still fails the check after the
+bounded retries; cached information is shown when available. That is the
+honest limit of an application-side fix.
+
 ## Installation security
 
 - The app embeds only the **public** minisign key in
@@ -149,6 +185,14 @@ Verified locally:
 
 - Release selection, channel isolation, draft/old/invalid tag filtering and
   manifest URL validation (`cargo test -p khemnora-desktop`).
+- Update-check resilience over mocked HTTP: JSON parsing, 403 rate limit with
+  `Retry-After`, 404, 5xx retry and exhaustion, DNS failure, refused connection,
+  request timeout, proxy environment parsing with `NO_PROXY`, credential
+  redaction, cache roundtrip/expiry/malformed rejection, cached fallback and
+  `latest.json` conversion.
+- A live GitHub API check from the development machine succeeded after an
+  earlier timeout: it listed 6 releases and selected `v0.4.1` for a 0.4.0
+  install. Connectivity on that machine is intermittent.
 - The updater download path against a local HTTP release stub: manifest fetch,
   download progress, signature verification, tampered payload rejection, wrong
   key rejection, HTTP failure and missing manifest
@@ -169,6 +213,10 @@ Verified locally:
   (`crates/khemnora-supervisor/tests/rollback.rs`).
 
 Not verified here:
+
+- An in-app update from an installed build could not be checked while GitHub
+  was unreachable from the development machine; the install path is covered by
+  the local updater stub and signature tests.
 
 - **Update from 0.1.0 is manual.** The 0.1.0 release predates the updater, so
   it cannot discover or install 0.2.0. Install the 0.2.0 Windows installer over

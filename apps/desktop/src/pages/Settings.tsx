@@ -90,7 +90,8 @@ const LANGUAGE_LABELS: Record<LanguageSetting, MessageKey> = {
 };
 
 export default function Settings() {
-  const { t, language, setting: languageSetting, setLanguage, date } = useI18n();
+  const { t, language, setting: languageSetting, setLanguage, date, dateTime } =
+    useI18n();
   const { mode, setMode } = useTheme();
   const { preference: motionPreference, setPreference: setMotionPreference } =
     useMotion();
@@ -103,6 +104,7 @@ export default function Settings() {
     checking,
     error: updateError,
     lastChecked,
+    result: updateResult,
     check,
   } = useUpdates();
 
@@ -336,7 +338,7 @@ export default function Settings() {
                       <div className="about-name">KHEMNORA</div>
                       <div className="muted">{t("app.brandSub")}</div>
                       <div className="muted small">
-                        v{appVersion ?? "0.4.1"} · MIT
+                        v{appVersion ?? "0.4.2"} · MIT
                       </div>
                       <p className="muted small">
                         {t("settings.about.description")}
@@ -762,7 +764,7 @@ export default function Settings() {
                 <dl className="kv">
                   <dt>{t("settings.updates.currentVersion")}</dt>
                   <dd>
-                    <Badge tone="neutral">v{appVersion ?? "0.4.1"}</Badge>
+                    <Badge tone="neutral">v{appVersion ?? "0.4.2"}</Badge>
                   </dd>
                 </dl>
                 <div className="filter-row">
@@ -793,12 +795,20 @@ export default function Settings() {
                   <div className="pill-row push-right">
                     <Button
                       variant="ghost"
+                      onClick={() => void api.openReleasesPage()}
+                    >
+                      {t("settings.updates.releaseLink")}
+                    </Button>
+                    <Button
+                      variant="ghost"
                       onClick={() => void check(true)}
                       disabled={checking || installing}
                     >
                       {checking
                         ? t("settings.updates.checking")
-                        : t("settings.updates.check")}
+                        : updateError
+                          ? t("settings.updates.retry")
+                          : t("settings.updates.check")}
                     </Button>
                   </div>
                 </div>
@@ -806,14 +816,49 @@ export default function Settings() {
                   {channel === "beta"
                     ? t("settings.updates.channelBetaHint")
                     : t("settings.updates.channelStableHint")}
-                  {lastChecked
-                    ? ` · ${t("settings.updates.lastChecked", {
-                        date: date(new Date(lastChecked).toISOString()),
+                  {updateResult
+                    ? ` · ${t("settings.updates.lastSuccessful", {
+                        date: dateTime(
+                          new Date(updateResult.checkedAt * 1000).toISOString(),
+                        ),
+                      })}`
+                    : lastChecked
+                      ? ` · ${t("settings.updates.lastChecked", {
+                          date: date(new Date(lastChecked).toISOString()),
+                        })}`
+                      : ""}
+                  {updateResult?.latestVersion
+                    ? ` · ${t("settings.updates.latestVersion", {
+                        version: updateResult.latestVersion,
                       })}`
                     : ""}
                 </p>
 
-                {updateError ? (
+                {updateResult?.cached ? (
+                  <div className="inline-warning" role="status">
+                    <strong>{t("settings.updates.cachedTitle")}</strong>
+                    <span>
+                      {t("settings.updates.cachedDescription", {
+                        date: dateTime(
+                          new Date(updateResult.checkedAt * 1000).toISOString(),
+                        ),
+                      })}
+                    </span>
+                    {updateResult.stale ? (
+                      <span>{t("settings.updates.cachedStale")}</span>
+                    ) : null}
+                    <details>
+                      <summary>{t("settings.updates.diagnostics")}</summary>
+                      <pre className="mono small">
+                        {updateResult.diagnostic ??
+                          updateResult.warning ??
+                          t("settings.updates.noDiagnostics")}
+                      </pre>
+                    </details>
+                  </div>
+                ) : null}
+
+                {updateError && !updateResult?.cached ? (
                   <ErrorBanner
                     message={t("settings.updates.error", { error: updateError })}
                   />
@@ -903,7 +948,10 @@ export default function Settings() {
                       />
                     ) : null}
                   </div>
-                ) : !checking && !updateError && lastChecked ? (
+                ) : !checking &&
+                  !updateError &&
+                  updateResult &&
+                  !updateResult.cached ? (
                   <p className="muted">{t("settings.updates.upToDate")}</p>
                 ) : null}
               </Card>
@@ -925,7 +973,7 @@ export default function Settings() {
                     <dt>{t("settings.vault.database")}</dt>
                     <dd className="mono">{vault.databasePath}</dd>
                     <dt>{t("health.version")}</dt>
-                    <dd>v{appVersion ?? "0.4.1"}</dd>
+                    <dd>v{appVersion ?? "0.4.2"}</dd>
                   </dl>
                 </Card>
                 <HealthPanel />

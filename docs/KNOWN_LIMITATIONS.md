@@ -1,6 +1,6 @@
-# KHEMNORA 0.4.1 - Known Limitations
+# KHEMNORA 0.4.2 - Known Limitations
 
-Honest limits of the 0.4.1 release (schema version 11; no schema change from
+Honest limits of the 0.4.2 release (schema version 11; no schema change from
 0.4.0), observed or documented in this repository as of 2026-12-22. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
@@ -363,3 +363,17 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - Contrast was checked by computing WCAG ratios from the theme tokens, not by
   an automated accessibility audit; screen-reader behavior is still unaudited
   with NVDA or Narrator.
+
+## Update checking (0.4.2)
+
+- Retries and the cache make a flaky connection less painful; they cannot make
+  an unreachable network work. On the development machine both api.github.com
+  and github.com timed out during this release, so no live success is claimed.
+- Cached release metadata can be up to 30 days old; anything older than 24
+  hours is labelled stale.
+- The stable channel's latest.json fallback only knows the newest stable
+  release and cannot serve beta releases.
+- Proxy support reads environment variables; Windows system (WinINET) proxy
+  settings are not read.
+- The update cache is per-user application data (`update-cache.json`), not part
+  of the vault, and is not backed up with it.

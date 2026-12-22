@@ -826,6 +826,7 @@ pub fn run() {
             cognitive::migration_status,
             updater::app_version,
             updater::check_update,
+            updater::open_releases_page,
             updater::install_update,
             updater::restart_app,
         ])

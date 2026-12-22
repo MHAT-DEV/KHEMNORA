@@ -543,6 +543,9 @@ Thai retrieval ([`docs/RELIABILITY.md`](docs/RELIABILITY.md)).
 0.4.1 is a maintenance release: measured retrieval and cognitive-retrieval
 speedups, a desktop vault-recovery view, first-run guidance, discard protection
 and MCP child-process cleanup on exit ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.2 makes update checks resilient: bounded retries, classified network
+diagnostics, a validated metadata cache and a stable-channel manifest fallback
+([`docs/UPDATES.md`](docs/UPDATES.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

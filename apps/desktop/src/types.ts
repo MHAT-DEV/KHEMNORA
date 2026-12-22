@@ -373,6 +373,15 @@ export interface UpdateCheck {
   currentVersion: string;
   channel: UpdateChannel;
   available: ReleaseInfo | null;
+  latestVersion: string | null;
+  /** Epoch seconds of the successful retrieval this came from. */
+  checkedAt: number;
+  cached: boolean;
+  stale: boolean;
+  cacheAgeSeconds: number | null;
+  source: string;
+  warning: string | null;
+  diagnostic: string | null;
 }
 
 export interface DownloadProgress {
