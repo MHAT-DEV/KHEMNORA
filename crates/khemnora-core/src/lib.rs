@@ -29,6 +29,7 @@ pub mod knowledge;
 pub mod knowledge_integrity;
 pub mod lifecycle;
 pub mod mcp;
+pub mod memory_ai;
 pub mod migrations;
 pub mod model_hub;
 pub mod model_runtime;
@@ -140,6 +141,11 @@ pub use mcp::{
     protocol_version, serve_jsonrpc, serve_stdio, serve_stdio_authenticated, tool_catalog,
     tools_without_capability, McpServer, McpToolInfo,
 };
+pub use memory_ai::{
+    enrich_memory, extract_structured_knowledge, persist_extraction, related_memories,
+    summarize_memories, summarize_text, AiEntity, AiFact, AiRelationship, CollectionSummary,
+    DuplicateCandidate, FactOrigin, MemoryEnrichment, StructuredExtraction, SummaryOptions,
+};
 pub use migrations::{MigrationOutcome, MigrationStatus, PendingMigration};
 pub use model_hub::{
     acceleration_backend, acceleration_note, assess, cuda_toolkit_present, hardware_profile,
@@ -169,14 +175,16 @@ pub use provenance::{
     ConsolidationOutcome, DocumentEvidence, EvidenceLineage, MAX_JOB_BATCHES, MAX_JOB_BATCH_SIZE,
 };
 pub use provider::{
-    provider_from_config, CompletionRequest, CompletionResponse, LanguageProvider,
-    OpenAICompatibleProvider, API_KEY_ENV,
+    provider_for_vault, provider_for_vault_with_cancel, provider_from_config, CompletionRequest,
+    CompletionResponse, LanguageProvider, LocalProvider, OpenAICompatibleProvider, API_KEY_ENV,
+    LOCAL_PROVIDER,
 };
 pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult, SearchMode};
 pub use retrieval_evaluation::{
-    builtin_thai_english_benchmark, evaluate_retrieval_benchmark, RetrievalBenchmark,
-    RetrievalBenchmarkCase, RetrievalBenchmarkDocument, RetrievalBenchmarkMetrics,
-    RetrievalBenchmarkMiss, RetrievalBenchmarkReport,
+    builtin_thai_english_benchmark, evaluate_retrieval_benchmark,
+    evaluate_retrieval_benchmark_with, RetrievalBenchmark, RetrievalBenchmarkCase,
+    RetrievalBenchmarkDocument, RetrievalBenchmarkMetrics, RetrievalBenchmarkMiss,
+    RetrievalBenchmarkOptions, RetrievalBenchmarkReport,
 };
 pub use security::{resolve_within, validate_relative_path, Capability, PermissionPolicy};
 pub use tokens::{estimate, HeuristicTokenizer, TokenEstimate, Tokenizer};

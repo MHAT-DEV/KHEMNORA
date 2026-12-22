@@ -5,13 +5,15 @@
 //! config file.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::AiConfig;
+use crate::config::{AiConfig, Config};
 use crate::error::{KhemnoraError, Result};
+use crate::generation::{CancelToken, GenerationConfig, GenerationFinish};
 
 /// Environment variable holding the provider API key.
 pub const API_KEY_ENV: &str = "KHEMNORA_API_KEY";
@@ -278,4 +280,147 @@ pub fn provider_from_config(config: &AiConfig) -> Result<Box<dyn LanguageProvide
             "unknown AI provider `{other}` (expected openai-compatible or ollama)"
         ))),
     }
+}
+
+/// Provider name that selects the in-process GGUF runtime.
+pub const LOCAL_PROVIDER: &str = "local";
+
+/// A [`LanguageProvider`] backed by KHEMNORA's own local GGUF runtime.
+///
+/// Nothing leaves the machine: there is no HTTP client here. The model file is
+/// the one selected for generation, and the configuration is the vault's
+/// `[generation]` section. Cancellation is cooperative and shared with the
+/// caller through [`CancelToken`].
+#[derive(Debug, Clone)]
+pub struct LocalProvider {
+    model_path: PathBuf,
+    model_name: String,
+    config: GenerationConfig,
+    cancel: Option<CancelToken>,
+}
+
+impl LocalProvider {
+    pub fn new(model_path: impl Into<PathBuf>, config: GenerationConfig) -> Self {
+        let model_path = model_path.into();
+        let model_name = model_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "local-model".to_string());
+        Self {
+            model_path,
+            model_name,
+            config,
+            cancel: None,
+        }
+    }
+
+    /// Attach a cancellation token observed by the running generation.
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// Attach a token when one exists.
+    pub fn with_optional_cancel(mut self, cancel: Option<CancelToken>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Build from the vault's generation selection.
+    pub fn from_vault(config: &Config) -> Result<Self> {
+        let path = crate::generation::configured_model_path(config).ok_or_else(|| {
+            KhemnoraError::Config(
+                "no text generation model is selected; install a GGUF file and select it in \
+                 Settings or set [generation] model_path"
+                    .to_string(),
+            )
+        })?;
+        if !path.is_file() {
+            return Err(KhemnoraError::NotFound(format!(
+                "generation model {}",
+                path.display()
+            )));
+        }
+        Ok(Self::new(path, config.generation.clone()))
+    }
+}
+
+impl LanguageProvider for LocalProvider {
+    fn name(&self) -> &str {
+        LOCAL_PROVIDER
+    }
+
+    fn model(&self) -> &str {
+        &self.model_name
+    }
+
+    fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse> {
+        let prompt = match request
+            .system
+            .as_deref()
+            .map(str::trim)
+            .filter(|system| !system.is_empty())
+        {
+            Some(system) => format!("{system}\n\n{}", request.prompt),
+            None => request.prompt.clone(),
+        };
+        let mut config = self.config.clone();
+        if let Some(max_tokens) = request.max_tokens {
+            config.max_tokens = max_tokens.min(u32::MAX as usize) as u32;
+        }
+        config.temperature = request.temperature;
+        config.validate()?;
+        let outcome = crate::generation::generate_text(
+            &self.model_path,
+            &prompt,
+            &config,
+            self.cancel.as_ref(),
+            |_| {},
+        )?;
+        if outcome.finish == GenerationFinish::Cancelled {
+            return Err(KhemnoraError::Cancelled(
+                "local generation was cancelled".to_string(),
+            ));
+        }
+        Ok(CompletionResponse {
+            text: outcome.text,
+            model: self.model_name.clone(),
+        })
+    }
+}
+
+/// Resolve the language provider for a vault.
+///
+/// An explicit `[ai]` section wins, except `provider = "local"` which selects
+/// the in-process runtime. Without `[ai]`, a selected generation model is used
+/// locally. There is no fallback from local inference to a remote endpoint: a
+/// missing local model is an error the user must resolve.
+pub fn provider_for_vault(config: &Config) -> Result<Box<dyn LanguageProvider>> {
+    provider_for_vault_with_cancel(config, None)
+}
+
+/// Same as [`provider_for_vault`], attaching a cancellation token to local
+/// inference so a caller can stop a long request between tokens.
+pub fn provider_for_vault_with_cancel(
+    config: &Config,
+    cancel: Option<CancelToken>,
+) -> Result<Box<dyn LanguageProvider>> {
+    if let Some(ai) = &config.ai {
+        if ai.provider.eq_ignore_ascii_case(LOCAL_PROVIDER) {
+            return Ok(Box::new(
+                LocalProvider::from_vault(config)?.with_optional_cancel(cancel),
+            ));
+        }
+        return provider_from_config(ai);
+    }
+    if crate::generation::configured_model_path(config).is_some() {
+        return Ok(Box::new(
+            LocalProvider::from_vault(config)?.with_optional_cancel(cancel),
+        ));
+    }
+    Err(KhemnoraError::Config(format!(
+        "no AI provider configured: select a local GGUF generation model or add an [ai] \
+         section with base_url and model to {}",
+        config.config_path().display()
+    )))
 }

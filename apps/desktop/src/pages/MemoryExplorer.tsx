@@ -26,6 +26,8 @@ import { DetailList, DetailRow } from "../components/DetailRow";
 import { Dialog } from "../components/Dialog";
 import { parseScore, shortId } from "../components/format";
 import { JsonBlock } from "../components/JsonBlock";
+import { MemoryAiAssist } from "../components/MemoryAiAssist";
+import { MemoryCollectionSummary } from "../components/MemoryCollectionSummary";
 import { MemoryOrganization } from "../components/MemoryOrganization";
 import { Pagination } from "../components/Pagination";
 import { SavedViews } from "../components/SavedViews";
@@ -748,7 +750,15 @@ export default function MemoryExplorer() {
 
       <Card
         title={t("memories.listTitle")}
-        actions={<Badge>{listLoading ? "…" : memories.length}</Badge>}
+        actions={
+          <>
+            <MemoryCollectionSummary
+              memoryIds={memories.map((item) => item.id)}
+              onCreated={() => void loadMemories()}
+            />
+            <Badge>{listLoading ? "…" : memories.length}</Badge>
+          </>
+        }
       >
         {listError ? (
           <div className="stack-tight">
@@ -890,6 +900,14 @@ export default function MemoryExplorer() {
                 {t("memories.delete")}
               </Button>
             </div>
+
+            <MemoryAiAssist
+              memory={memory}
+              onApplied={() => {
+                if (selectedId) void openMemory(selectedId);
+              }}
+              onCreated={() => void loadMemories()}
+            />
 
             {memory.tags.length > 0 ? (
               <div className="detail-section">

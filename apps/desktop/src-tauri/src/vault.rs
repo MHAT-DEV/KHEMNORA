@@ -127,6 +127,12 @@ pub struct SearchArgs {
     pub mode: Option<String>,
     #[serde(default)]
     pub min_similarity: Option<f64>,
+    /// Drop repeated content from the result page.
+    #[serde(default)]
+    pub deduplicate: bool,
+    /// Diversify the result page with maximal marginal relevance.
+    #[serde(default)]
+    pub diversify: bool,
 }
 
 /// `TimelineArgs` from `types.ts`.
@@ -178,6 +184,9 @@ pub struct NewMemoryArgs {
     pub confidence: f64,
     pub verification: VerificationStatus,
     pub importance: f64,
+    /// Optional provenance metadata (origin, model, source ids).
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
 }
 
 /// `MemoryPatchArgs` from `types.ts`.
@@ -556,6 +565,8 @@ impl VaultState {
                 min_similarity: args
                     .min_similarity
                     .or(Some(self.embeddings.plan.min_similarity).filter(|value| *value > 0.0)),
+                deduplicate: args.deduplicate,
+                diversify: args.diversify,
             },
             self.embeddings.embedder(),
         )
@@ -569,6 +580,9 @@ impl VaultState {
         new.confidence = input.confidence;
         new.verification = input.verification;
         new.importance = input.importance;
+        if let Some(metadata) = input.metadata {
+            new.metadata = metadata;
+        }
         self.store.create_memory(&new, DESKTOP_ACTOR)
     }
 
@@ -934,6 +948,7 @@ mod tests {
             confidence: 0.9,
             verification: VerificationStatus::UserProvided,
             importance: 0.7,
+            metadata: None,
         }
     }
 
@@ -998,6 +1013,8 @@ mod tests {
                 limit: 10,
                 mode: None,
                 min_similarity: None,
+                deduplicate: false,
+                diversify: false,
             })
             .expect("search");
         assert!(result.hits.iter().any(|hit| hit.memory.id == created.id));

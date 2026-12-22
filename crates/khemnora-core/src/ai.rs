@@ -86,7 +86,7 @@ const UNTRUSTED_CLOSE: &str = "</untrusted-data>";
 ///
 /// Stored content is untrusted: delimiters inside it are escaped so it cannot
 /// close the block early and have the rest read as instructions.
-fn untrusted_block(text: &str) -> String {
+pub(crate) fn untrusted_block(text: &str) -> String {
     let sanitized = text
         .replace(UNTRUSTED_CLOSE, "&lt;/untrusted-data&gt;")
         .replace(UNTRUSTED_OPEN, "&lt;untrusted-data&gt;");
@@ -96,11 +96,11 @@ fn untrusted_block(text: &str) -> String {
 /// Longest memory content included per memory in list prompts.
 const PROMPT_CONTENT_LIMIT: usize = 400;
 
-fn provider_error(message: impl Into<String>) -> KhemnoraError {
+pub(crate) fn provider_error(message: impl Into<String>) -> KhemnoraError {
     KhemnoraError::Provider(message.into())
 }
 
-fn complete(
+pub(crate) fn complete(
     provider: &dyn LanguageProvider,
     system: &str,
     prompt: String,
@@ -116,7 +116,7 @@ fn complete(
 ///
 /// Tolerates Markdown fences and prose around the object. Braces inside JSON
 /// strings are ignored.
-fn extract_json_object(reply: &str) -> Result<Value> {
+pub(crate) fn extract_json_object(reply: &str) -> Result<Value> {
     let start = reply
         .find('{')
         .ok_or_else(|| provider_error("model response did not contain a JSON object"))?;
@@ -158,7 +158,7 @@ fn extract_json_object(reply: &str) -> Result<Value> {
 ///
 /// Missing or null values default to `0.5`; non-numeric or non-finite values
 /// are rejected.
-fn confidence(value: Option<&Value>, field: &str) -> Result<f64> {
+pub(crate) fn confidence(value: Option<&Value>, field: &str) -> Result<f64> {
     match value {
         None | Some(Value::Null) => Ok(0.5),
         Some(value) => {
@@ -174,7 +174,7 @@ fn confidence(value: Option<&Value>, field: &str) -> Result<f64> {
 }
 
 /// Trimmed list of non-empty strings, duplicates removed, order preserved.
-fn string_list(value: Option<&Value>, field: &str) -> Result<Vec<String>> {
+pub(crate) fn string_list(value: Option<&Value>, field: &str) -> Result<Vec<String>> {
     let items = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(items)) => items,
@@ -197,7 +197,7 @@ fn string_list(value: Option<&Value>, field: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -205,7 +205,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     format!("{truncated}...")
 }
 
-fn memory_brief(memory: &Memory) -> String {
+pub(crate) fn memory_brief(memory: &Memory) -> String {
     format!(
         "- id: {}\n  kind: {}\n  content: {}",
         memory.id,
@@ -214,7 +214,7 @@ fn memory_brief(memory: &Memory) -> String {
     )
 }
 
-fn memory_listing(memories: &[Memory]) -> String {
+pub(crate) fn memory_listing(memories: &[Memory]) -> String {
     memories
         .iter()
         .map(memory_brief)
@@ -397,7 +397,7 @@ pub fn suggest_relationships(
 }
 
 /// Normalize a relation label to lowercase snake_case.
-fn normalize_relation(relation: &str) -> String {
+pub(crate) fn normalize_relation(relation: &str) -> String {
     let mut out = String::new();
     for ch in relation.trim().chars() {
         if ch.is_ascii_alphanumeric() {

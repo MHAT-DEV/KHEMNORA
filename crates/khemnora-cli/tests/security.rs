@@ -9,7 +9,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use serde_json::Value;
 use tempfile::TempDir;
 
-/// These tests share the OS credential store; serialize them within the binary.
+/// These tests start real processes and share temporary resources; serialize
+/// them within the binary. Vault keys come from `TEST_MASTER_KEY`, not the OS
+/// credential store.
 fn vault_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -17,8 +19,14 @@ fn vault_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Fixed master key for test vaults: tests then never depend on (or accumulate
+/// entries in) the machine's OS credential store.
+const TEST_MASTER_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
 fn khem() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_khem"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_khem"));
+    command.env("KHEMNORA_MASTER_KEY", TEST_MASTER_KEY);
+    command
 }
 
 fn run(vault: &Path, args: &[&str]) -> Output {
@@ -111,12 +119,16 @@ fn new_vaults_are_encrypted_and_migrate_both_ways() {
     assert_eq!(status["database_encrypted"], Value::Bool(true));
     assert_eq!(status["key_envelope"], Value::Bool(true));
 
-    // Rotation replaces the master key without losing data access.
+    // Rotation replaces the master key without losing data access. With an
+    // externally managed key the command refuses instead of silently making
+    // the vault unopenable; headless rotation of the wraps is covered by the
+    // core vault tests.
     let added = run(&vault, &["mem", "add", "semantic", "survives rotation"]);
     assert!(added.status.success());
     let rotated = run(&vault, &["vault", "rotate"]);
+    assert!(!rotated.status.success());
     assert!(
-        rotated.status.success(),
+        String::from_utf8_lossy(&rotated.stderr).contains("KHEMNORA_MASTER_KEY"),
         "{}",
         String::from_utf8_lossy(&rotated.stderr)
     );

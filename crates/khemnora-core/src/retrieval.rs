@@ -161,6 +161,13 @@ pub struct RetrievalQuery {
     /// Cosine floor for the dense channel. `None` keeps every positive match.
     #[serde(default)]
     pub min_similarity: Option<f64>,
+    /// Drop hits whose normalized content repeats an earlier hit.
+    #[serde(default)]
+    pub deduplicate: bool,
+    /// Diversify the final ranking with maximal marginal relevance over
+    /// content overlap, so near-identical memories do not fill the page.
+    #[serde(default)]
+    pub diversify: bool,
 }
 
 fn default_false() -> bool {
@@ -187,6 +194,8 @@ impl Default for RetrievalQuery {
             use_ann: false,
             mode: SearchMode::Hybrid,
             min_similarity: None,
+            deduplicate: false,
+            diversify: false,
         }
     }
 }
@@ -225,6 +234,36 @@ pub struct RetrievalHit {
     pub graph_score: Option<f64>,
     /// Evidence sources, populated when `include_sources` is set.
     pub sources: Vec<MemorySource>,
+}
+
+impl RetrievalHit {
+    /// Human-readable reasons for this hit's rank.
+    ///
+    /// It reports only measured channel contributions; it never invents a
+    /// reranker or a model score.
+    pub fn explanation(&self) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if let Some(rank) = self.fts_rank {
+            reasons.push(format!("keyword match (BM25 rank {rank:.2})"));
+        }
+        if let Some(similarity) = self.vector_similarity {
+            reasons.push(format!("semantic similarity {similarity:.3}"));
+        }
+        if let Some(score) = self.graph_score {
+            reasons.push(format!("knowledge graph proximity {score:.2}"));
+        }
+        if self.channels.iter().any(|channel| channel == "cue") {
+            reasons.push("matched a cue anchor".to_string());
+        }
+        if self.channels.iter().any(|channel| channel == "filter") {
+            reasons.push("matched the metadata filter".to_string());
+        }
+        if reasons.is_empty() {
+            reasons.push("ranked by the fused candidate score".to_string());
+        }
+        reasons.push(format!("fused score {:.3}", self.score));
+        reasons
+    }
 }
 
 /// Complete retrieval response.
@@ -468,7 +507,14 @@ impl Store {
                 .then_with(|| a.0.cmp(&b.0))
         });
         if !query.rerank {
-            ranked.truncate(query.limit);
+            // Deduplication and diversification need spare candidates to
+            // backfill the page after dropping near-identical hits.
+            let materialize = if query.deduplicate || query.diversify {
+                query.limit.saturating_mul(3).max(query.limit)
+            } else {
+                query.limit
+            };
+            ranked.truncate(materialize);
         }
 
         // 7-9. Materialize hits, rerank when asked, attach sources.
@@ -511,7 +557,7 @@ impl Store {
                     .then_with(|| a.memory.id.cmp(&b.memory.id))
             });
         }
-        hits.truncate(query.limit);
+        hits = refine_hits(hits, query.limit, query.deduplicate, query.diversify);
         lap("materialize", &mut mark, &mut timings);
         if profile {
             eprintln!("retrieval profile: {timings:?}");
@@ -872,6 +918,103 @@ impl Store {
             visited_entities: visited.into_iter().collect(),
         })
     }
+}
+
+/// Content units for overlap comparison: words plus Thai bigram phrases.
+fn content_units(text: &str) -> HashSet<String> {
+    crate::text::search_units(text)
+        .into_iter()
+        .map(|unit| match unit {
+            crate::text::SearchUnit::Token(token) => token.to_lowercase(),
+            crate::text::SearchUnit::Prefix(token) => token.to_lowercase(),
+            crate::text::SearchUnit::Phrase(tokens) => tokens.join("").to_lowercase(),
+            crate::text::SearchUnit::Balanced(groups) => groups
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("")
+                .to_lowercase(),
+        })
+        .collect()
+}
+
+fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let intersection = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        intersection / union
+    }
+}
+
+/// Optional near-duplicate removal and maximal-marginal-relevance selection.
+///
+/// Both are deterministic: ties keep the higher original rank, then the lower
+/// memory id. With neither flag set this is a plain truncation.
+fn refine_hits(
+    hits: Vec<RetrievalHit>,
+    limit: usize,
+    deduplicate: bool,
+    diversify: bool,
+) -> Vec<RetrievalHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pool: Vec<RetrievalHit> = Vec::new();
+    for hit in hits {
+        let key = hit
+            .memory
+            .content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        if deduplicate && !seen.insert(key) {
+            continue;
+        }
+        pool.push(hit);
+    }
+    if !diversify {
+        pool.truncate(limit);
+        return pool;
+    }
+
+    let units: Vec<HashSet<String>> = pool
+        .iter()
+        .map(|hit| content_units(&hit.memory.content))
+        .collect();
+    let scores: Vec<f64> = pool.iter().map(|hit| hit.score).collect();
+    let mut slots: Vec<Option<RetrievalHit>> = pool.into_iter().map(Some).collect();
+    let mut remaining: Vec<usize> = (0..slots.len()).collect();
+    let mut chosen: Vec<usize> = Vec::new();
+    while chosen.len() < limit && !remaining.is_empty() {
+        let mut best_position = 0usize;
+        let mut best_score = f64::NEG_INFINITY;
+        for (position, index) in remaining.iter().enumerate() {
+            let redundancy = chosen
+                .iter()
+                .map(|chosen| jaccard(&units[*index], &units[*chosen]))
+                .fold(0.0f64, f64::max);
+            let score = 0.7 * scores[*index] - 0.3 * redundancy;
+            let better = score > best_score + 1e-12
+                || ((score - best_score).abs() <= 1e-12 && *index < remaining[best_position]);
+            if better {
+                best_score = score;
+                best_position = position;
+            }
+        }
+        let index = remaining.remove(best_position);
+        chosen.push(index);
+    }
+    chosen
+        .into_iter()
+        .filter_map(|index| slots[index].take())
+        .collect()
 }
 
 /// Add one ranked channel to the fusion map using reciprocal rank fusion.

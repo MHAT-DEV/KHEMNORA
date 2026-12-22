@@ -19,7 +19,7 @@ const apiMock = vi.mocked(api);
 
 function status(overrides: Partial<GenerationStatus> = {}): GenerationStatus {
   return {
-    backend: "khemnora 0.4.7 / llama.cpp / cpu",
+    backend: "khemnora 0.4.8 / llama.cpp / cpu",
     acceleration: "cpu",
     gpuUsable: false,
     backendNote: null,

@@ -96,6 +96,12 @@ pub struct RetrievalBenchmarkMetrics {
     pub mrr: f64,
     /// Precision in the top five.
     pub context_relevance: f64,
+    /// Share of the top five that are relevant.
+    #[serde(default)]
+    pub precision_at_5: f64,
+    /// Normalized discounted gain over the top ten.
+    #[serde(default)]
+    pub ndcg_at_10: f64,
     pub duplicate_retrieval_rate: f64,
     pub mean_latency_ms: f64,
     pub misses: Vec<RetrievalBenchmarkMiss>,
@@ -106,8 +112,30 @@ pub struct RetrievalBenchmarkMetrics {
 pub struct RetrievalBenchmarkReport {
     pub benchmark: String,
     pub mode: String,
+    #[serde(default)]
+    pub options: RetrievalBenchmarkOptions,
     pub overall: RetrievalBenchmarkMetrics,
     pub by_language: BTreeMap<String, RetrievalBenchmarkMetrics>,
+}
+
+/// Search behaviour under test. Defaults match a plain interactive search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievalBenchmarkOptions {
+    pub limit: usize,
+    /// Remove repeated content from the result page.
+    pub deduplicate: bool,
+    /// Apply maximal marginal relevance to the result page.
+    pub diversify: bool,
+}
+
+impl Default for RetrievalBenchmarkOptions {
+    fn default() -> Self {
+        Self {
+            limit: 10,
+            deduplicate: false,
+            diversify: false,
+        }
+    }
 }
 
 fn normalized(hit: &RetrievalHit) -> String {
@@ -138,12 +166,15 @@ fn measure(
     mode: SearchMode,
     language: Option<&str>,
     embedder: &dyn Embedder,
+    options: &RetrievalBenchmarkOptions,
 ) -> Result<RetrievalBenchmarkMetrics> {
     let mut queries = 0usize;
     let mut recall5 = 0.0;
     let mut recall10 = 0.0;
     let mut mrr = 0.0;
     let mut context = 0.0;
+    let mut precision5 = 0.0;
+    let mut ndcg10 = 0.0;
     let mut duplicates = 0.0;
     let mut latency = 0.0;
     let mut misses = Vec::new();
@@ -153,7 +184,9 @@ fn measure(
         }
         let mut query = RetrievalQuery::for_text(case.text.clone());
         query.mode = mode;
-        query.limit = 10;
+        query.limit = options.limit;
+        query.deduplicate = options.deduplicate;
+        query.diversify = options.diversify;
         let started = Instant::now();
         let result = store.hybrid_search(&query, embedder)?;
         latency += started.elapsed().as_secs_f64() * 1_000.0;
@@ -179,6 +212,22 @@ fn measure(
                 .filter(|hit| key_of(ids, hit).is_some_and(|key| relevant.contains(key)))
                 .count();
             context += matched as f64 / top5.len() as f64;
+            precision5 += matched as f64 / 5.0;
+        }
+        // NDCG@10 with binary gains and the ideal ranking bounded by the
+        // number of relevant documents actually in the corpus.
+        let dcg: f64 = hits
+            .iter()
+            .take(10)
+            .enumerate()
+            .filter(|(_, hit)| key_of(ids, hit).is_some_and(|key| relevant.contains(key)))
+            .map(|(index, _)| 1.0 / ((index as f64 + 2.0).log2()))
+            .sum();
+        let ideal: f64 = (0..relevant.len().min(10))
+            .map(|index| 1.0 / ((index as f64 + 2.0).log2()))
+            .sum();
+        if ideal > 0.0 {
+            ndcg10 += dcg / ideal;
         }
         let mut seen = BTreeSet::new();
         let mut duplicate = 0usize;
@@ -219,19 +268,41 @@ fn measure(
         recall_at_10: recall10 / count,
         mrr: mrr / count,
         context_relevance: context / count,
+        precision_at_5: precision5 / count,
+        ndcg_at_10: ndcg10 / count,
         duplicate_retrieval_rate: duplicates / count,
         mean_latency_ms: latency / count,
         misses,
     })
 }
 
-/// Run a benchmark in a disposable in-memory vault.
+/// Run a benchmark in a disposable in-memory vault with default options.
 pub fn evaluate_retrieval_benchmark(
     benchmark: &RetrievalBenchmark,
     embedder: &dyn Embedder,
     mode: SearchMode,
 ) -> Result<RetrievalBenchmarkReport> {
+    evaluate_retrieval_benchmark_with(
+        benchmark,
+        embedder,
+        mode,
+        &RetrievalBenchmarkOptions::default(),
+    )
+}
+
+/// Run a benchmark with explicit page size and diversification options.
+pub fn evaluate_retrieval_benchmark_with(
+    benchmark: &RetrievalBenchmark,
+    embedder: &dyn Embedder,
+    mode: SearchMode,
+    options: &RetrievalBenchmarkOptions,
+) -> Result<RetrievalBenchmarkReport> {
     benchmark.validate()?;
+    if options.limit == 0 || options.limit > 100 {
+        return Err(KhemnoraError::Invalid(
+            "benchmark limit must be between 1 and 100".to_string(),
+        ));
+    }
     let mut store = Store::open_in_memory()?;
     store.migrate()?;
     let mut ids = BTreeMap::new();
@@ -243,7 +314,7 @@ pub fn evaluate_retrieval_benchmark(
         ids.insert(document.key.clone(), memory.id);
     }
     store.reindex(embedder)?;
-    let overall = measure(&store, benchmark, &ids, mode, None, embedder)?;
+    let overall = measure(&store, benchmark, &ids, mode, None, embedder, options)?;
     let mut by_language = BTreeMap::new();
     for language in benchmark
         .cases
@@ -253,12 +324,21 @@ pub fn evaluate_retrieval_benchmark(
     {
         by_language.insert(
             language.clone(),
-            measure(&store, benchmark, &ids, mode, Some(&language), embedder)?,
+            measure(
+                &store,
+                benchmark,
+                &ids,
+                mode,
+                Some(&language),
+                embedder,
+                options,
+            )?,
         );
     }
     Ok(RetrievalBenchmarkReport {
         benchmark: benchmark.name.clone(),
         mode: mode.as_str().to_string(),
+        options: options.clone(),
         overall,
         by_language,
     })

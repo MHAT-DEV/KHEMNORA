@@ -596,6 +596,81 @@ export interface GenerationStatus {
   installedModels: string[];
 }
 
+// -------------------------------------------------- local AI memory workflows
+
+export interface MemoryAiStatus {
+  available: boolean;
+  provider: string;
+  model: string;
+  modelPath: string | null;
+  reason: string | null;
+}
+
+export interface AiEntity {
+  name: string;
+  entityType: string;
+}
+
+export interface AiFact {
+  statement: string;
+  sourceQuote: string | null;
+  origin: "source" | "model";
+}
+
+export interface DuplicateCandidate {
+  memoryId: string;
+  content: string;
+  overlap: string;
+}
+
+export interface MemoryEnrichment {
+  memoryId: string;
+  originalContent: string;
+  improvedContent: string | null;
+  summary: string | null;
+  suggestedKind: MemoryKind | null;
+  suggestedTags: string[];
+  entities: AiEntity[];
+  keyFacts: AiFact[];
+  missingContext: string[];
+  possibleDuplicates: DuplicateCandidate[];
+  model: string;
+}
+
+export interface AiRelationship {
+  from: string;
+  to: string;
+  relation: string;
+}
+
+export interface ExtractedMemorySuggestion {
+  kind: MemoryKind;
+  content: string;
+  confidence: number;
+  tags: string[];
+  cue_anchors: string[];
+}
+
+export interface StructuredExtraction {
+  summary: string;
+  keyFacts: AiFact[];
+  entities: AiEntity[];
+  concepts: string[];
+  relationships: AiRelationship[];
+  suggestedTags: string[];
+  suggestedMemories: ExtractedMemorySuggestion[];
+  model: string;
+}
+
+export interface CollectionSummary {
+  summary: string;
+  includedIds: string[];
+  omittedIds: string[];
+  truncatedIds: string[];
+  batches: number;
+  model: string;
+}
+
 export interface NotificationListArgs {
   unreadOnly?: boolean;
   importantOnly?: boolean;
@@ -669,6 +744,7 @@ export interface NewMemoryArgs {
   confidence: number;
   verification: VerificationStatus;
   importance: number;
+  metadata?: unknown;
 }
 
 export interface MemoryPatchArgs {

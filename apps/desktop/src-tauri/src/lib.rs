@@ -11,6 +11,7 @@ pub mod cognitive;
 pub mod diagnostics;
 pub mod generation;
 pub mod mcp;
+pub mod memory_ai;
 pub mod models;
 pub mod notifications;
 pub mod snap_layout;
@@ -682,6 +683,7 @@ pub fn run() {
         .manage(McpService::default())
         .manage(models::ModelDownloadState::default())
         .manage(generation::GenerationState::default())
+        .manage(memory_ai::MemoryAiState::default())
         .manage(updater::UpdateState::default())
         .setup(move |app| {
             updater::record_startup_health(vault_open);
@@ -852,6 +854,12 @@ pub fn run() {
             generation::generation_run,
             generation::generation_cancel,
             generation::generation_verify,
+            memory_ai::memory_ai_status,
+            memory_ai::memory_ai_enrich,
+            memory_ai::memory_ai_summarize,
+            memory_ai::memory_ai_summarize_text,
+            memory_ai::memory_ai_extract,
+            memory_ai::memory_ai_cancel,
             updater::app_version,
             updater::check_update,
             updater::open_releases_page,

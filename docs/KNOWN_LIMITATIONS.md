@@ -460,3 +460,24 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   screenshot-based manual click-through of a packaged installer.
 - MCP exposes no model or generation tools; agents cannot generate text or
   download models through MCP.
+
+## Local AI memory workflows (0.4.8)
+
+- Output quality depends on the installed model. Small instruct models can
+  return invalid JSON or repeat their input. The summary echo guard rejects a
+  repeated prompt, and enrichment/extraction report a parse error instead of
+  inventing a result.
+- Only the local GGUF runtime is supported for local workflows. There is no
+  local reranking model, so no reranker is offered or simulated.
+- Each model call is independent: there is no conversational memory across
+  batches or actions.
+- Cancellation is cooperative between tokens and batches; one llama.cpp decode
+  call cannot be interrupted.
+- Retrieval diversification is a tradeoff, not a guaranteed gain: on the
+  built-in corpus it removes duplicates but slightly lowers recall because the
+  duplicate documents are labelled relevant. Hybrid context relevance with the
+  hashing embedder is not representative of a real semantic model.
+- The cross-language benchmark case still misses without a multilingual
+  embedding model.
+- Desktop AI commands are covered by core tests and frontend component tests;
+  no manual packaged-GUI click-through was recorded for 0.4.8.

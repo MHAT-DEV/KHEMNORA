@@ -92,8 +92,10 @@ incompatible vectors and never deletes the previous set. Search modes select
 from GGUF instruct models with streaming, cancellation and context limits; the
 CLI (`khem generation`) and Settings expose it, and encoder-only models are
 refused. See [`docs/EMBEDDINGS.md`](docs/EMBEDDINGS.md) for model choices,
-licenses, installation and measured retrieval quality, and
-[`docs/GENERATION.md`](docs/GENERATION.md) for generation.
+licenses, installation and measured retrieval quality,
+[`docs/GENERATION.md`](docs/GENERATION.md) for generation, and
+[`docs/MEMORY_AI.md`](docs/MEMORY_AI.md) for AI-assisted memory enrichment,
+knowledge extraction and bounded summarization.
 
 ### Context and handoff
 

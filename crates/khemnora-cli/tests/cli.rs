@@ -10,8 +10,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tempfile::TempDir;
 
-/// Tests that create encrypted vaults share the OS credential store; run them
-/// one at a time so parallel processes cannot race on it.
+/// Serialize tests that create vaults: each one starts a real `khem` process
+/// and writes a temporary SQLite database, so running them one at a time keeps
+/// resource use predictable. Vault keys come from `TEST_MASTER_KEY`, not the
+/// OS credential store.
 fn vault_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -19,8 +21,31 @@ fn vault_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Fixed master key for CLI test vaults: tests then never depend on (or
+/// accumulate entries in) the machine's OS credential store.
+const TEST_MASTER_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
 fn khem() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_khem"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_khem"));
+    command.env("KHEMNORA_MASTER_KEY", TEST_MASTER_KEY);
+    command
+}
+
+/// Makes the fixed test master key visible to in-process vault opens, and
+/// removes it on drop so one test cannot leak it into another.
+struct MasterKeyEnv;
+
+impl MasterKeyEnv {
+    fn set() -> Self {
+        std::env::set_var("KHEMNORA_MASTER_KEY", TEST_MASTER_KEY);
+        Self
+    }
+}
+
+impl Drop for MasterKeyEnv {
+    fn drop(&mut self) {
+        std::env::remove_var("KHEMNORA_MASTER_KEY");
+    }
 }
 
 fn run(vault: &Path, args: &[&str]) -> Output {
@@ -437,12 +462,44 @@ fn components_and_retrieval_benchmark_are_inspectable() {
         serde_json::from_str(&stdout(&benchmark)).expect("benchmark json");
     assert_eq!(value["mode"], "hybrid");
     assert!(value["overall"]["recall_at_10"].as_f64().unwrap() > 0.0);
+    assert!(value["overall"]["precision_at_5"].as_f64().unwrap() >= 0.0);
+    assert!(value["overall"]["ndcg_at_10"].as_f64().unwrap() >= 0.0);
     assert!(value["by_language"]["th"].is_object());
+
+    let diversified = run(
+        &vault,
+        &["--json", "benchmark", "--deduplicate", "--diversify"],
+    );
+    assert!(diversified.status.success(), "{}", stderr(&diversified));
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout(&diversified)).expect("benchmark json");
+    assert_eq!(value["options"]["deduplicate"], true);
+    assert_eq!(value["options"]["diversify"], true);
+    assert_eq!(value["overall"]["duplicate_retrieval_rate"], 0.0);
 
     let lexical = run(&vault, &["--json", "benchmark", "--mode", "lexical"]);
     assert!(lexical.status.success(), "{}", stderr(&lexical));
     let value: serde_json::Value = serde_json::from_str(&stdout(&lexical)).expect("benchmark json");
     assert_eq!(value["mode"], "lexical");
+}
+
+#[test]
+fn ai_provider_status_explains_when_no_model_is_configured() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let status = run(&vault, &["ai", "provider"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let text = stdout(&status);
+    assert!(text.contains("provider: none"), "{text}");
+    assert!(text.contains("no AI provider configured"), "{text}");
+
+    let enrich = run(&vault, &["ai", "enrich", "mem_missing"]);
+    assert!(!enrich.status.success());
+    assert!(stderr(&enrich).contains("no AI provider configured"));
 }
 
 #[test]
@@ -1212,6 +1269,7 @@ fn restore_carries_unresolved_critical_notifications() {
     // A critical entry written after the snapshot exists only in the current
     // vault; the restore must carry it into the restored database.
     {
+        let _key = MasterKeyEnv::set();
         let config = khemnora_core::Config::load(Some(vault.clone())).unwrap();
         let (mut store, _) = khemnora_core::vault::open_session(&config).unwrap();
         store

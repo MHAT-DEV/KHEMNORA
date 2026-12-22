@@ -4,6 +4,54 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.8] - 2026-12-22
+
+Internal development milestone: local AI workflows for memory and knowledge.
+Schema stays v12. Not a public release.
+
+### Added
+
+- Local language provider: the existing GGUF generation runtime now backs the
+  same `LanguageProvider` interface as remote OpenAI-compatible servers, with
+  shared cancellation and no cloud fallback. `provider_for_vault` selects it
+  explicitly or when a generation model is configured.
+- AI-assisted memory enrichment: improved content, summary, suggested kind,
+  tags, entities, key facts with source quotes, missing-context questions and
+  possible overlaps. Results are reviewable proposals; applying them creates a
+  normal memory revision.
+- Structured knowledge extraction with separate summary, source-derived facts,
+  model interpretations, entities, concepts, relationships, tags and suggested
+  memories. Suggested memories are persisted only on explicit request.
+- Bounded collection summarization: deterministic batching, per-batch context
+  budget, middle truncation reporting, aggregation, cancellation checks and an
+  explicit coverage report (`included`, `omitted`, `truncated` ids).
+- `khem ai enrich`, `khem ai extract-knowledge`, `khem ai summarize-collection`
+  and `khem ai provider`.
+- Desktop AI assist in the memory detail panel: improve, summarize and extract
+  knowledge, with review, manual editing, accept/reject, selected-memory
+  creation and cancellation.
+- Retrieval benchmark metrics for precision@5 and NDCG@10, optional
+  near-duplicate removal and maximal-marginal-relevance diversification, and
+  per-hit ranking explanations.
+- Desktop AI bridge commands that run inference outside the vault lock, so
+  browsing and editing stay responsive, with one cancellable request at a time.
+
+### Changed
+
+- `khem ai` no longer requires an `[ai]` section when a local generation model
+  is selected; an explicit remote provider is still honored.
+- `khem init` and `khem vault encrypt` use `KHEMNORA_MASTER_KEY` when it is set,
+  matching unlock behavior for headless use. `khem vault rotate` refuses to
+  replace an externally managed key instead of making the vault unopenable.
+- The retrieval benchmark CLI accepts `--deduplicate` and `--diversify` and
+  prints precision@5 and NDCG@10.
+
+### Verified
+
+- Real local inference for enrichment prompts, structured extraction parsing,
+  multi-memory summarization, cancellation between batches, and the existing
+  Thai/English retrieval benchmark.
+
 ## [0.4.7] - 2026-12-22
 
 Internal development milestone: local GGUF text generation on the existing

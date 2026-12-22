@@ -6,13 +6,15 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use khemnora_core::model_hub::ModelDownloadNotice;
 use khemnora_core::{
-    analyze_contradictions, consolidate_memories, extract_memories, hf_connect_user,
-    hf_disconnect_user, hf_identity_status, provider_from_config, suggest_relationships,
-    summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan, EmbeddingProvider,
-    Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, HfClient, LoadedEmbedder, Memory,
-    MemoryFilter, MemoryKind, MemoryPatch, ModelFeature, NewDocument, NewEntity, NewMemory,
-    NewNotification, NewRelationship, Notification, NotificationCategory, NotificationFilter,
-    NotificationSeverity, RetrievalQuery, SearchMode, Store, VerificationStatus,
+    analyze_contradictions, consolidate_memories, enrich_memory, extract_memories,
+    extract_structured_knowledge, hf_connect_user, hf_disconnect_user, hf_identity_status,
+    persist_extraction, provider_for_vault, related_memories, suggest_relationships,
+    summarize_memories, summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan,
+    EmbeddingProvider, Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, HfClient,
+    LoadedEmbedder, Memory, MemoryFilter, MemoryKind, MemoryPatch, ModelFeature, NewDocument,
+    NewEntity, NewMemory, NewNotification, NewRelationship, Notification, NotificationCategory,
+    NotificationFilter, NotificationSeverity, RetrievalQuery, SearchMode, Store, SummaryOptions,
+    VerificationStatus,
 };
 
 #[derive(Parser)]
@@ -179,6 +181,12 @@ enum Command {
         /// Relevance channels: hybrid, lexical or semantic
         #[arg(long, default_value = "hybrid")]
         mode: String,
+        /// Remove repeated content from the result page
+        #[arg(long)]
+        deduplicate: bool,
+        /// Apply maximal marginal relevance to the result page
+        #[arg(long)]
+        diversify: bool,
     },
     /// Run the MCP server on stdio
     Mcp,
@@ -1761,6 +1769,53 @@ enum AiCommand {
         #[arg(long)]
         apply: bool,
     },
+    /// Improve, tag and cross-check one memory (review before applying)
+    Enrich {
+        id: String,
+        /// Apply the proposed content, summary and tags as a new revision
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Extract summary, facts, entities, concepts and suggested memories
+    ExtractKnowledge {
+        /// Inline text
+        content: Option<String>,
+        /// Read text from a UTF-8 file
+        #[arg(long, value_name = "PATH", conflicts_with = "content")]
+        content_file: Option<PathBuf>,
+        /// Store the suggested memories after the extraction is shown
+        #[arg(long)]
+        save: bool,
+    },
+    /// Summarize several memories with bounded batching
+    SummarizeCollection {
+        /// Memory ids; when empty, memories are selected by tag or recency
+        #[arg(long = "id")]
+        ids: Vec<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Approximate character budget for one model batch
+        #[arg(long, default_value_t = 6000)]
+        batch_chars: usize,
+        /// Store the summary as a new memory with its source ids
+        #[arg(long)]
+        save: bool,
+    },
+    /// Summarize user-provided text
+    SummarizeText {
+        /// Inline text
+        content: Option<String>,
+        /// Read text from a UTF-8 file
+        #[arg(long, value_name = "PATH", conflicts_with = "content")]
+        content_file: Option<PathBuf>,
+        /// Maximum characters sent to the model
+        #[arg(long, default_value_t = 12000)]
+        max_chars: usize,
+    },
+    /// Show which language provider and model the vault resolves to
+    Provider,
 }
 
 #[derive(Subcommand)]
@@ -2783,6 +2838,8 @@ fn run_cli() -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("unknown search mode `{mode}`"))?,
                 min_similarity: min_similarity
                     .or(Some(plan.min_similarity).filter(|value| *value > 0.0)),
+                deduplicate: false,
+                diversify: false,
             };
             let result = store.hybrid_search(&retrieval_query, embedder)?;
             if cli.json {
@@ -2913,7 +2970,12 @@ fn run_cli() -> Result<()> {
                 }
             }
         }
-        Command::Benchmark { dataset, mode } => {
+        Command::Benchmark {
+            dataset,
+            mode,
+            deduplicate,
+            diversify,
+        } => {
             let mode = SearchMode::parse(&mode)
                 .ok_or_else(|| anyhow::anyhow!("unknown benchmark mode `{mode}`"))?;
             let benchmark = match dataset {
@@ -2927,8 +2989,17 @@ fn run_cli() -> Result<()> {
                 None => khemnora_core::builtin_thai_english_benchmark(),
             };
             let loaded = load_embedder(&config);
-            let report =
-                khemnora_core::evaluate_retrieval_benchmark(&benchmark, loaded.as_ref(), mode)?;
+            let options = khemnora_core::RetrievalBenchmarkOptions {
+                deduplicate,
+                diversify,
+                ..Default::default()
+            };
+            let report = khemnora_core::evaluate_retrieval_benchmark_with(
+                &benchmark,
+                loaded.as_ref(),
+                mode,
+                &options,
+            )?;
             if cli.json {
                 print_json(&report)?;
             } else {
@@ -2937,10 +3008,12 @@ fn run_cli() -> Result<()> {
                     std::iter::once(("all".to_string(), report.overall)).chain(report.by_language)
                 {
                     println!(
-                        "{language:<6} recall@5 {:.3}  recall@10 {:.3}  MRR {:.3}  context {:.3}  dup {:.3}  {:.2} ms",
+                        "{language:<6} recall@5 {:.3}  recall@10 {:.3}  p@5 {:.3}  MRR {:.3}  NDCG@10 {:.3}  context {:.3}  dup {:.3}  {:.2} ms",
                         metrics.recall_at_5,
                         metrics.recall_at_10,
+                        metrics.precision_at_5,
                         metrics.mrr,
+                        metrics.ndcg_at_10,
                         metrics.context_relevance,
                         metrics.duplicate_retrieval_rate,
                         metrics.mean_latency_ms
@@ -3148,7 +3221,21 @@ fn initialize_vault(config: &Config, json: bool) -> Result<()> {
         "vault directory and key envelope",
         || {
             config.save()?;
-            Ok(khemnora_core::vault::Vault::create(&config.vault_dir)?)
+            // Headless creation follows the same rule as unlocking: an
+            // explicit master key in the environment replaces the OS
+            // credential store. Tests use this to stay independent of the
+            // machine's credential state.
+            match std::env::var(khemnora_core::vault::MASTER_KEY_ENV) {
+                Ok(value) if !value.trim().is_empty() => {
+                    let master = khemnora_core::vault::VaultSecret::from_hex(&value)?;
+                    Ok(khemnora_core::vault::Vault::create_with_master(
+                        &config.vault_dir,
+                        &master,
+                        "environment",
+                    )?)
+                }
+                _ => Ok(khemnora_core::vault::Vault::create(&config.vault_dir)?),
+            }
         },
         |_| format!("{}", config.vault_dir.display()),
     )?;
@@ -3397,7 +3484,12 @@ fn run_vault(config: &Config, action: &VaultCommand, json: bool) -> Result<()> {
             if VaultKeyEnvelope::exists(directory) {
                 bail!("vault already has a key envelope; nothing to encrypt");
             }
-            let outcome = vault::encrypt_existing_vault(directory, None)?;
+            let master = std::env::var(khemnora_core::vault::MASTER_KEY_ENV)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| khemnora_core::vault::VaultSecret::from_hex(&value))
+                .transpose()?;
+            let outcome = vault::encrypt_existing_vault(directory, master.as_ref())?;
             let vault = Vault::unlock(directory)?;
             let store = vault.open_store(&database)?;
             store.append_audit(
@@ -3478,6 +3570,16 @@ fn run_vault(config: &Config, action: &VaultCommand, json: bool) -> Result<()> {
             }
         }
         VaultCommand::Rotate { new_recovery } => {
+            if std::env::var(khemnora_core::vault::MASTER_KEY_ENV)
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+            {
+                bail!(
+                    "the master key is managed by {}; rotation cannot replace an external key.\n\
+                     Unset it to use the OS credential store, or rotate the external key yourself.",
+                    khemnora_core::vault::MASTER_KEY_ENV
+                );
+            }
             let mut vault = Vault::unlock(directory)?;
             let store = vault.open_store(&database)?;
             vault.rotate_master()?;
@@ -5262,13 +5364,45 @@ fn run_mem(store: &mut Store, cmd: MemCommand, actor: &str, json: bool) -> Resul
 }
 
 fn run_ai(store: &mut Store, cmd: AiCommand, config: &Config, json: bool) -> Result<()> {
-    let ai_config = config.ai.as_ref().with_context(|| {
-        format!(
-            "no AI provider configured; add an [ai] section with base_url and model to {}",
-            config.config_path().display()
-        )
-    })?;
-    let provider = provider_from_config(ai_config)?;
+    // Status is useful precisely when no provider resolves, so answer it
+    // before the hard requirement below.
+    if matches!(&cmd, AiCommand::Provider) {
+        let model_path = khemnora_core::generation::configured_model_path(config);
+        match provider_for_vault(config) {
+            Ok(provider) => {
+                if json {
+                    print_json(&serde_json::json!({
+                        "available": true,
+                        "provider": provider.name(),
+                        "model": provider.model(),
+                        "model_path": model_path,
+                    }))?;
+                } else {
+                    println!("provider: {}", provider.name());
+                    println!("model:    {}", provider.model());
+                    if let Some(path) = model_path {
+                        println!("path:     {}", path.display());
+                    }
+                }
+            }
+            Err(error) => {
+                if json {
+                    print_json(&serde_json::json!({
+                        "available": false,
+                        "provider": null,
+                        "model": null,
+                        "model_path": model_path,
+                        "reason": error.to_string(),
+                    }))?;
+                } else {
+                    println!("provider: none");
+                    println!("reason:   {error}");
+                }
+            }
+        }
+        return Ok(());
+    }
+    let provider = provider_for_vault(config)?;
     let actor = config.default_actor.as_str();
 
     match cmd {
@@ -5426,6 +5560,209 @@ fn run_ai(store: &mut Store, cmd: AiCommand, config: &Config, json: bool) -> Res
                     println!("applied");
                 }
             }
+        }
+        AiCommand::Enrich { id, apply } => {
+            let memory = store
+                .get_memory(&id)?
+                .with_context(|| format!("memory {id} not found"))?;
+            let related = related_memories(store, &memory, 5)?;
+            let enrichment = enrich_memory(provider.as_ref(), &memory, &related)?;
+            if apply {
+                let mut patch = MemoryPatch {
+                    change_note: Some("AI enrichment (reviewed)".to_string()),
+                    ..Default::default()
+                };
+                if let Some(content) = &enrichment.improved_content {
+                    patch.content = Some(content.clone());
+                }
+                if let Some(summary) = &enrichment.summary {
+                    patch.abstraction = Some(summary.clone());
+                }
+                if !enrichment.suggested_tags.is_empty() {
+                    let mut tags = memory.tags.clone();
+                    for tag in &enrichment.suggested_tags {
+                        if !tags.iter().any(|existing| existing == tag) {
+                            tags.push(tag.clone());
+                        }
+                    }
+                    patch.tags = Some(tags);
+                }
+                if patch.is_empty() {
+                    println!("nothing to apply");
+                } else {
+                    let updated = store.update_memory(&id, &patch, actor)?;
+                    println!("applied as revision {} of {}", updated.revision, updated.id);
+                }
+            }
+            if json {
+                print_json(&enrichment)?;
+            } else {
+                println!("model:     {}", enrichment.model);
+                if let Some(content) = &enrichment.improved_content {
+                    println!("improved:  {content}");
+                }
+                if let Some(summary) = &enrichment.summary {
+                    println!("summary:   {summary}");
+                }
+                if let Some(kind) = enrichment.suggested_kind {
+                    println!("kind:      {kind} (advisory; use the edit form to change it)");
+                }
+                if !enrichment.suggested_tags.is_empty() {
+                    println!("tags:      {}", enrichment.suggested_tags.join(", "));
+                }
+                for entity in &enrichment.entities {
+                    println!("entity:    {} ({})", entity.name, entity.entity_type);
+                }
+                for fact in &enrichment.key_facts {
+                    let origin = match fact.origin {
+                        khemnora_core::FactOrigin::Source => "source",
+                        khemnora_core::FactOrigin::Model => "model",
+                    };
+                    println!("fact [{origin}]: {}", fact.statement);
+                }
+                for question in &enrichment.missing_context {
+                    println!("missing:   {question}");
+                }
+                for duplicate in &enrichment.possible_duplicates {
+                    println!("overlap:   {} ({})", duplicate.memory_id, duplicate.overlap);
+                }
+                if !apply {
+                    println!(
+                        "review only: rerun with --apply to save the content, summary and tags"
+                    );
+                }
+            }
+        }
+        AiCommand::ExtractKnowledge {
+            content,
+            content_file,
+            save,
+        } => {
+            let text = read_content(content, content_file)?;
+            let extraction = extract_structured_knowledge(provider.as_ref(), &text)?;
+            let mut created = Vec::new();
+            if save {
+                created = persist_extraction(store, &extraction, actor)?;
+            }
+            if json {
+                print_json(&serde_json::json!({
+                    "extraction": extraction,
+                    "created": created,
+                }))?;
+            } else {
+                println!("model:   {}", extraction.model);
+                if !extraction.summary.is_empty() {
+                    println!("summary: {}", extraction.summary);
+                }
+                for fact in &extraction.key_facts {
+                    let origin = match fact.origin {
+                        khemnora_core::FactOrigin::Source => "source",
+                        khemnora_core::FactOrigin::Model => "model",
+                    };
+                    println!("fact [{origin}]: {}", fact.statement);
+                }
+                for entity in &extraction.entities {
+                    println!("entity:  {} ({})", entity.name, entity.entity_type);
+                }
+                if !extraction.concepts.is_empty() {
+                    println!("concepts: {}", extraction.concepts.join(", "));
+                }
+                for relationship in &extraction.relationships {
+                    println!(
+                        "relation: {} -[{}]-> {}",
+                        relationship.from, relationship.relation, relationship.to
+                    );
+                }
+                if !extraction.suggested_tags.is_empty() {
+                    println!("tags:    {}", extraction.suggested_tags.join(", "));
+                }
+                for suggested in &extraction.suggested_memories {
+                    println!(
+                        "memory [{}]: {} (confidence {:.2})",
+                        suggested.kind, suggested.content, suggested.confidence
+                    );
+                }
+                if save {
+                    println!("stored {} suggested memories", created.len());
+                } else {
+                    println!("nothing saved: rerun with --save to store the suggested memories");
+                }
+            }
+        }
+        AiCommand::SummarizeCollection {
+            ids,
+            tag,
+            limit,
+            batch_chars,
+            save,
+        } => {
+            let memories: Vec<Memory> = if ids.is_empty() {
+                store.list_memories(&MemoryFilter {
+                    tag,
+                    limit,
+                    ..Default::default()
+                })?
+            } else {
+                let mut memories = Vec::new();
+                for id in &ids {
+                    memories.push(
+                        store
+                            .get_memory(id)?
+                            .with_context(|| format!("memory {id} not found"))?,
+                    );
+                }
+                memories
+            };
+            let options = SummaryOptions {
+                batch_chars,
+                ..Default::default()
+            };
+            let summary = summarize_memories(provider.as_ref(), &memories, &options, None)?;
+            let saved = if save {
+                let mut new = NewMemory::new(MemoryKind::Semantic, summary.summary.clone());
+                new.tags = vec!["ai-summary".to_string()];
+                new.verification = VerificationStatus::AiGenerated;
+                new.metadata = serde_json::json!({
+                    "origin": "ai_summary",
+                    "model": summary.model,
+                    "source_ids": summary.included_ids,
+                });
+                Some(store.create_memory(&new, actor)?)
+            } else {
+                None
+            };
+            if json {
+                print_json(&serde_json::json!({ "summary": summary, "saved": saved }))?;
+            } else {
+                println!("{}", summary.summary);
+                println!(
+                    "covered {} of {} memories in {} batch(es); {} omitted, {} truncated",
+                    summary.included_ids.len(),
+                    summary.included_ids.len() + summary.omitted_ids.len(),
+                    summary.batches,
+                    summary.omitted_ids.len(),
+                    summary.truncated_ids.len()
+                );
+                if let Some(saved) = saved {
+                    println!("saved as {} ({})", saved.id, saved.kind);
+                }
+            }
+        }
+        AiCommand::SummarizeText {
+            content,
+            content_file,
+            max_chars,
+        } => {
+            let text = read_content(content, content_file)?;
+            let summary = khemnora_core::summarize_text(provider.as_ref(), &text, max_chars, None)?;
+            if json {
+                print_json(&serde_json::json!({ "summary": summary }))?;
+            } else {
+                println!("{summary}");
+            }
+        }
+        AiCommand::Provider => {
+            unreachable!("provider status is handled before provider resolution")
         }
     }
     Ok(())

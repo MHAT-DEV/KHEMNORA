@@ -13,6 +13,15 @@ fn cli() -> &'static str {
     env!("CARGO_BIN_EXE_khem")
 }
 
+/// Fixed master key so tests never touch the machine's credential store.
+const TEST_MASTER_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+fn use_test_master_key() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| std::env::set_var("KHEMNORA_MASTER_KEY", TEST_MASTER_KEY));
+}
+
 fn init_vault(dir: &std::path::Path) {
     let output = Command::new(cli())
         .args(["--vault", dir.to_str().unwrap(), "init"])
@@ -98,6 +107,7 @@ impl McpClient {
 
 #[test]
 fn generated_stdio_config_connects_and_enforces_capabilities() {
+    use_test_master_key();
     let temp = tempfile::tempdir().unwrap();
     let vault_dir = temp.path().join("vault");
     init_vault(&vault_dir);
@@ -167,6 +177,7 @@ fn generated_stdio_config_connects_and_enforces_capabilities() {
 
 #[test]
 fn revoked_token_is_rejected_without_echoing_the_secret() {
+    use_test_master_key();
     let temp = tempfile::tempdir().unwrap();
     let vault_dir = temp.path().join("vault");
     init_vault(&vault_dir);

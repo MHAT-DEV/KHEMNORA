@@ -69,6 +69,10 @@ import type {
   GenerationConfig,
   GenerationOutcome,
   GenerationStatus,
+  MemoryAiStatus,
+  MemoryEnrichment,
+  StructuredExtraction,
+  CollectionSummary,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
@@ -131,6 +135,19 @@ export const api = {
     }),
   generationCancel: () => invoke<void>("generation_cancel"),
   generationVerify: () => invoke<RuntimeEvidence>("generation_verify"),
+  memoryAiStatus: () => invoke<MemoryAiStatus>("memory_ai_status"),
+  memoryAiEnrich: (memoryId: string) =>
+    invoke<MemoryEnrichment>("memory_ai_enrich", { memoryId }),
+  memoryAiSummarize: (memoryIds: string[], batchChars?: number) =>
+    invoke<CollectionSummary>("memory_ai_summarize", {
+      memoryIds,
+      batchChars: batchChars ?? null,
+    }),
+  memoryAiSummarizeText: (text: string) =>
+    invoke<string>("memory_ai_summarize_text", { text }),
+  memoryAiExtract: (text: string) =>
+    invoke<StructuredExtraction>("memory_ai_extract", { text }),
+  memoryAiCancel: () => invoke<void>("memory_ai_cancel"),
   createMemory: (input: NewMemoryArgs) =>
     invoke<Memory>("create_memory", { input }),
   updateMemory: (id: string, patch: MemoryPatchArgs) =>
