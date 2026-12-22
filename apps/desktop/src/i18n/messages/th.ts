@@ -162,6 +162,8 @@ export const th: Record<MessageKey, string> = {
   "notifications.resolved": "แก้ไขแล้ว",
   "notifications.dismissed": "ปิดแล้ว",
   "notifications.loading": "กำลังโหลดการแจ้งเตือน…",
+  "notifications.loadMore": "โหลดเพิ่มเติม",
+  "notifications.loadingMore": "กำลังโหลดเพิ่มเติม…",
   "notifications.emptyTitle": "ไม่มีรายการ",
   "notifications.emptyAll": "เหตุการณ์ของระบบที่ต้องให้คุณสนใจจะแสดงที่นี่",
   "notifications.emptyUnread": "อ่านครบทุกแล้ว",

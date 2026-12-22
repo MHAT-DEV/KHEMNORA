@@ -238,11 +238,26 @@ export function NotificationsInbox() {
             description={emptyCopy[notifications.filter.tab]}
           />
         ) : (
-          <ul className="notification-list">
-            {notifications.visibleItems.map((item) => (
-              <NotificationRow key={item.id} item={item} />
-            ))}
-          </ul>
+          <>
+            <ul className="notification-list">
+              {notifications.visibleItems.map((item) => (
+                <NotificationRow key={item.id} item={item} />
+              ))}
+            </ul>
+            {notifications.hasMore ? (
+              <div className="row-actions center">
+                <Button
+                  variant="ghost"
+                  disabled={notifications.loading}
+                  onClick={() => void notifications.loadMore()}
+                >
+                  {notifications.loading
+                    ? t("notifications.loadingMore")
+                    : t("notifications.loadMore")}
+                </Button>
+              </div>
+            ) : null}
+          </>
         )}
       </SidePanel>
 

@@ -63,6 +63,24 @@ impl MaintenanceKind {
         MaintenanceKind::WorkingMemoryPrune,
     ];
 
+    /// User-facing name for notifications: no internal identifiers.
+    pub fn label(self) -> &'static str {
+        match self {
+            MaintenanceKind::Embedding => "Search index preparation",
+            MaintenanceKind::GraphAssociations => "Connection discovery",
+            MaintenanceKind::DuplicateScan => "Duplicate scan",
+            MaintenanceKind::EpisodeConsolidation => "Episode consolidation",
+            MaintenanceKind::StaleKnowledge => "Stale knowledge scan",
+            MaintenanceKind::ContradictionScan => "Contradiction scan",
+            MaintenanceKind::ImportanceRecalculation => "Importance recalculation",
+            MaintenanceKind::ArchiveRecommendations => "Archive recommendations",
+            MaintenanceKind::RetrievalLearning => "Retrieval learning",
+            MaintenanceKind::UtilityRecalculation => "Utility recalculation",
+            MaintenanceKind::MemoryEvolution => "Memory evolution",
+            MaintenanceKind::WorkingMemoryPrune => "Working memory cleanup",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             MaintenanceKind::Embedding => "embedding",
@@ -1033,12 +1051,12 @@ fn notify_maintenance_outcome(
     let detail = match error {
         Some(error) => {
             let short: String = error.chars().take(300).collect();
-            format!("{} failed: {short}", kind.as_str())
+            format!("{} failed: {short}", kind.label())
         }
         None if status == MaintenanceStatus::Cancelled => {
-            format!("{} was cancelled after {batches} batch(es).", kind.as_str())
+            format!("{} was cancelled after {batches} batch(es).", kind.label())
         }
-        None => format!("{} finished after {batches} batch(es).", kind.as_str()),
+        None => format!("{} finished after {batches} batch(es).", kind.label()),
     };
     let Ok(target) = NotificationTarget::parse("activity") else {
         return;

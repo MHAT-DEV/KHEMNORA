@@ -1068,3 +1068,208 @@ fn cognitive_limits_and_maintenance_round_trip() {
         "completed task cannot be cancelled"
     );
 }
+
+// ------------------------------------------------------------ notifications
+
+fn json(output: &Output) -> serde_json::Value {
+    serde_json::from_str(&stdout(output))
+        .unwrap_or_else(|error| panic!("invalid json: {error}\n{}", stdout(output)))
+}
+
+fn notifications(vault: &Path) -> Vec<serde_json::Value> {
+    let output = run(vault, &["--json", "notif", "list", "--limit", "200"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    json(&output).as_array().cloned().unwrap_or_default()
+}
+
+fn has_notification(vault: &Path, needle: &str) -> bool {
+    notifications(vault)
+        .iter()
+        .any(|entry| entry["title"].as_str().unwrap_or_default().contains(needle))
+}
+
+fn init_vault(vault: &Path) {
+    let output = run(vault, &["init"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// Serve one fixed body over HTTP and return its URL and join handle.
+fn local_file_server(body: &'static [u8]) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buffer = [0u8; 2048];
+            let _ = stream.read(&mut buffer);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    (format!("http://{address}/model.gguf"), handle)
+}
+
+#[test]
+fn backup_notification_is_durable_and_managed_from_the_cli() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+    run(&vault, &["mem", "add", "semantic", "backup source"]);
+
+    let backup = dir.path().join("snapshot.db");
+    let output = run(&vault, &["backup", "--to", backup.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(has_notification(&vault, "Vault backup completed"));
+
+    let entries = notifications(&vault);
+    let entry = entries
+        .iter()
+        .find(|entry| entry["title"] == "Vault backup completed")
+        .expect("backup entry");
+    let id = entry["id"].as_str().expect("id").to_string();
+
+    // Each command below is a separate process, so this is also a restart test.
+    let read = run(&vault, &["notif", "read", &id]);
+    assert!(read.status.success(), "{}", stderr(&read));
+    let summary = run(&vault, &["--json", "notif", "summary"]);
+    assert_eq!(json(&summary)["unread"], 0);
+
+    let dismissed = run(&vault, &["notif", "dismiss", &id]);
+    assert!(dismissed.status.success(), "{}", stderr(&dismissed));
+    assert!(!notifications(&vault)
+        .iter()
+        .any(|entry| entry["id"] == id.as_str()));
+
+    let restored = run(&vault, &["notif", "restore", &id]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert!(notifications(&vault)
+        .iter()
+        .any(|entry| entry["id"] == id.as_str()));
+}
+
+#[test]
+fn failed_backup_is_notified() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+
+    // A backup destination that already exists is refused.
+    let existing = dir.path().join("already.db");
+    std::fs::write(&existing, b"not a vault").unwrap();
+    let output = run(&vault, &["backup", "--to", existing.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(has_notification(&vault, "Vault backup failed"));
+}
+
+#[test]
+fn restore_reports_completion_in_the_restored_vault() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+    run(&vault, &["mem", "add", "semantic", "kept in the backup"]);
+    let backup = dir.path().join("snapshot.db");
+    let output = run(&vault, &["backup", "--to", backup.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    // Written after the backup and therefore gone after the restore.
+    run(
+        &vault,
+        &["mem", "add", "semantic", "written after the backup"],
+    );
+
+    let output = run(
+        &vault,
+        &["restore", "--from", backup.to_str().unwrap(), "--yes"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    // The restored database is the backup snapshot, which predates its own
+    // backup notification; the restore entry is written after it.
+    assert!(has_notification(&vault, "Vault restored"));
+    let listed = run(&vault, &["--json", "mem", "list"]);
+    let memories = json(&listed);
+    assert_eq!(memories.as_array().unwrap().len(), 1);
+    assert!(stdout(&listed).contains("kept in the backup"));
+}
+
+#[test]
+fn failed_restore_is_notified_and_the_vault_stays_usable() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+    run(&vault, &["mem", "add", "semantic", "still here"]);
+
+    let garbage = dir.path().join("garbage.db");
+    std::fs::write(&garbage, b"this is not a sqlite vault").unwrap();
+    let output = run(
+        &vault,
+        &["restore", "--from", garbage.to_str().unwrap(), "--yes"],
+    );
+    assert!(!output.status.success());
+    assert!(has_notification(&vault, "Vault restore failed"));
+
+    let stats = run(&vault, &["stats"]);
+    assert!(
+        stats.status.success(),
+        "vault must stay usable: {}",
+        stderr(&stats)
+    );
+}
+
+#[test]
+fn model_download_notifies_completion_without_progress_spam() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+
+    let body: &'static [u8] = b"GGUF controlled download for the notification test";
+    let (url, handle) = local_file_server(body);
+    let output = run(&vault, &["embeddings", "pull", "test-model", "--url", &url]);
+    handle.join().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let model = vault.join("models").join("model.gguf");
+    assert!(model.is_file(), "downloaded file missing");
+    assert_eq!(std::fs::read(&model).unwrap(), body);
+
+    let titles: Vec<String> = notifications(&vault)
+        .iter()
+        .filter_map(|entry| entry["title"].as_str())
+        .filter(|title| title.contains("Model download"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(titles, vec!["Model downloaded".to_string()], "{titles:?}");
+}
+
+#[test]
+fn failed_model_download_is_notified() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+
+    // A bound then released port refuses the connection immediately.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let output = run(
+        &vault,
+        &[
+            "embeddings",
+            "pull",
+            "test-model",
+            "--url",
+            &format!("http://{address}/model.gguf"),
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(has_notification(&vault, "Model download failed"));
+}

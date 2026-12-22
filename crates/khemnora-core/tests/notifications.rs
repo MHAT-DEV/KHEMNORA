@@ -419,6 +419,185 @@ fn two_connections_can_write_and_read_without_losing_updates() {
 }
 
 #[test]
+fn critical_entries_are_carried_across_a_restore() {
+    let mut source = store();
+    let critical = source
+        .notify(
+            &NewNotification::new(
+                NotificationCategory::Security,
+                "security.violation",
+                NotificationSeverity::Critical,
+                "Permission violation",
+            )
+            .message("An agent exceeded its capabilities.")
+            .source("mcp")
+            .target(NotificationTarget::parse("activity").unwrap()),
+        )
+        .unwrap();
+    let ordinary = source.notify(&update_available("0.5.0")).unwrap();
+
+    let carried =
+        khemnora_core::notifications::carried_notifications(&[critical.clone(), ordinary]);
+    assert_eq!(carried.len(), 1, "only unresolved critical entries carry");
+    assert_eq!(carried[0].severity, NotificationSeverity::Critical);
+    assert_eq!(carried[0].title, critical.title);
+    assert_eq!(carried[0].target, critical.target);
+
+    // The recreated entry lands in the restored vault with the same urgency.
+    let mut restored = store();
+    let recreated = restored.notify(&carried[0]).unwrap();
+    assert_eq!(recreated.severity, NotificationSeverity::Critical);
+    assert_eq!(recreated.title, "Permission violation");
+}
+
+#[test]
+fn notification_changes_move_the_vault_change_token() {
+    // The desktop watcher is a second connection: SQLite's data_version only
+    // moves for commits from another connection, which is exactly the case a
+    // CLI or maintenance process creates.
+    let (_directory, path, mut writer) = file_store();
+    let observer = Store::open(&path).unwrap();
+    let before = observer.change_token().unwrap();
+    let created = writer.notify(&update_available("0.5.0")).unwrap();
+    let after_create = observer.change_token().unwrap();
+    assert_ne!(before, after_create, "create must change the token");
+    writer.set_notification_read(&created.id, true).unwrap();
+    let after_read = observer.change_token().unwrap();
+    assert_ne!(after_create, after_read, "read state must change the token");
+    writer.dismiss_notification(&created.id).unwrap();
+    assert_ne!(
+        after_read,
+        observer.change_token().unwrap(),
+        "dismiss must change the token"
+    );
+}
+
+#[test]
+fn notifications_do_not_leak_between_vaults() {
+    let directory_a = TempDir::new().unwrap();
+    let directory_b = TempDir::new().unwrap();
+    let path_a = directory_a.path().join("vault").join("khemnora.db");
+    let path_b = directory_b.path().join("vault").join("khemnora.db");
+    let mut a = Store::open(&path_a).unwrap();
+    a.migrate().unwrap();
+    let mut b = Store::open(&path_b).unwrap();
+    b.migrate().unwrap();
+
+    a.notify(&update_available("0.5.0")).unwrap();
+    assert!(b
+        .list_notifications(&NotificationFilter::default())
+        .unwrap()
+        .is_empty());
+    b.notify(&update_available("0.6.0")).unwrap();
+
+    let from_a = a
+        .list_notifications(&NotificationFilter::default())
+        .unwrap();
+    let from_b = b
+        .list_notifications(&NotificationFilter::default())
+        .unwrap();
+    assert_eq!(from_a.len(), 1);
+    assert_eq!(from_b.len(), 1);
+    assert!(from_a[0].title.contains("0.5.0"));
+    assert!(from_b[0].title.contains("0.6.0"));
+    assert_eq!(a.notification_summary().unwrap().unread, 1);
+    assert_eq!(b.notification_summary().unwrap().unread, 1);
+}
+
+#[test]
+fn dismissing_a_progress_entry_frees_its_key_for_the_terminal_state() {
+    let mut store = store();
+    let mut progress = update_available("0.5.0");
+    progress.progress = Some(NotificationProgress::new(5, Some(10), "items"));
+    let first = store.notify(&progress).unwrap();
+
+    assert_eq!(
+        store
+            .dismiss_notifications_by_dedup("update:0.5.0")
+            .unwrap(),
+        1
+    );
+    let mut terminal = update_available("0.5.0");
+    terminal.severity = NotificationSeverity::Success;
+    let second = store.notify(&terminal).unwrap();
+
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.severity, NotificationSeverity::Success);
+    assert_eq!(second.occurrences, 1);
+}
+
+/// Scale harness, not part of the default suite:
+/// `cargo test --release -p khemnora-core --test notifications notification_scale_harness -- --ignored --nocapture`
+#[test]
+#[ignore = "notification scale harness"]
+fn notification_scale_harness() {
+    use std::time::Instant;
+
+    let mut store = store();
+    let seed = Instant::now();
+    for index in 0..10_000 {
+        let mut new = NewNotification::new(
+            NotificationCategory::Task,
+            "task.completed",
+            if index % 10 == 0 {
+                NotificationSeverity::Warning
+            } else {
+                NotificationSeverity::Info
+            },
+            format!("Task {index} finished"),
+        );
+        new.message = "A background task finished.".to_string();
+        new.source = "maintenance".to_string();
+        new.dedup_key = Some(format!("task:{index}"));
+        store.notify(&new).unwrap();
+    }
+    println!("seed 10000 notifications: {:?}", seed.elapsed());
+
+    let started = Instant::now();
+    let page = store
+        .list_notifications(&NotificationFilter::default())
+        .unwrap();
+    println!(
+        "inbox page (50 of 10000): {:.2} ms ({} rows)",
+        started.elapsed().as_secs_f64() * 1_000.0,
+        page.len()
+    );
+
+    let started = Instant::now();
+    let summary = store.notification_summary().unwrap();
+    println!(
+        "unread summary over 10000: {:.2} ms (unread {}, important {})",
+        started.elapsed().as_secs_f64() * 1_000.0,
+        summary.unread,
+        summary.important_unread
+    );
+
+    let started = Instant::now();
+    let important = store
+        .list_notifications(&NotificationFilter {
+            important_only: true,
+            ..NotificationFilter::default()
+        })
+        .unwrap();
+    println!(
+        "important filter: {:.2} ms ({} rows)",
+        started.elapsed().as_secs_f64() * 1_000.0,
+        important.len()
+    );
+
+    let started = Instant::now();
+    let mut update = update_available("0.5.0");
+    update.progress = Some(NotificationProgress::new(1, Some(10), "items"));
+    store.notify(&update).unwrap();
+    update.progress = Some(NotificationProgress::new(9, Some(10), "items"));
+    store.notify(&update).unwrap();
+    println!(
+        "two coalesced updates: {:.2} ms",
+        started.elapsed().as_secs_f64() * 1_000.0
+    );
+}
+
+#[test]
 fn v12_migration_is_additive_and_preserves_v11_data() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("vault").join("khemnora.db");

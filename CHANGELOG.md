@@ -4,6 +4,43 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.4] - 2026-12-22
+
+Internal development milestone: completed notification integrations,
+cross-process and multi-vault verification, inbox pagination and localization.
+Schema stays v12. Not a public release.
+
+### Added
+
+- Model download notifications: start, coalesced progress (one update per 5%
+  or 4 MiB), completion and failure, with a safe link to model settings.
+- Backup notifications for completed, verified backups and for failures.
+- Restore notifications: completion and failure are recorded in the vault that
+  survives, and unresolved critical entries are carried into the restored
+  vault.
+- Inbox "Load more" pagination that merges grouped entries by id.
+- Core helpers `Store::dismiss_notifications_by_dedup` and
+  `carried_notifications`.
+- A notification scale harness and cross-process, multi-vault, retention and
+  dedup regression tests.
+
+### Changed
+
+- Maintenance notifications use user-facing operation names instead of
+  internal kind identifiers.
+- Notification preferences stay desktop-local (`localStorage`); this is
+  documented as the intended scope because they describe UI interruption, not
+  vault content.
+
+### Notes
+
+- Internal milestone: no tag, GitHub Release, installer, signature or updater
+  manifest is published.
+- Model download, backup and restore are CLI operations in this version, so
+  their notifications are written by the CLI into the shared vault.
+- Interactive desktop verification and its evidence are recorded in the
+  milestone report.
+
 ## [0.4.3] - 2026-12-22
 
 Internal development milestone: durable Notifications Hub, system-event

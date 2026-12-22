@@ -264,6 +264,35 @@ describe("notifications", () => {
     ).toBe(false);
   });
 
+  it("loads the next page and keeps existing entries", async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) =>
+      item({ id: `n-${index}`, title: `Notification ${index}` }),
+    );
+    apiMock.notificationsList.mockResolvedValueOnce(firstPage);
+    renderHub();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Notifications/ }),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(apiMock.notificationsList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 50 }),
+    );
+  });
+
+  it("recovers from invalid stored preferences", () => {
+    window.localStorage.setItem(NOTIFICATION_PREFS_KEY, "{broken");
+    expect(readNotificationPreferences()).toEqual(DEFAULT_NOTIFICATION_PREFERENCES);
+    window.localStorage.setItem(
+      NOTIFICATION_PREFS_KEY,
+      JSON.stringify({ toasts: false, unknown: true }),
+    );
+    expect(readNotificationPreferences()).toMatchObject({
+      toasts: false,
+      update: true,
+    });
+  });
+
   it("persists notification preferences", () => {
     writeNotificationPreferences({
       ...DEFAULT_NOTIFICATION_PREFERENCES,

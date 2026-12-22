@@ -9,8 +9,9 @@ use khemnora_core::{
     suggest_relationships, summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan,
     EmbeddingProvider, Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, LoadedEmbedder,
     Memory, MemoryFilter, MemoryKind, MemoryPatch, NewDocument, NewEntity, NewMemory,
-    NewRelationship, Notification, NotificationCategory, NotificationFilter, RetrievalQuery,
-    SearchMode, Store, VerificationStatus,
+    NewNotification, NewRelationship, Notification, NotificationAction, NotificationCategory,
+    NotificationFilter, NotificationProgress, NotificationSeverity, NotificationTarget,
+    RetrievalQuery, SearchMode, Store, VerificationStatus,
 };
 
 #[derive(Parser)]
@@ -2215,13 +2216,60 @@ fn run_cli() -> Result<()> {
         }
         let vault = unlock_if_encrypted(&config)?;
         let key = vault.as_ref().map(|vault| vault.db_key());
+        let backup_label = from
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("backup")
+            .to_string();
+
+        // Unresolved critical entries survive the database replacement: read
+        // them before the restore and recreate them afterwards.
+        let carried: Vec<Notification> = match open_vault_session(&config) {
+            Ok((store, _)) => store
+                .list_notifications(&NotificationFilter {
+                    limit: khemnora_core::MAX_NOTIFICATION_PAGE,
+                    ..NotificationFilter::default()
+                })
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .filter(|entry| {
+                            entry.severity == NotificationSeverity::Critical
+                                && entry.resolved_at.is_none()
+                                && entry.dismissed_at.is_none()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+
         let outcome = match key.as_deref() {
-            Some(key) => khemnora_core::backup::restore_database_with_key(
-                &config.database_path(),
-                from,
-                key,
-            )?,
-            None => khemnora_core::backup::restore_database(&config.database_path(), from)?,
+            Some(key) => {
+                khemnora_core::backup::restore_database_with_key(&config.database_path(), from, key)
+            }
+            None => khemnora_core::backup::restore_database(&config.database_path(), from),
+        };
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // The previous vault was rolled back; record the failure there.
+                if let Ok((mut store, _)) = open_vault_session(&config) {
+                    let _ = store.notify(
+                        &NewNotification::new(
+                            NotificationCategory::Vault,
+                            "vault.restore.failed",
+                            NotificationSeverity::Error,
+                            "Vault restore failed",
+                        )
+                        .message(format!("Restore from {backup_label} failed: {error}"))
+                        .source("cli")
+                        .dedup(format!("vault:restore:{backup_label}:failed"))
+                        .metadata("file", &backup_label),
+                    );
+                }
+                return Err(error.into());
+            }
         };
         if cli.json {
             print_json(&serde_json::json!({
@@ -2247,7 +2295,7 @@ fn run_cli() -> Result<()> {
         // Record the recovery in the restored vault's own audit history. The
         // external checkpoint is deliberately not refreshed: its head is the
         // evidence that the restore went back in time.
-        let (restored_store, _) = open_vault_session(&config)?;
+        let (mut restored_store, _) = open_vault_session(&config)?;
         restored_store.append_audit(
             "cli",
             "vault.restored",
@@ -2255,6 +2303,27 @@ fn run_cli() -> Result<()> {
             None,
             serde_json::json!({ "source": from }),
         )?;
+        // Critical entries from the replaced vault are recreated in the
+        // restored one; the restored database is authoritative afterwards.
+        for entry in khemnora_core::notifications::carried_notifications(&carried) {
+            let _ = restored_store.notify(&entry);
+        }
+        let _ = restored_store.notify(
+            &NewNotification::new(
+                NotificationCategory::Vault,
+                "vault.restore.completed",
+                NotificationSeverity::Success,
+                "Vault restored",
+            )
+            .message(format!(
+                "Restored {backup_label} (schema v{}).",
+                outcome.schema_version
+            ))
+            .source("cli")
+            .dedup(format!("vault:restore:{backup_label}:completed"))
+            .metadata("file", &backup_label)
+            .metadata("schema", outcome.schema_version.to_string()),
+        );
         return Ok(());
     }
 
@@ -2359,25 +2428,67 @@ fn run_cli() -> Result<()> {
             }
         }
         Command::Backup { to } => {
-            let bytes = store.backup(&to)?;
-            store.verify_backup(&to)?;
-            if cli.json {
-                print_json(&serde_json::json!({
-                    "path": to,
-                    "bytes": bytes,
-                    "encrypted": store.is_encrypted(),
-                }))?;
-            } else {
-                println!(
-                    "backup: {} ({} bytes, verified{})",
-                    to.display(),
-                    bytes,
-                    if store.is_encrypted() {
-                        ", encrypted"
+            let file_label = to
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("backup")
+                .to_string();
+            let outcome = (|| -> Result<u64> {
+                let bytes = store.backup(&to)?;
+                store.verify_backup(&to)?;
+                Ok(bytes)
+            })();
+            match outcome {
+                Ok(bytes) => {
+                    if cli.json {
+                        print_json(&serde_json::json!({
+                            "path": to,
+                            "bytes": bytes,
+                            "encrypted": store.is_encrypted(),
+                        }))?;
                     } else {
-                        ", plaintext"
+                        println!(
+                            "backup: {} ({} bytes, verified{})",
+                            to.display(),
+                            bytes,
+                            if store.is_encrypted() {
+                                ", encrypted"
+                            } else {
+                                ", plaintext"
+                            }
+                        );
                     }
-                );
+                    let _ = store.notify(
+                        &NewNotification::new(
+                            NotificationCategory::Vault,
+                            "vault.backup.completed",
+                            NotificationSeverity::Success,
+                            "Vault backup completed",
+                        )
+                        .message(format!(
+                            "Backup {file_label} was written and verified ({bytes} bytes)."
+                        ))
+                        .source("cli")
+                        .dedup(format!("vault:backup:{file_label}:completed"))
+                        .metadata("file", &file_label)
+                        .metadata("bytes", bytes.to_string()),
+                    );
+                }
+                Err(error) => {
+                    let _ = store.notify(
+                        &NewNotification::new(
+                            NotificationCategory::Vault,
+                            "vault.backup.failed",
+                            NotificationSeverity::Error,
+                            "Vault backup failed",
+                        )
+                        .message(format!("Backup {file_label} was not completed: {error}"))
+                        .source("cli")
+                        .dedup(format!("vault:backup:{file_label}:failed"))
+                        .metadata("file", &file_label),
+                    );
+                    return Err(error);
+                }
             }
         }
         Command::Audit {
@@ -3439,31 +3550,122 @@ fn load_embedder_with_plan(config: &Config) -> (EmbeddingPlan, LoadedEmbedder) {
     (plan, loaded)
 }
 
-/// Download a model file with a compact progress line on stderr.
-fn download_with_progress(url: &str, destination: &Path, quiet: bool) -> Result<PathBuf> {
+/// Download a model file with a compact progress line on stderr and one
+/// durable notification that is updated, never duplicated, as it advances.
+fn download_with_progress(
+    store: &mut Store,
+    url: &str,
+    destination: &Path,
+    quiet: bool,
+) -> Result<PathBuf> {
     use khemnora_core::embedding_model::download_model;
 
-    let mut last_reported = 0u64;
-    let path = download_model(url, destination, &mut |done, total| {
-        if quiet || done.saturating_sub(last_reported) < 16 * 1024 * 1024 {
-            return;
+    let file_name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("model")
+        .to_string();
+    let dedup_key = format!("model:download:{file_name}");
+    let target = NotificationTarget::parse("settings/storage").ok();
+    let build = |severity: NotificationSeverity,
+                 title: &str,
+                 message: String,
+                 progress: Option<NotificationProgress>| {
+        let mut new = NewNotification::new(
+            NotificationCategory::Model,
+            "model.download",
+            severity,
+            title,
+        )
+        .message(message)
+        .source("embeddings")
+        .dedup(dedup_key.clone())
+        .metadata("file", &file_name);
+        if let Some(target) = target.clone() {
+            new = new
+                .target(target.clone())
+                .action(NotificationAction::navigate(
+                    "open-models",
+                    "Open model settings",
+                    target,
+                ));
         }
-        last_reported = done;
-        match total {
-            Some(total) if total > 0 => {
-                eprint!(
+        if let Some(progress) = progress {
+            new = new.progress(progress);
+        }
+        new
+    };
+    let _ = store.notify(&build(
+        NotificationSeverity::Info,
+        "Model download started",
+        format!("Downloading {file_name}."),
+        Some(NotificationProgress::new(0, None, "bytes")),
+    ));
+
+    let mut last_reported = 0u64;
+    let mut last_notified = 0u64;
+    let mut last_percent = u64::MAX;
+    let mut reporter = |done: u64, total: Option<u64>| {
+        if !quiet && done.saturating_sub(last_reported) >= 16 * 1024 * 1024 {
+            last_reported = done;
+            match total {
+                Some(total) if total > 0 => eprint!(
                     "\r  downloaded {:.1} / {:.1} MiB",
                     done as f64 / 1e6,
                     total as f64 / 1e6
-                )
+                ),
+                _ => eprint!("\r  downloaded {:.1} MiB", done as f64 / 1e6),
             }
-            _ => eprint!("\r  downloaded {:.1} MiB", done as f64 / 1e6),
         }
-    })?;
+        // Coalesce: one durable update per 5% (or per 4 MiB if the size is
+        // unknown), so a progress callback never becomes a write storm.
+        let worth_writing = match total {
+            Some(total) if total > 0 => {
+                let percent = done.saturating_mul(100) / total;
+                let changed = percent / 5 != last_percent / 5 || done == total;
+                last_percent = percent;
+                changed
+            }
+            _ => done.saturating_sub(last_notified) >= 4 * 1024 * 1024,
+        };
+        if !worth_writing {
+            return;
+        }
+        last_notified = done;
+        let _ = store.notify(&build(
+            NotificationSeverity::Info,
+            "Model download in progress",
+            format!("Downloading {file_name}: {:.1} MiB.", done as f64 / 1e6),
+            Some(NotificationProgress::new(done, total, "bytes")),
+        ));
+    };
+    let result = download_model(url, destination, &mut reporter);
     if !quiet {
         eprintln!();
     }
-    Ok(path)
+    // Close the progress entry so the terminal entry with the same key starts
+    // fresh: a retry after a failure must not inherit the old severity.
+    let _ = store.dismiss_notifications_by_dedup(&dedup_key);
+    match result {
+        Ok(path) => {
+            let _ = store.notify(&build(
+                NotificationSeverity::Success,
+                "Model downloaded",
+                format!("{file_name} is ready. Activate it with `khem embeddings init`."),
+                None,
+            ));
+            Ok(path)
+        }
+        Err(error) => {
+            let _ = store.notify(&build(
+                NotificationSeverity::Error,
+                "Model download failed",
+                format!("{file_name} was not downloaded: {error}"),
+                None,
+            ));
+            Err(error.into())
+        }
+    }
 }
 
 fn run_embeddings(
@@ -3601,7 +3803,7 @@ fn run_embeddings(
                             local
                         } else if let Some(source) = spec.and_then(|spec| spec.source) {
                             println!("downloading {model} ...");
-                            download_with_progress(source, &local, json)?
+                            download_with_progress(store, source, &local, json)?
                         } else if spec.is_some() {
                             bail!(
                                 "no download source is known for `{model}`.\n\
@@ -3691,7 +3893,7 @@ fn run_embeddings(
             let file_name = file_name_from_url(&url)
                 .ok_or_else(|| anyhow::anyhow!("cannot derive a file name from `{url}`"))?;
             let destination = models_dir(config).join(file_name);
-            let path = download_with_progress(&url, &destination, json)?;
+            let path = download_with_progress(store, &url, &destination, json)?;
             if json {
                 print_json(&serde_json::json!({ "downloaded": path }))?;
             } else {

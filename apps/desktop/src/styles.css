@@ -876,6 +876,11 @@ textarea {
   justify-content: space-between;
 }
 
+.row-actions.center {
+  justify-content: center;
+  padding-top: 8px;
+}
+
 .list-item {
   display: flex;
   flex-direction: column;

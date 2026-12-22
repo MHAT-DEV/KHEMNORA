@@ -549,6 +549,9 @@ diagnostics, a validated metadata cache and a stable-channel manifest fallback
 0.4.3 adds the durable Notifications Hub: an inbox, unread badge and toasts for
 real system events, with grouped deduplication and a policy that never hides
 critical entries ([`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md)).
+0.4.4 completes it with model-download, backup and restore notifications,
+cross-process and multi-vault verification, inbox pagination and runtime GUI
+checks.
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

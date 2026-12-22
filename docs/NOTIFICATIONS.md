@@ -77,11 +77,35 @@ Severities, weakest to strongest: `info`, `success`, `warning`, `error`,
   that merely reached its batch budget stays pending and is not announced.
 - **Agent proposals**: one grouped entry with the number of proposals waiting
   for review.
+- **Model downloads** (`khem embeddings pull` / `init` with a URL): one entry
+  that starts at 0, updates at most every 5% (or 4 MiB when the size is
+  unknown), and ends as downloaded or failed. A retry closes the previous
+  progress entry first, so it never inherits an old error severity.
+- **Backup** (`khem backup`): success after the snapshot is written and
+  verified, or the failure reason.
+- **Restore** (`khem restore`): success or failure in the vault that survives
+  the operation. Unresolved critical entries from the vault being replaced are
+  carried into the restored vault.
 - **CLI and Desktop**: the entries are readable and actionable from both.
 
-Model downloads and backup/restore are CLI-only paths in this version, so they
-do not create desktop notifications. Vault-open failures cannot be stored in
-the vault that failed to open; the desktop recovery screen reports those.
+Vault-open failures cannot be stored in the vault that failed to open; the
+desktop recovery screen reports those. Model download, backup and restore are
+CLI operations, so the desktop shows their notifications but does not start
+them.
+
+## Cross-process consistency
+
+Every notification write is a normal vault write, so SQLite's `data_version`
+changes for other connections. The desktop watcher compares the vault change
+token every 5 seconds (and on window focus) and refreshes the badge and inbox;
+same-process changes also emit `notifications:changed`. Two processes creating
+or updating the same deduplication key are serialized by SQLite's single
+writer and the immediate transaction, so the partial unique index never sees
+two live rows.
+
+The token combines `data_version`, the audit head and user-visible row counts.
+A test verifies that create, read-state and dismiss changes all move it for a
+second connection.
 
 ## Settings
 
@@ -94,7 +118,14 @@ Settings → General → Notifications controls toasts:
 
 Preferences are stored in the desktop `localStorage`
 (`khemnora.notifications.prefs`), like the other interface preferences. They
-are not vault data.
+are not vault data. This is deliberate: they describe how this installation
+should interrupt the user, not what the vault contains, so they do not travel
+with a vault or a backup. Invalid or outdated JSON is merged over the defaults
+and never breaks the hub.
+
+The inbox itself is strictly per-vault because it lives in the vault database:
+opening another vault shows that vault's entries and badge, and reopening a
+vault restores its state.
 
 ## Storage and safety
 
@@ -173,3 +204,8 @@ private data. Do not notify on routine reads, searches or successful checks.
 - There is no push service: the desktop refreshes from the vault revision
   watcher and the in-process `notifications:changed` event.
 - Toast behavior is desktop-only; the CLI prints entries.
+- The inbox is paged with "Load more" (50 per request), not virtualized. A
+  scale harness measures the indexed queries at 10K entries.
+- Critical carry across a restore only happens through `khem restore`; a manual
+  file replacement of the database cannot be tracked.
+- Preferences are per installation, not per vault.

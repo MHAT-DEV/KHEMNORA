@@ -46,6 +46,8 @@ export const shell = {
   "notifications.resolved": "Resolved",
   "notifications.dismissed": "Dismissed",
   "notifications.loading": "Loading notifications…",
+  "notifications.loadMore": "Load more",
+  "notifications.loadingMore": "Loading more…",
   "notifications.emptyTitle": "Nothing here",
   "notifications.emptyAll": "System events that need your attention will appear here.",
   "notifications.emptyUnread": "Everything has been read.",

@@ -24,6 +24,8 @@ import { isTauri } from "./window";
 export const NOTIFICATION_PREFS_KEY = "khemnora.notifications.prefs";
 /** Toast cooldown for repeated updates of the same notification. */
 export const TOAST_COOLDOWN_MS = 30_000;
+/** Inbox page size; the backend caps one request at 200. */
+export const NOTIFICATION_PAGE_SIZE = 50;
 
 export interface NotificationPreferences {
   toasts: boolean;
@@ -146,12 +148,16 @@ export function shouldToast(
   return now - last > TOAST_COOLDOWN_MS;
 }
 
-function filterArgs(filter: NotificationFilterState): NotificationListArgs {
+function filterArgs(
+  filter: NotificationFilterState,
+  offset = 0,
+): NotificationListArgs {
   return {
     unreadOnly: filter.tab === "unread",
     importantOnly: filter.tab === "important" || filter.tab === "errors",
     category: filter.category,
-    limit: 50,
+    limit: NOTIFICATION_PAGE_SIZE,
+    offset,
   };
 }
 
@@ -160,6 +166,9 @@ export interface NotificationsContextValue {
   items: NotificationItem[];
   /** Items after the client-side errors filter. */
   visibleItems: NotificationItem[];
+  /** More rows exist beyond the loaded page(s). */
+  hasMore: boolean;
+  loadMore: () => Promise<void>;
   loading: boolean;
   error: string | null;
   filter: NotificationFilterState;
@@ -187,6 +196,8 @@ const fallback: NotificationsContextValue = {
   summary: EMPTY_SUMMARY,
   items: [],
   visibleItems: [],
+  hasMore: false,
+  loadMore: async () => {},
   loading: false,
   error: null,
   filter: DEFAULT_NOTIFICATION_FILTER,
@@ -217,6 +228,7 @@ export function NotificationsProvider({
   const toast = useToast();
   const [summary, setSummary] = useState<NotificationSummary>(EMPTY_SUMMARY);
   const [items, setItems] = useState<NotificationItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [filter, setFilterState] = useState<NotificationFilterState>(
     DEFAULT_NOTIFICATION_FILTER,
   );
@@ -235,6 +247,8 @@ export function NotificationsProvider({
   const seenRef = useRef<Map<string, string>>(new Map());
   const toastAtRef = useRef<Map<string, number>>(new Map());
   const startedRef = useRef(false);
+  const itemsRef = useRef<NotificationItem[]>([]);
+  itemsRef.current = items;
 
   const navigateTo = useCallback(
     (target: string | null) => {
@@ -256,6 +270,7 @@ export function NotificationsProvider({
       ]);
       setSummary(nextSummary);
       setItems(nextItems);
+      setHasMore(nextItems.length === NOTIFICATION_PAGE_SIZE);
       setError(null);
       const now = Date.now();
       for (const item of nextItems) {
@@ -285,6 +300,27 @@ export function NotificationsProvider({
       setLoading(false);
     }
   }, [toast, t]);
+
+  const loadMore = useCallback(async () => {
+    setLoading(true);
+    try {
+      const next = await api.notificationsList(
+        filterArgs(filterRef.current, itemsRef.current.length),
+      );
+      setHasMore(next.length === NOTIFICATION_PAGE_SIZE);
+      // Merge by id: a grouped entry can appear on both pages with newer data.
+      setItems((current) => {
+        const byId = new Map(current.map((item) => [item.id, item]));
+        for (const item of next) byId.set(item.id, item);
+        return [...byId.values()];
+      });
+      setError(null);
+    } catch (loadError) {
+      setError(String(loadError));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void api.notificationsExpire().catch(() => {});
@@ -379,6 +415,8 @@ export function NotificationsProvider({
       summary,
       items,
       visibleItems,
+      hasMore,
+      loadMore,
       loading,
       error,
       filter,
@@ -401,6 +439,8 @@ export function NotificationsProvider({
       summary,
       items,
       visibleItems,
+      hasMore,
+      loadMore,
       loading,
       error,
       filter,

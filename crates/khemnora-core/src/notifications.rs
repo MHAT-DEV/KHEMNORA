@@ -745,6 +745,23 @@ impl Store {
             .ok_or_else(|| KhemnoraError::NotFound(format!("notification {id}")))
     }
 
+    /// Dismiss every active entry for one deduplication key.
+    ///
+    /// Used to close a progress entry before the terminal entry with the same
+    /// key is written, so a retry after a failure shows the real outcome
+    /// instead of keeping the old severity.
+    pub fn dismiss_notifications_by_dedup(&mut self, dedup_key: &str) -> Result<usize> {
+        let now = now_rfc3339();
+        let tx = self.transaction()?;
+        let changed = tx.execute(
+            "UPDATE notifications SET dismissed_at = ?1, updated_at = ?1 \
+             WHERE dedup_key = ?2 AND dismissed_at IS NULL AND resolved_at IS NULL",
+            params![now, dedup_key],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// Bring a dismissed notification back into the inbox.
     pub fn restore_notification(&mut self, id: &str) -> Result<Notification> {
         let now = now_rfc3339();
@@ -809,6 +826,41 @@ impl Store {
         tx.commit()?;
         Ok(changed)
     }
+}
+
+/// Rebuild the durable content of unresolved critical entries for a vault that
+/// is about to be replaced by a backup restore.
+///
+/// The restored database is the old snapshot, so entries created after it
+/// would otherwise disappear. The original severity, text, target and
+/// deduplication key are preserved.
+pub fn carried_notifications(entries: &[Notification]) -> Vec<NewNotification> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.severity == NotificationSeverity::Critical
+                && entry.resolved_at.is_none()
+                && entry.dismissed_at.is_none()
+        })
+        .map(|entry| {
+            let key = entry
+                .dedup_key
+                .clone()
+                .unwrap_or_else(|| format!("restore:carried:{}", entry.id));
+            let mut new = NewNotification::new(
+                entry.category,
+                "vault.restore.carried",
+                entry.severity,
+                entry.title.clone(),
+            )
+            .message(entry.message.clone())
+            .source("cli")
+            .dedup(key)
+            .metadata("carried_from", &entry.id);
+            new.target = entry.target.clone();
+            new
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- validation
