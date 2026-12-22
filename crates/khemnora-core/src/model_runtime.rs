@@ -2,11 +2,9 @@
 //!
 //! Metadata compatibility is a guess. This module establishes what the local
 //! llama.cpp runtime can actually do with one file: load it, encode a few
-//! texts, and record the evidence beside the model. Evidence is invalidated
-//! when the file identity or the backend version changes.
-//!
-//! Text generation is not part of this runtime: the llama.cpp integration
-//! exposes embeddings only.
+//! texts or generate a few tokens, and record the evidence beside the model.
+//! Evidence is invalidated when the file identity or the backend version
+//! changes. Embedding and generation evidence are stored separately.
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +14,9 @@ use crate::now_rfc3339;
 
 /// Suffix of the evidence file written beside a model.
 pub const EVIDENCE_SUFFIX: &str = ".runtime.json";
+/// Suffix of the text-generation evidence file. Kept separate from the
+/// embedding evidence so verifying one task never erases the other.
+pub const GENERATION_EVIDENCE_SUFFIX: &str = ".generation.runtime.json";
 
 /// What is known about one model file at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +65,15 @@ pub struct RuntimeEvidence {
     pub backend_version: String,
     pub status: RuntimeStatus,
     pub dimensions: Option<usize>,
+    /// `embedding` or `text_generation`; empty in evidence from older builds.
+    #[serde(default)]
+    pub task: String,
+    /// Tokens actually generated, for text-generation evidence.
+    #[serde(default)]
+    pub generated_tokens: Option<usize>,
+    /// Context window the request ran with, for text-generation evidence.
+    #[serde(default)]
+    pub context_length: Option<u32>,
     pub detail: String,
     /// Wall-clock duration of the check in milliseconds.
     pub elapsed_ms: u64,
@@ -89,8 +99,17 @@ pub fn backend_version() -> String {
 }
 
 pub fn evidence_path(model: &Path) -> PathBuf {
+    evidence_path_with(model, EVIDENCE_SUFFIX)
+}
+
+/// Evidence file for text generation, beside the model.
+pub fn generation_evidence_path(model: &Path) -> PathBuf {
+    evidence_path_with(model, GENERATION_EVIDENCE_SUFFIX)
+}
+
+fn evidence_path_with(model: &Path, suffix: &str) -> PathBuf {
     let mut name = model.as_os_str().to_os_string();
-    name.push(EVIDENCE_SUFFIX);
+    name.push(suffix);
     PathBuf::from(name)
 }
 
@@ -112,7 +131,16 @@ fn identity_matches(evidence: &RuntimeEvidence, model: &Path) -> bool {
 
 /// Stored evidence for this exact file and backend, if any.
 pub fn load_evidence(model: &Path) -> Option<RuntimeEvidence> {
-    let raw = std::fs::read_to_string(evidence_path(model)).ok()?;
+    load_evidence_at(model, EVIDENCE_SUFFIX)
+}
+
+/// Stored text-generation evidence for this exact file and backend.
+pub fn load_generation_evidence(model: &Path) -> Option<RuntimeEvidence> {
+    load_evidence_at(model, GENERATION_EVIDENCE_SUFFIX)
+}
+
+fn load_evidence_at(model: &Path, suffix: &str) -> Option<RuntimeEvidence> {
+    let raw = std::fs::read_to_string(evidence_path_with(model, suffix)).ok()?;
     let evidence: RuntimeEvidence = serde_json::from_str(&raw).ok()?;
     identity_matches(&evidence, model).then_some(evidence)
 }
@@ -124,8 +152,15 @@ pub fn runtime_status(model: &Path) -> RuntimeStatus {
         .unwrap_or(RuntimeStatus::RuntimeUnknown)
 }
 
-fn save_evidence(model: &Path, evidence: &RuntimeEvidence) -> Result<(), String> {
-    let path = evidence_path(model);
+/// Status for a model from stored generation evidence, or unknown.
+pub fn generation_runtime_status(model: &Path) -> RuntimeStatus {
+    load_generation_evidence(model)
+        .map(|evidence| evidence.status)
+        .unwrap_or(RuntimeStatus::RuntimeUnknown)
+}
+
+fn save_evidence_at(model: &Path, evidence: &RuntimeEvidence, suffix: &str) -> Result<(), String> {
+    let path = evidence_path_with(model, suffix);
     let temporary = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(evidence).map_err(|error| error.to_string())?;
     std::fs::write(&temporary, body)
@@ -140,6 +175,7 @@ fn save_evidence(model: &Path, evidence: &RuntimeEvidence) -> Result<(), String>
 
 fn evidence_for(
     model: &Path,
+    task: &str,
     status: RuntimeStatus,
     dimensions: Option<usize>,
     detail: String,
@@ -156,6 +192,9 @@ fn evidence_for(
         backend_version: backend_version(),
         status,
         dimensions,
+        task: task.to_string(),
+        generated_tokens: None,
+        context_length: None,
         detail,
         elapsed_ms,
         checked_at: now_rfc3339(),
@@ -181,12 +220,13 @@ pub fn verify_embedding_model(
         Err(error) => {
             let evidence = evidence_for(
                 path,
+                "embedding",
                 RuntimeStatus::LoadFailed,
                 None,
                 error.to_string(),
                 started.elapsed().as_millis() as u64,
             );
-            let _ = save_evidence(path, &evidence);
+            let _ = save_evidence_at(path, &evidence, EVIDENCE_SUFFIX);
             return evidence;
         }
     };
@@ -201,12 +241,13 @@ pub fn verify_embedding_model(
     };
     let evidence = evidence_for(
         path,
+        "embedding",
         status,
         Some(dimensions),
         detail,
         started.elapsed().as_millis() as u64,
     );
-    let _ = save_evidence(path, &evidence);
+    let _ = save_evidence_at(path, &evidence, EVIDENCE_SUFFIX);
     evidence
 }
 
@@ -257,11 +298,116 @@ pub fn verify_embedding_model<C>(
 ) -> RuntimeEvidence {
     let evidence = evidence_for(
         path,
+        "embedding",
         RuntimeStatus::Unsupported,
         None,
         "this build has no local model runtime (neural feature disabled)".to_string(),
         0,
     );
-    let _ = save_evidence(path, &evidence);
+    let _ = save_evidence_at(path, &evidence, EVIDENCE_SUFFIX);
+    evidence
+}
+
+/// Verify one text-generation model with a bounded, deterministic inference.
+///
+/// This is the only proof of generation compatibility: the file loads, a
+/// prompt is evaluated and tokens are produced. Metadata is never enough.
+/// The result is stored beside the model, separately from embedding evidence.
+#[cfg(feature = "neural")]
+pub fn verify_generation_model(
+    path: &Path,
+    config: &crate::generation::GenerationConfig,
+) -> RuntimeEvidence {
+    use crate::neural::Generator;
+
+    let started = std::time::Instant::now();
+    let mut evidence = match Generator::load(path, config) {
+        Ok(generator) => {
+            // Bounded and greedy: a smoke check, not a quality benchmark.
+            let bounded = crate::generation::GenerationConfig {
+                max_tokens: config.max_tokens.min(16),
+                temperature: 0.0,
+                stop: Vec::new(),
+                ..config.clone()
+            };
+            match generator.generate(
+                "Reply with one short sentence about memory.",
+                &bounded,
+                None,
+            ) {
+                Ok(outcome) if outcome.generated_tokens > 0 => {
+                    let mut evidence = evidence_for(
+                        path,
+                        "text_generation",
+                        RuntimeStatus::InferenceVerified,
+                        None,
+                        format!(
+                            "loaded and generated {} tokens in a {} token context ({}); \
+                             compatibility is runtime-proven, output quality is not judged",
+                            outcome.generated_tokens,
+                            outcome.context_length,
+                            outcome.finish.as_str()
+                        ),
+                        started.elapsed().as_millis() as u64,
+                    );
+                    evidence.generated_tokens = Some(outcome.generated_tokens);
+                    evidence.context_length = Some(outcome.context_length);
+                    evidence
+                }
+                Ok(outcome) => evidence_for(
+                    path,
+                    "text_generation",
+                    RuntimeStatus::LoadVerified,
+                    None,
+                    format!(
+                        "loaded but produced no tokens ({}, {} context)",
+                        outcome.finish.as_str(),
+                        outcome.context_length
+                    ),
+                    started.elapsed().as_millis() as u64,
+                ),
+                Err(error) => evidence_for(
+                    path,
+                    "text_generation",
+                    RuntimeStatus::LoadVerified,
+                    None,
+                    format!("loaded but inference failed: {error}"),
+                    started.elapsed().as_millis() as u64,
+                ),
+            }
+        }
+        Err(error) => {
+            let status = if matches!(error, crate::error::KhemnoraError::Unsupported(_)) {
+                RuntimeStatus::Unsupported
+            } else {
+                RuntimeStatus::LoadFailed
+            };
+            evidence_for(
+                path,
+                "text_generation",
+                status,
+                None,
+                error.to_string(),
+                started.elapsed().as_millis() as u64,
+            )
+        }
+    };
+    evidence.task = "text_generation".to_string();
+    let _ = save_evidence_at(path, &evidence, GENERATION_EVIDENCE_SUFFIX);
+    evidence
+}
+
+/// Without the neural feature there is no generation runtime to verify.
+#[cfg(not(feature = "neural"))]
+pub fn verify_generation_model<C>(path: &Path, _config: &C) -> RuntimeEvidence {
+    let evidence = evidence_for(
+        path,
+        "text_generation",
+        RuntimeStatus::Unsupported,
+        None,
+        "this build has no local model runtime (neural feature disabled)".to_string(),
+        0,
+    );
+    let _ = save_evidence_at(path, &evidence, GENERATION_EVIDENCE_SUFFIX);
     evidence
 }

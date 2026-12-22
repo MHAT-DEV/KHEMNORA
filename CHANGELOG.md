@@ -4,6 +4,51 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.7] - 2026-12-22
+
+Internal development milestone: local GGUF text generation on the existing
+llama.cpp runtime. Schema stays v12. Not a public release.
+
+### Added
+
+- Local text generation through the shared llama.cpp backend: model loading,
+  prompt tokenization, context evaluation, sampling, incremental UTF-8 text
+  decoding, end-of-generation handling and bounded output.
+- Streaming generation with a per-token callback, cooperative cancellation
+  (before start, during prompt processing and during inference), context
+  limits, middle-out prompt truncation with a reported dropped-token count and
+  per-request contexts with no KV leakage between requests.
+- Validated generation configuration: maximum tokens, context length,
+  temperature, top-k, top-p, repeat penalty and history, seed, stop sequences,
+  threads, GPU layers and chat-template use, with explicit ranges.
+- `khem generation status`, `khem generation run` and `khem generation verify`.
+- Separate text-generation runtime evidence
+  (`<file>.generation.runtime.json`) with task, generated tokens and context,
+  so embedding and generation verification never overwrite each other.
+- Desktop Settings panel for local generation: model selection over installed
+  GGUF files, prompt, token and temperature controls, streamed output, Stop and
+  Verify inference.
+- Shared model cache retains up to four model identities (least recently used
+  forgotten), so alternating embedding and generation models does not reload.
+
+### Changed
+
+- Encoder-only BERT-family architectures are refused for generation with an
+  `unsupported` status instead of being reported as generation-capable.
+- llama.cpp context creation is serialized process-wide because the library
+  mutates model state while creating a context.
+- Hardware output adds an acceleration readiness note when a GPU or CUDA
+  toolkit is present but the build is CPU-only.
+
+### Notes
+
+- GPU acceleration is still not claimed. A CUDA build attempt on the primary
+  machine (RTX 3080 Ti, CUDA 13.3) failed during CMake compiler detection with
+  the installed Visual Studio 2026 toolchain; the shipped build remains
+  CPU-only.
+- Internal milestone: no tag, GitHub Release, installer, signature or updater
+  manifest is published.
+
 ## [0.4.6] - 2026-12-22
 
 Internal development milestone: real model-runtime verification, hardware

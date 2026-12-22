@@ -112,6 +112,28 @@ pub fn acceleration_backend() -> &'static str {
     }
 }
 
+/// Whether a CUDA toolkit is installed for a future GPU build.
+pub fn cuda_toolkit_present() -> bool {
+    std::env::var_os("CUDA_PATH")
+        .map(|path| PathBuf::from(path).join("bin").join("nvcc.exe").is_file())
+        .unwrap_or(false)
+}
+
+/// One honest sentence about acceleration readiness. `None` when the build
+/// already has a GPU backend or no adapter is present.
+pub fn acceleration_note() -> Option<String> {
+    if acceleration_backend() != "cpu" || detect_gpus().is_empty() {
+        return None;
+    }
+    Some(if cuda_toolkit_present() {
+        "A GPU and a CUDA toolkit are present, but this build is CPU-only. Rebuild with the \
+         `cuda` feature to attempt GPU inference; a detected adapter alone accelerates nothing."
+            .to_string()
+    } else {
+        "A GPU is present, but this build is CPU-only and no CUDA toolkit was found.".to_string()
+    })
+}
+
 #[cfg(windows)]
 fn memory_status() -> (Option<u64>, Option<u64>) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};

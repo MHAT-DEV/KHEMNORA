@@ -19,13 +19,18 @@ use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::LlamaModel;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::send_logs_to_tracing;
 use llama_cpp_2::LogOptions;
 
 use crate::embedding::{l2_normalize, Embedder};
 use crate::embedding_model::{DEFAULT_MAX_TOKENS, MAX_TOKENS_LIMIT};
 use crate::error::{KhemnoraError, Result};
+use crate::generation::{
+    effective_context_length, truncate_middle, CancelToken, GenerationConfig, GenerationFinish,
+    GenerationOutcome, Utf8Stream,
+};
 
 /// Threads never exceed this unless the caller asks explicitly.
 pub const DEFAULT_THREAD_CAP: i32 = 8;
@@ -169,11 +174,7 @@ impl NeuralEmbedder {
         if let Some(pooling) = config.pooling {
             context_params = context_params.with_pooling_type(pooling.to_llama());
         }
-        let context = model
-            .new_context(backend, context_params)
-            .map_err(|error| {
-                KhemnoraError::Provider(format!("cannot create embedding context: {error}"))
-            })?;
+        let context = serialized_context(model, context_params)?;
 
         let file_name = path
             .file_name()
@@ -330,10 +331,16 @@ fn prepare_text(prefix: &str, text: &str) -> String {
     }
 }
 
+/// Models retained per process. The llama.cpp context borrows its model, so a
+/// model is kept for the process lifetime; this small cache avoids reloading
+/// when a user alternates between an embedding and a generation model.
+const SHARED_MODEL_SLOTS: usize = 4;
+
 /// One retained model per process. The llama.cpp context borrows its model, so
-/// the model is kept for the process lifetime; loading the same identity again
-/// reuses it instead of leaking another copy. Switching models retains the
-/// previous one until the process exits (documented limitation).
+/// the model is kept for the process lifetime. Loading the same identity again
+/// reuses it instead of leaking another copy; the least recently used identity
+/// is forgotten beyond the cache capacity (its memory stays mapped until exit,
+/// which is a documented limitation).
 struct SharedModel {
     key: String,
     model: &'static LlamaModel,
@@ -345,21 +352,24 @@ fn shared_model(
     params: &LlamaModelParams,
     key: String,
 ) -> Result<&'static LlamaModel> {
-    static SHARED: OnceLock<Mutex<Option<SharedModel>>> = OnceLock::new();
-    let slot = SHARED.get_or_init(|| Mutex::new(None));
+    static SHARED: OnceLock<Mutex<Vec<SharedModel>>> = OnceLock::new();
+    let slot = SHARED.get_or_init(|| Mutex::new(Vec::new()));
     let mut guard = slot
         .lock()
         .map_err(|_| KhemnoraError::Provider("model cache lock poisoned".to_string()))?;
-    if let Some(shared) = guard.as_ref() {
-        if shared.key == key {
-            return Ok(shared.model);
-        }
+    if let Some(index) = guard.iter().position(|shared| shared.key == key) {
+        let shared = guard.remove(index);
+        let model = shared.model;
+        guard.push(shared);
+        return Ok(model);
     }
-    let model = LlamaModel::load_from_file(backend, path, params).map_err(|error| {
-        KhemnoraError::Provider(format!("cannot load embedding model: {error}"))
-    })?;
+    let model = LlamaModel::load_from_file(backend, path, params)
+        .map_err(|error| KhemnoraError::Provider(format!("cannot load GGUF model: {error}")))?;
     let model: &'static LlamaModel = Box::leak(Box::new(model));
-    *guard = Some(SharedModel { key, model });
+    if guard.len() >= SHARED_MODEL_SLOTS {
+        guard.remove(0);
+    }
+    guard.push(SharedModel { key, model });
     Ok(model)
 }
 
@@ -393,4 +403,348 @@ fn silence_llama_logs() {
             send_logs_to_tracing(LogOptions::default().with_logs_enabled(false));
         }
     });
+}
+
+/// Create a context while holding a process-wide lock.
+///
+/// `llama_new_context_with_model` mutates model state during creation, so two
+/// contexts must never be created at the same time, even from different
+/// threads (the embedding and generation runtimes share one model).
+fn serialized_context<'a>(
+    model: &'a LlamaModel,
+    params: LlamaContextParams,
+) -> Result<llama_cpp_2::context::LlamaContext<'a>> {
+    static INIT: Mutex<()> = Mutex::new(());
+    let _guard = INIT
+        .lock()
+        .map_err(|_| KhemnoraError::Provider("context creation lock poisoned".to_string()))?;
+    model.new_context(backend()?, params).map_err(|error| {
+        KhemnoraError::Provider(format!("cannot create llama.cpp context: {error}"))
+    })
+}
+
+/// A loaded GGUF text-generation model.
+///
+/// The model weights are shared with the embedding runtime through the same
+/// process-wide cache. Every request creates and drops its own llama.cpp
+/// context, so KV state never crosses requests.
+pub struct Generator {
+    model_id: String,
+    path: PathBuf,
+    context_capacity: u32,
+    model: &'static LlamaModel,
+}
+
+impl fmt::Debug for Generator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Generator")
+            .field("model_id", &self.model_id)
+            .field("path", &self.path)
+            .field("context_capacity", &self.context_capacity)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Longest prompt batch handed to one llama.cpp decode.
+const MAX_PROMPT_BATCH: u32 = 512;
+
+impl Generator {
+    /// Load a generation-capable GGUF file. Weights load lazily enough that a
+    /// small model takes well under a second; a large one takes longer.
+    pub fn load(path: &Path, config: &GenerationConfig) -> Result<Self> {
+        config.validate()?;
+        if !path.is_file() {
+            return Err(KhemnoraError::NotFound(format!(
+                "generation model {}",
+                path.display()
+            )));
+        }
+        let backend = backend()?;
+        silence_llama_logs();
+        let params = LlamaModelParams::default().with_n_gpu_layers(config.gpu_layers);
+        let fingerprint = crate::embedding_model::model_fingerprint(path)?;
+        let key = format!(
+            "{}:{fingerprint}:{}",
+            path.to_string_lossy(),
+            config.gpu_layers
+        );
+        let model = shared_model(backend, path, &params, key)?;
+        let context_capacity = model.n_ctx_train();
+        if context_capacity == 0 {
+            return Err(KhemnoraError::Provider(
+                "generation model reports no context capacity".to_string(),
+            ));
+        }
+        if model.n_vocab() <= 0 {
+            return Err(KhemnoraError::Provider(
+                "generation model reports an empty vocabulary".to_string(),
+            ));
+        }
+        // Metadata says what the file is; inference alone cannot tell an
+        // encoder from a decoder (both return logits). Refuse architectures
+        // that are encoder-only in llama.cpp instead of calling their pooled
+        // output "generation".
+        let architecture = model
+            .meta_val_str("general.architecture")
+            .unwrap_or_default();
+        if encoder_only_architecture(&architecture) {
+            return Err(KhemnoraError::Unsupported(format!(
+                "model architecture `{architecture}` is encoder-only: it can produce \
+                 embeddings but not text generation"
+            )));
+        }
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model.gguf".to_string());
+        Ok(Self {
+            model_id: format!("generation:{file_name}:{context_capacity}:{fingerprint}"),
+            path: path.to_path_buf(),
+            context_capacity,
+            model,
+        })
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Largest context the loaded model was trained for.
+    pub fn context_capacity(&self) -> u32 {
+        self.context_capacity
+    }
+
+    /// Generate text without streaming. Check [`GenerationOutcome::finish`]:
+    /// a cancelled request returns partial text with `finish = Cancelled`.
+    pub fn generate(
+        &self,
+        prompt: &str,
+        config: &GenerationConfig,
+        cancel: Option<&CancelToken>,
+    ) -> Result<GenerationOutcome> {
+        self.generate_streaming(prompt, config, cancel, |_| {})
+    }
+
+    /// Generate text, handing each newly completed text fragment to
+    /// `on_token`. Fragments are decoded UTF-8, never raw token bytes, so a
+    /// multi-byte character split across tokens is emitted exactly once.
+    ///
+    /// Cancellation is cooperative: it is checked between prompt batches and
+    /// between generated tokens. A single llama.cpp decode call cannot be
+    /// interrupted from another thread.
+    pub fn generate_streaming(
+        &self,
+        prompt: &str,
+        config: &GenerationConfig,
+        cancel: Option<&CancelToken>,
+        mut on_token: impl FnMut(&str),
+    ) -> Result<GenerationOutcome> {
+        config.validate()?;
+        let started = std::time::Instant::now();
+        let cancelled =
+            |cancel: Option<&CancelToken>| cancel.is_some_and(CancelToken::is_cancelled);
+        let vocab = self.model.vocab();
+        let context_length = effective_context_length(self.context_capacity, config.context_length);
+        let threads = if config.threads > 0 {
+            config.threads
+        } else {
+            std::thread::available_parallelism()
+                .map(|value| value.get().min(DEFAULT_THREAD_CAP as usize) as i32)
+                .unwrap_or(4)
+        };
+        let n_batch = context_length.clamp(1, MAX_PROMPT_BATCH);
+        let context_params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(context_length))
+            .with_n_batch(n_batch)
+            .with_n_ubatch(n_batch)
+            .with_n_seq_max(1)
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads)
+            .with_offload_kqv(config.gpu_layers > 0);
+        let mut context = serialized_context(self.model, context_params)?;
+
+        let prompt_text = chat_prompt(self.model, prompt, config.chat_template)?;
+        let tokens = vocab.tokenize(prompt_text.as_bytes(), true, true);
+        if tokens.is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "the prompt produced no tokens".to_string(),
+            ));
+        }
+        if context_length < 2 {
+            return Err(KhemnoraError::Invalid(
+                "the context window is too small for a prompt and one generated token".to_string(),
+            ));
+        }
+        let max_new = config.max_tokens.min(context_length - 1) as usize;
+        let prompt_budget = (context_length as usize) - max_new;
+        let (prompt_tokens, dropped) = truncate_middle(&tokens, prompt_budget);
+        if prompt_tokens.is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "the context window leaves no room for the prompt".to_string(),
+            ));
+        }
+
+        let mut samplers = Vec::new();
+        if config.repeat_penalty != 1.0 && config.repeat_last_n > 0 {
+            samplers.push(LlamaSampler::penalties(
+                self.model.n_vocab(),
+                config.repeat_last_n,
+                config.repeat_penalty,
+                0.0,
+                0.0,
+            ));
+        }
+        if config.top_k > 0 {
+            samplers.push(LlamaSampler::top_k(config.top_k));
+        }
+        if config.top_p < 1.0 {
+            samplers.push(LlamaSampler::top_p(config.top_p, 1));
+        }
+        if config.temperature > 0.0 {
+            samplers.push(LlamaSampler::temp(config.temperature));
+            samplers.push(LlamaSampler::dist(config.seed));
+        } else {
+            samplers.push(LlamaSampler::greedy());
+        }
+        let mut sampler = LlamaSampler::chain_simple(samplers);
+        sampler.accept_many(prompt_tokens.iter());
+
+        let mut n_past: i32 = 0;
+        let mut batch = LlamaBatch::new(n_batch as usize, 1);
+        for chunk in prompt_tokens.chunks(n_batch as usize) {
+            if cancelled(cancel) {
+                return Ok(GenerationOutcome {
+                    text: String::new(),
+                    finish: GenerationFinish::Cancelled,
+                    prompt_tokens: n_past.max(0) as usize,
+                    prompt_tokens_dropped: dropped,
+                    generated_tokens: 0,
+                    context_length,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            batch.clear();
+            for (index, token) in chunk.iter().enumerate() {
+                batch
+                    .add(
+                        *token,
+                        n_past + index as i32,
+                        &[0],
+                        index + 1 == chunk.len(),
+                    )
+                    .map_err(|error| {
+                        KhemnoraError::Provider(format!("generation prompt batch: {error}"))
+                    })?;
+            }
+            context.decode(&mut batch).map_err(|error| {
+                KhemnoraError::Provider(format!("generation prompt processing: {error}"))
+            })?;
+            n_past += chunk.len() as i32;
+        }
+
+        let mut stream = Utf8Stream::new();
+        let mut text = String::new();
+        let mut generated = 0usize;
+        let mut emitted = 0usize;
+        let hold = config.stop.iter().map(String::len).max().unwrap_or(0);
+        let mut finish = GenerationFinish::Length;
+        while generated < max_new {
+            if cancelled(cancel) {
+                finish = GenerationFinish::Cancelled;
+                break;
+            }
+            let token = sampler.sample(&context, -1);
+            sampler.accept(token);
+            if vocab.is_eog(token) {
+                finish = GenerationFinish::EndOfGeneration;
+                break;
+            }
+            text.push_str(&stream.push(&vocab.token_to_piece(token, false, None)));
+            generated += 1;
+            if let Some(index) = config
+                .stop
+                .iter()
+                .filter_map(|stop| text.find(stop.as_str()))
+                .min()
+            {
+                text.truncate(index);
+                finish = GenerationFinish::StopSequence;
+                break;
+            }
+            // Hold back the longest possible stop sequence so it can never
+            // leak into the stream in pieces.
+            let mut safe = text.len().saturating_sub(hold);
+            while safe > 0 && !text.is_char_boundary(safe) {
+                safe -= 1;
+            }
+            if safe > emitted {
+                on_token(&text[emitted..safe]);
+                emitted = safe;
+            }
+            if generated < max_new {
+                batch.clear();
+                batch.add(token, n_past, &[0], true).map_err(|error| {
+                    KhemnoraError::Provider(format!("generation token batch: {error}"))
+                })?;
+                context.decode(&mut batch).map_err(|error| {
+                    KhemnoraError::Provider(format!("generation inference: {error}"))
+                })?;
+                n_past += 1;
+            }
+        }
+        if finish == GenerationFinish::StopSequence {
+            // The stop text is not returned; drop any incomplete trailing bytes
+            // from the token that completed it.
+            let _ = stream.finish();
+        } else {
+            text.push_str(&stream.finish());
+        }
+        if emitted < text.len() {
+            on_token(&text[emitted..]);
+        }
+        Ok(GenerationOutcome {
+            text,
+            finish,
+            prompt_tokens: prompt_tokens.len(),
+            prompt_tokens_dropped: dropped,
+            generated_tokens: generated,
+            context_length,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+    }
+}
+
+/// Architectures that llama.cpp treats as encoder-only. They produce pooled
+/// embeddings, not a next-token distribution, even though decoding returns
+/// logits. Names are compared case-insensitively.
+fn encoder_only_architecture(architecture: &str) -> bool {
+    matches!(
+        architecture.trim().to_ascii_lowercase().as_str(),
+        "bert" | "nomic-bert" | "jina-bert-v2"
+    )
+}
+
+/// Apply the model's own chat template when asked and available. Models
+/// without a template receive the prompt verbatim.
+fn chat_prompt(model: &LlamaModel, prompt: &str, apply: bool) -> Result<String> {
+    if !apply {
+        return Ok(prompt.to_string());
+    }
+    let template = match model.chat_template(None) {
+        Ok(template) => template,
+        Err(_) => return Ok(prompt.to_string()),
+    };
+    let message = LlamaChatMessage::new("user".to_string(), prompt.to_string())
+        .map_err(|error| KhemnoraError::Provider(format!("chat message: {error}")))?;
+    model
+        .apply_chat_template(&template, &[message], true)
+        .map_err(|error| {
+            KhemnoraError::Provider(format!(
+                "the model chat template failed ({error}); retry with chat_template disabled"
+            ))
+        })
 }

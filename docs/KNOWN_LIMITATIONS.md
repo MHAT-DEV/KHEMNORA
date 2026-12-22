@@ -421,23 +421,42 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   checks, not by a real Hugging Face account: this repository's tests never use
   private credentials.
 
-## Model runtime and hardware (0.4.6)
+## Model runtime, generation and hardware (0.4.6-0.4.7)
 
-- The llama.cpp integration supports **embeddings only**. Text generation,
-  token streaming and generation cancellation are not implemented, and the
-  runtime reports that honestly.
 - GPU acceleration is not available in the shipped build: llama.cpp is compiled
   CPU-only. A detected NVIDIA/AMD/Intel adapter is hardware information, not a
-  promise that inference uses it.
-- Model unload is limited: the loaded model stays memory-mapped for the process
-  lifetime, and switching models retains the previous one until exit. Repeated
-  loads of the same file are shared, not duplicated.
-- A loaded model file cannot be replaced or deleted on Windows until the
-  process exits (it is memory-mapped).
-- Runtime verification is structural (dimensions, finite values, non-zero,
-  Thai/empty input, distinct vectors), not a quality benchmark.
+  promise that inference uses it. A CUDA toolkit was present on the primary
+  machine, but a CUDA build failed during CMake compiler detection
+  (`cudafe++` crashed with the Visual Studio 2026 host toolchain). No GPU
+  inference has been verified.
+- Models stay memory-mapped for the process lifetime. A four-entry shared cache
+  avoids reloading when alternating between embedding and generation models,
+  but further distinct models accumulate mappings until exit. A loaded model
+  file cannot be replaced or deleted on Windows until the process exits.
+- There is no explicit unload command: runtime state is per process. Stopping
+  the process (or the desktop app) releases it.
+- Runtime verification is structural (dimensions and finite values for
+  embeddings; tokens actually produced for generation), not a quality
+  benchmark.
+- Generation compatibility is runtime-proven per file, but output quality is
+  not judged automatically, and encoder-only detection relies on llama.cpp's
+  architecture names for the BERT family.
+- Generation cancellation is cooperative: it stops between tokens, not inside
+  one llama.cpp decode call.
+- KV-cache reuse across generation requests is not implemented; each request
+  creates a fresh context (safe isolation, slightly higher per-request cost).
+- Concurrent generation requests are possible in the library, but the desktop
+  allows one at a time and each request allocates its own KV cache.
+- Stability evidence is bounded, not a multi-hour soak: the mixed
+  embedding/generation soak ran 20 rounds (about 3 seconds) with memory growth
+  of a few MiB, and the embedding soak ran 60 load/embed/drop cycles with
+  0.4 MiB growth. Long-running sessions were not exercised for hours.
 - Context-window memory overhead is not precisely estimated: the memory figure
   is file size times a labelled factor.
 - Download pause/resume was verified against a local range-capable HTTP stub,
   not against Hugging Face itself (its network is intermittent here).
 - Physical power-loss and kernel-crash tests were not performed.
+- The desktop generation panel is covered by component tests, not by a
+  screenshot-based manual click-through of a packaged installer.
+- MCP exposes no model or generation tools; agents cannot generate text or
+  download models through MCP.

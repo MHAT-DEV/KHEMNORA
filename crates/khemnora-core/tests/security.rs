@@ -177,6 +177,7 @@ fn config_file_never_stores_credentials_and_saves_atomically() {
             model: "local-model".to_string(),
         }),
         embedding: Default::default(),
+        generation: Default::default(),
     };
     config.save().expect("save config");
 

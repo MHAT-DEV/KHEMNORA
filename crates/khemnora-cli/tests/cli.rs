@@ -1282,7 +1282,6 @@ fn model_download_notifies_completion_without_progress_spam() {
     let output = run(&vault, &["embeddings", "pull", "test-model", "--url", &url]);
     handle.join().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-
     let model = vault.join("models").join("model.gguf");
     assert!(model.is_file(), "downloaded file missing");
     assert_eq!(std::fs::read(&model).unwrap(), body);
@@ -1421,4 +1420,109 @@ fn failed_model_download_is_notified() {
     );
     assert!(!output.status.success());
     assert!(has_notification(&vault, "Model download failed"));
+}
+
+#[test]
+fn generation_reports_status_and_rejects_missing_or_invalid_configuration() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+
+    let status = run(&vault, &["--json", "generation", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let value = json(&status);
+    assert!(
+        value["backend"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("llama.cpp"),
+        "{value}"
+    );
+    assert!(value["model"].is_null());
+    let acceleration = value["hardware"]["acceleration"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        ["cpu", "cuda", "vulkan", "metal"].contains(&acceleration),
+        "{value}"
+    );
+
+    let no_model = run(&vault, &["generation", "run", "Hello"]);
+    assert!(!no_model.status.success());
+    assert!(
+        stderr(&no_model).contains("no generation model selected"),
+        "{}",
+        stderr(&no_model)
+    );
+
+    // Invalid settings are rejected before any model is touched.
+    let invalid = run(
+        &vault,
+        &["generation", "run", "--temperature", "9", "Hello"],
+    );
+    assert!(!invalid.status.success());
+    assert!(
+        stderr(&invalid).contains("temperature"),
+        "{}",
+        stderr(&invalid)
+    );
+
+    let verify = run(&vault, &["generation", "verify"]);
+    assert!(!verify.status.success());
+    assert!(
+        stderr(&verify).contains("no generation model selected"),
+        "{}",
+        stderr(&verify)
+    );
+}
+
+#[test]
+#[ignore = "needs KHEMNORA_TEST_GEN_MODEL pointing at a generation GGUF"]
+fn generation_runs_real_inference_and_verifies_the_model() {
+    let Ok(model) = std::env::var("KHEMNORA_TEST_GEN_MODEL") else {
+        eprintln!("KHEMNORA_TEST_GEN_MODEL is not set");
+        return;
+    };
+    if !Path::new(&model).is_file() {
+        eprintln!("KHEMNORA_TEST_GEN_MODEL does not point at a file");
+        return;
+    }
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+
+    let output = run(
+        &vault,
+        &[
+            "--json",
+            "generation",
+            "run",
+            "--path",
+            model.as_str(),
+            "--max-tokens",
+            "8",
+            "--no-chat-template",
+            "Say hi.",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let value = json(&output);
+    assert!(
+        value["outcome"]["generated_tokens"].as_u64().unwrap_or(0) > 0,
+        "{value}"
+    );
+    assert_eq!(value["outcome"]["finish"].as_str(), Some("length"));
+    // The prompt is never echoed into the result.
+    assert!(!value.to_string().contains("Say hi."), "{value}");
+
+    let verify = run(
+        &vault,
+        &["--json", "generation", "verify", "--path", model.as_str()],
+    );
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    let evidence = json(&verify);
+    assert_eq!(evidence["status"].as_str(), Some("inference_verified"));
+    assert_eq!(evidence["task"].as_str(), Some("text_generation"));
 }

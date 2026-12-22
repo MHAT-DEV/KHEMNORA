@@ -66,6 +66,9 @@ import type {
   EmbeddingInfo,
   Entity,
   GeneratedConfig,
+  GenerationConfig,
+  GenerationOutcome,
+  GenerationStatus,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
@@ -92,6 +95,7 @@ import type {
   NewMemoryArgs,
   Relationship,
   RetrievalResult,
+  RuntimeEvidence,
   SearchArgs,
   Stats,
   SystemDiagnostics,
@@ -117,6 +121,16 @@ export const api = {
   embeddingConfigure: (path: string) =>
     invoke<IndexReport>("embedding_configure", { path }),
   embeddingRebuild: () => invoke<IndexReport>("embedding_rebuild"),
+  generationStatus: () => invoke<GenerationStatus>("generation_status"),
+  generationSelectModel: (file: string) =>
+    invoke<GenerationStatus>("generation_select_model", { file }),
+  generationRun: (prompt: string, config?: GenerationConfig) =>
+    invoke<GenerationOutcome>("generation_run", {
+      prompt,
+      config: config ?? null,
+    }),
+  generationCancel: () => invoke<void>("generation_cancel"),
+  generationVerify: () => invoke<RuntimeEvidence>("generation_verify"),
   createMemory: (input: NewMemoryArgs) =>
     invoke<Memory>("create_memory", { input }),
   updateMemory: (id: string, patch: MemoryPatchArgs) =>

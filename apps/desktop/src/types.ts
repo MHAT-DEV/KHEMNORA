@@ -539,6 +539,63 @@ export interface ModelProgress {
   total: number | null;
 }
 
+// --------------------------------------------------------- local generation
+
+export interface GenerationConfig {
+  model: string | null;
+  model_path: string | null;
+  max_tokens: number;
+  context_length: number;
+  temperature: number;
+  top_k: number;
+  top_p: number;
+  repeat_penalty: number;
+  repeat_last_n: number;
+  seed: number;
+  stop: string[];
+  threads: number;
+  gpu_layers: number;
+  chat_template: boolean;
+}
+
+export interface GenerationOutcome {
+  text: string;
+  finish: "end_of_generation" | "stop_sequence" | "length" | "cancelled";
+  prompt_tokens: number;
+  prompt_tokens_dropped: number;
+  generated_tokens: number;
+  context_length: number;
+  elapsed_ms: number;
+}
+
+export interface RuntimeEvidence {
+  modelFile: string;
+  fileSize: number;
+  fingerprint: string;
+  backendVersion: string;
+  status: string;
+  dimensions: number | null;
+  task: string;
+  generatedTokens: number | null;
+  contextLength: number | null;
+  detail: string;
+  elapsedMs: number;
+  checkedAt: string;
+}
+
+export interface GenerationStatus {
+  backend: string;
+  acceleration: string;
+  gpuUsable: boolean;
+  backendNote: string | null;
+  modelPath: string | null;
+  modelInstalled: boolean;
+  runtimeStatus: string;
+  evidence: RuntimeEvidence | null;
+  config: GenerationConfig;
+  installedModels: string[];
+}
+
 export interface NotificationListArgs {
   unreadOnly?: boolean;
   importantOnly?: boolean;

@@ -9,6 +9,7 @@
 pub mod cli;
 pub mod cognitive;
 pub mod diagnostics;
+pub mod generation;
 pub mod mcp;
 pub mod models;
 pub mod notifications;
@@ -680,6 +681,7 @@ pub fn run() {
         .manage(app_state)
         .manage(McpService::default())
         .manage(models::ModelDownloadState::default())
+        .manage(generation::GenerationState::default())
         .manage(updater::UpdateState::default())
         .setup(move |app| {
             updater::record_startup_health(vault_open);
@@ -845,6 +847,11 @@ pub fn run() {
             models::model_installed,
             models::model_download,
             models::model_cancel_download,
+            generation::generation_status,
+            generation::generation_select_model,
+            generation::generation_run,
+            generation::generation_cancel,
+            generation::generation_verify,
             updater::app_version,
             updater::check_update,
             updater::open_releases_page,

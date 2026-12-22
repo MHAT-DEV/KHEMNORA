@@ -595,6 +595,7 @@ mod tests {
             default_actor: "test".to_string(),
             ai: None,
             embedding: Default::default(),
+            generation: Default::default(),
         }
     }
 

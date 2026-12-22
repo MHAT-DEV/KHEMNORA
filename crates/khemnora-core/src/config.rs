@@ -23,6 +23,9 @@ pub struct Config {
     /// Local embedding provider settings. Absent means automatic selection.
     #[serde(default)]
     pub embedding: EmbeddingConfig,
+    /// Local text generation settings. Absent means runtime defaults.
+    #[serde(default)]
+    pub generation: crate::generation::GenerationConfig,
 }
 
 /// Optional OpenAI-compatible AI provider configuration.
@@ -84,6 +87,7 @@ impl Config {
                 default_actor: default_actor(),
                 ai: None,
                 embedding: EmbeddingConfig::default(),
+                generation: Default::default(),
             })
         }
     }

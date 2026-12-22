@@ -673,6 +673,7 @@ mod tests {
             default_actor: "test".to_string(),
             ai: None,
             embedding: EmbeddingConfig::default(),
+            generation: Default::default(),
         }
     }
 

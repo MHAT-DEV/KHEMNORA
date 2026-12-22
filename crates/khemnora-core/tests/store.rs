@@ -319,6 +319,7 @@ fn config_roundtrip() {
         default_actor: "tester".into(),
         ai: None,
         embedding: Default::default(),
+        generation: Default::default(),
     };
     config.save().unwrap();
     let loaded = Config::load_from_dir(config.vault_dir.clone()).unwrap();

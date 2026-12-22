@@ -20,6 +20,7 @@ pub mod embedding_model;
 pub mod entity_intelligence;
 pub mod error;
 pub mod evaluation;
+pub mod generation;
 pub mod graph;
 pub mod handoff;
 pub mod indexing;
@@ -109,6 +110,9 @@ pub use evaluation::{
     ranking_metrics, CaseRanking, ContextStrategy, EvaluationCase, EvaluationReport,
     RankingMetrics, RetrievalEvaluationReport, StrategyMetrics,
 };
+pub use generation::{
+    CancelToken, GenerationConfig, GenerationFinish, GenerationOutcome, Utf8Stream,
+};
 pub use graph::{normalize_entity_type, normalize_name, normalize_relation_type};
 pub use handoff::{HandoffEvidence, HandoffPackage, HandoffRequest};
 pub use indexing::{EmbeddingStatus, IndexReport, StoredEmbeddingModel};
@@ -138,14 +142,15 @@ pub use mcp::{
 };
 pub use migrations::{MigrationOutcome, MigrationStatus, PendingMigration};
 pub use model_hub::{
-    assess, hardware_profile, hf_connect_user, hf_disconnect_user, hf_identity_status,
-    Compatibility, DownloadControl, DownloadOutcome, GpuInfo, HardwareProfile, HfClient,
-    HfIdentity, HfModelInfo, IntegrityStatus, ModelAssessment, ModelDownloadOutcome, ModelFeature,
-    ModelFile, ModelRecommendation,
+    acceleration_backend, acceleration_note, assess, cuda_toolkit_present, hardware_profile,
+    hf_connect_user, hf_disconnect_user, hf_identity_status, Compatibility, DownloadControl,
+    DownloadOutcome, GpuInfo, HardwareProfile, HfClient, HfIdentity, HfModelInfo, IntegrityStatus,
+    ModelAssessment, ModelDownloadOutcome, ModelFeature, ModelFile, ModelRecommendation,
 };
 pub use model_runtime::{
-    backend_version, load_evidence, runtime_status, verify_embedding_model, RuntimeEvidence,
-    RuntimeStatus,
+    backend_version, generation_evidence_path, generation_runtime_status, load_evidence,
+    load_generation_evidence, runtime_status, verify_embedding_model, verify_generation_model,
+    RuntimeEvidence, RuntimeStatus, GENERATION_EVIDENCE_SUFFIX,
 };
 pub use models::{
     AuditEntry, ContradictionCandidate, Document, DuplicateGroup, Entity, GraphIssue,
@@ -154,7 +159,7 @@ pub use models::{
     VerificationStatus,
 };
 #[cfg(feature = "neural")]
-pub use neural::{NeuralConfig, NeuralEmbedder, Pooling};
+pub use neural::{Generator, NeuralConfig, NeuralEmbedder, Pooling};
 pub use notifications::{
     NewNotification, Notification, NotificationAction, NotificationCategory, NotificationFilter,
     NotificationPolicy, NotificationProgress, NotificationSeverity, NotificationSummary,

@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -215,6 +215,9 @@ enum Command {
     /// Local embedding provider, model files and vector rebuilds
     #[command(subcommand)]
     Embeddings(EmbeddingsCommand),
+    /// Local GGUF text generation runtime (llama.cpp)
+    #[command(subcommand)]
+    Generation(GenerationCommand),
     /// Knowledge intelligence: claims, integrity, provenance and consolidation
     #[command(subcommand)]
     Knowledge(KnowledgeCommand),
@@ -1395,6 +1398,61 @@ enum EmbeddingsCommand {
 }
 
 #[derive(Subcommand)]
+enum GenerationCommand {
+    /// Show the generation model, backend, hardware and stored runtime evidence
+    Status {
+        /// Model file; defaults to the configured generation model
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Generate text locally, streaming to stdout unless --json/--no-stream
+    Run {
+        /// Prompt text (stdin is read when omitted and not a terminal)
+        prompt: Option<String>,
+        /// Read the prompt from a UTF-8 file
+        #[arg(long, conflicts_with = "prompt")]
+        prompt_file: Option<PathBuf>,
+        /// Generation model file; overrides the configured model
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Maximum generated tokens
+        #[arg(long)]
+        max_tokens: Option<u32>,
+        /// Context window in tokens (0 = automatic)
+        #[arg(long)]
+        context: Option<u32>,
+        #[arg(long)]
+        temperature: Option<f32>,
+        #[arg(long)]
+        top_k: Option<i32>,
+        #[arg(long)]
+        top_p: Option<f32>,
+        #[arg(long)]
+        repeat_penalty: Option<f32>,
+        #[arg(long)]
+        seed: Option<u32>,
+        /// Stop sequence (repeatable); it is not included in the output
+        #[arg(long = "stop")]
+        stop: Vec<String>,
+        /// Do not wrap the prompt in the model chat template
+        #[arg(long)]
+        no_chat_template: bool,
+        /// Collect the result and print it once instead of streaming
+        #[arg(long)]
+        no_stream: bool,
+        /// Cancel cooperatively after this many milliseconds
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Prove real generation inference by loading a model, storing the evidence
+    Verify {
+        /// Model file; defaults to the configured generation model
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum HfAuthCommand {
     /// Show whether your own Hugging Face identity is connected
     Status,
@@ -2402,6 +2460,7 @@ fn run_cli() -> Result<()> {
         Command::Auth(cmd) => run_auth(&mut store, cmd, &actor, cli.json)?,
         Command::Ann(cmd) => run_ann(&mut store, cmd, &config, cli.json)?,
         Command::Embeddings(cmd) => run_embeddings(&mut store, cmd, &mut config, cli.json)?,
+        Command::Generation(cmd) => run_generation(&config, cmd, cli.json)?,
         Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, cli.json)?,
         Command::Cognitive(cmd) => run_cognitive(&mut store, cmd, &actor, &config, cli.json)?,
         Command::Config => {
@@ -2413,6 +2472,7 @@ fn run_cli() -> Result<()> {
                 "schema_version": store.schema_version()?,
                 "ai": &config.ai,
                 "embedding": embedding,
+                "generation": &config.generation,
             });
             if cli.json {
                 print_json(&info)?;
@@ -2436,6 +2496,12 @@ fn run_cli() -> Result<()> {
                         .as_ref()
                         .map(|path| format!(" at {}", path.display()))
                         .unwrap_or_default()
+                );
+                println!(
+                    "generate: {}",
+                    khemnora_core::generation::configured_model_path(&config)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "(no model selected)".to_string())
                 );
             }
         }
@@ -4155,6 +4221,9 @@ fn run_embeddings(
                 if hardware.acceleration == "cpu" && !hardware.gpus.is_empty() {
                     println!("note:        this build is CPU-only; the detected GPU is not used.");
                 }
+                if let Some(note) = khemnora_core::acceleration_note() {
+                    println!("readiness:   {note}");
+                }
             }
         }
         EmbeddingsCommand::Verify { path } => {
@@ -4300,6 +4369,248 @@ fn run_embeddings(
                     notice.failed(store, format!("{file_name} was not downloaded: {error}"));
                     return Err(error.into());
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Model file selected for generation: explicit path, environment override,
+/// then `[generation]` configuration. Never guesses among installed files.
+fn configured_generation_model(config: &Config) -> Option<PathBuf> {
+    khemnora_core::generation::configured_model_path(config)
+}
+
+fn generation_model_path(config: &Config, explicit: Option<PathBuf>) -> Result<PathBuf> {
+    match explicit.or_else(|| configured_generation_model(config)) {
+        Some(path) if path.is_file() => Ok(path),
+        Some(path) => bail!("generation model not found at {}", path.display()),
+        None => bail!(
+            "no generation model selected.\n\
+             Pass --path <file.gguf> or set `model_path` in the [generation] section of config.toml."
+        ),
+    }
+}
+
+fn read_generation_prompt(prompt: Option<String>, file: Option<PathBuf>) -> Result<String> {
+    match (prompt, file) {
+        (Some(text), _) => Ok(text),
+        (None, Some(path)) => Ok(fs::read_to_string(&path)
+            .with_context(|| format!("cannot read prompt file {}", path.display()))?),
+        (None, None) => {
+            if std::io::stdin().is_terminal() {
+                bail!("pass PROMPT, --prompt-file or pipe text on stdin");
+            }
+            let mut buffer = String::new();
+            std::io::stdin().read_to_string(&mut buffer)?;
+            Ok(buffer)
+        }
+    }
+}
+
+fn run_generation(config: &Config, command: GenerationCommand, json: bool) -> Result<()> {
+    use khemnora_core::generation::{generate_text, CancelToken, GenerationFinish};
+    use khemnora_core::model_runtime::{generation_runtime_status, load_generation_evidence};
+
+    match command {
+        GenerationCommand::Status { path } => {
+            let hardware = khemnora_core::hardware_profile();
+            let configured = path.or_else(|| configured_generation_model(config));
+            let evidence = configured.as_deref().and_then(load_generation_evidence);
+            let installed: Vec<serde_json::Value> =
+                khemnora_core::embedding_model::installed_models(config)
+                    .into_iter()
+                    .map(|path| {
+                        serde_json::json!({
+                            "path": path,
+                            "generation_status": generation_runtime_status(&path).as_str(),
+                        })
+                    })
+                    .collect();
+            if json {
+                print_json(&serde_json::json!({
+                    "backend": khemnora_core::backend_version(),
+                    "hardware": hardware,
+                    "model": configured,
+                    "evidence": evidence,
+                    "installed": installed,
+                    "config": &config.generation,
+                }))?;
+            } else {
+                println!("backend:    {}", khemnora_core::backend_version());
+                println!(
+                    "hardware:   {} {}, acceleration {}, gpu usable {}",
+                    hardware.os, hardware.arch, hardware.acceleration, hardware.gpu_usable
+                );
+                println!(
+                    "model:      {}",
+                    configured
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "(none selected)".to_string())
+                );
+                match &evidence {
+                    Some(evidence) => {
+                        println!("status:     {}", evidence.status.as_str());
+                        if let Some(tokens) = evidence.generated_tokens {
+                            println!("last run:   {tokens} tokens");
+                        }
+                        if let Some(context) = evidence.context_length {
+                            println!("context:    {context} tokens");
+                        }
+                        println!("detail:     {}", evidence.detail);
+                        println!("checked:    {}", evidence.checked_at);
+                    }
+                    None => println!(
+                        "status:     no generation evidence (run `khem generation verify`)"
+                    ),
+                }
+                if installed.is_empty() {
+                    println!("installed:  (none)");
+                } else {
+                    for entry in &installed {
+                        println!(
+                            "installed:  {} [{}]",
+                            entry["path"].as_str().unwrap_or_default(),
+                            entry["generation_status"].as_str().unwrap_or_default()
+                        );
+                    }
+                }
+            }
+        }
+        GenerationCommand::Run {
+            prompt,
+            prompt_file,
+            path,
+            max_tokens,
+            context,
+            temperature,
+            top_k,
+            top_p,
+            repeat_penalty,
+            seed,
+            stop,
+            no_chat_template,
+            no_stream,
+            timeout_ms,
+        } => {
+            let prompt = read_generation_prompt(prompt, prompt_file)?;
+            if prompt.trim().is_empty() {
+                bail!("the prompt is empty");
+            }
+            let mut generation = config.generation.clone();
+            if let Some(value) = max_tokens {
+                generation.max_tokens = value;
+            }
+            if let Some(value) = context {
+                generation.context_length = value;
+            }
+            if let Some(value) = temperature {
+                generation.temperature = value;
+            }
+            if let Some(value) = top_k {
+                generation.top_k = value;
+            }
+            if let Some(value) = top_p {
+                generation.top_p = value;
+            }
+            if let Some(value) = repeat_penalty {
+                generation.repeat_penalty = value;
+            }
+            if let Some(value) = seed {
+                generation.seed = value;
+            }
+            if !stop.is_empty() {
+                generation.stop = stop;
+            }
+            if no_chat_template {
+                generation.chat_template = false;
+            }
+            generation
+                .validate()
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            if generation.gpu_layers > 0 && khemnora_core::acceleration_backend() == "cpu" {
+                eprintln!(
+                    "note: gpu_layers={} has no effect: this build is CPU-only",
+                    generation.gpu_layers
+                );
+            }
+            let model = generation_model_path(config, path)?;
+            let cancel = CancelToken::new();
+            if let Some(millis) = timeout_ms {
+                let cancel = cancel.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(millis));
+                    cancel.cancel();
+                });
+            }
+            if json || no_stream {
+                let mut collected = String::new();
+                let outcome =
+                    generate_text(&model, &prompt, &generation, Some(&cancel), |chunk| {
+                        collected.push_str(chunk)
+                    })?;
+                if json {
+                    print_json(&serde_json::json!({
+                        "model": model,
+                        "outcome": outcome,
+                    }))?;
+                } else {
+                    print!("{}", outcome.text);
+                    if !outcome.text.ends_with('\n') {
+                        println!();
+                    }
+                }
+                if outcome.finish == GenerationFinish::Cancelled {
+                    eprintln!("cancelled after {} tokens", outcome.generated_tokens);
+                }
+            } else {
+                let mut stdout = std::io::stdout();
+                let outcome =
+                    generate_text(&model, &prompt, &generation, Some(&cancel), |chunk| {
+                        let _ = stdout.write_all(chunk.as_bytes());
+                        let _ = stdout.flush();
+                    })?;
+                println!();
+                eprintln!(
+                    "[{}: {} tokens in {} ms, context {}, prompt {}{}]",
+                    outcome.finish.as_str(),
+                    outcome.generated_tokens,
+                    outcome.elapsed_ms,
+                    outcome.context_length,
+                    outcome.prompt_tokens,
+                    if outcome.prompt_tokens_dropped > 0 {
+                        format!(
+                            " ({} dropped from the middle)",
+                            outcome.prompt_tokens_dropped
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+        GenerationCommand::Verify { path } => {
+            let model = generation_model_path(config, path)?;
+            let evidence = khemnora_core::verify_generation_model(&model, &config.generation);
+            if json {
+                print_json(&evidence)?;
+            } else {
+                println!("model:      {}", evidence.model_file);
+                println!("task:       {}", evidence.task);
+                println!("status:     {}", evidence.status.as_str());
+                if let Some(tokens) = evidence.generated_tokens {
+                    println!("generated:  {tokens} tokens");
+                }
+                if let Some(context) = evidence.context_length {
+                    println!("context:    {context} tokens");
+                }
+                println!("backend:    {}", evidence.backend_version);
+                println!("detail:     {}", evidence.detail);
+                println!("elapsed:    {} ms", evidence.elapsed_ms);
+            }
+            if evidence.status != khemnora_core::RuntimeStatus::InferenceVerified {
+                bail!("generation inference was not verified: {}", evidence.detail);
             }
         }
     }

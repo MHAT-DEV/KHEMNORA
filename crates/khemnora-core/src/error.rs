@@ -29,6 +29,12 @@ pub enum KhemnoraError {
 
     #[error("provider error: {0}")]
     Provider(String),
+
+    #[error("cancelled: {0}")]
+    Cancelled(String),
+
+    #[error("unsupported: {0}")]
+    Unsupported(String),
 }
 
 pub type Result<T> = std::result::Result<T, KhemnoraError>;

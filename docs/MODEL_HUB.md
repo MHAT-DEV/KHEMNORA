@@ -122,8 +122,13 @@ version runs. Statuses: `runtime_unknown`, `load_verified`,
 `inference_verified`, `load_failed`, `unsupported` (plus metadata-only
 compatibility in the recommendation layer).
 
-The current llama.cpp integration supports **embeddings only**; text
-generation is not implemented and is not reported as available.
+Text generation (0.4.7) is verified the same way with real inference:
+`khem generation verify` loads the model, evaluates a prompt and generates
+tokens. Its evidence is stored separately in
+`<file>.generation.runtime.json` (task, generated tokens, context length), so
+verifying one task never erases the other. Encoder-only architectures are
+reported as `unsupported` instead of being called generation models. See
+[`GENERATION.md`](GENERATION.md).
 
 ## Hardware awareness
 
@@ -132,7 +137,11 @@ cores, total and available RAM, display adapters with VRAM (Windows display
 class registry), the compiled backend and whether that backend can use the
 detected GPU. On this machine, for example, an RTX 3080 Ti is detected while
 `acceleration` is `cpu`: the build is CPU-only, and the app says so instead of
-implying GPU speed.
+implying GPU speed. When a CUDA toolkit is installed, a readiness note says so
+and states that a rebuild with the `cuda` feature is required; it never claims
+acceleration. In 0.4.7 a CUDA build attempt on this machine failed at CMake
+compiler detection (`cudafe++` crashed with the installed Visual Studio 2026
+toolchain), so no GPU inference is claimed.
 
 GPU/VRAM detection is hardware information only. Memory figures are estimates
 from file size, and no model is promised to fit.

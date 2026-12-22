@@ -168,7 +168,12 @@ cargo test -p khemnora-core --test retrieval_quality -- --ignored --nocapture --
   of documents shares one graph evaluation.
 - **GPU:** optional at build time through the `cuda`, `vulkan` or `metal`
   features of `khemnora-core`, then `gpu_layers` in configuration. The GPU path
-  was not built or measured for this release.
+  was not built or measured for this release: the 0.4.7 CUDA build attempt on
+  the primary machine failed during CMake compiler detection with the installed
+  Visual Studio 2026 toolchain, so every number here is CPU-only.
+
+Text generation through the same runtime is documented in
+[`GENERATION.md`](GENERATION.md).
 
 ## Building with neural support
 

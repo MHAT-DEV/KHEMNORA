@@ -30,6 +30,7 @@ import { pendingWork, restartRequest } from "../window";
 import { useUpdates } from "../updates";
 import { useNotifications } from "../notifications";
 import { ModelRecommendations } from "../components/ModelRecommendations";
+import { GenerationPanel } from "../components/GenerationPanel";
 import Integrations, { HealthPanel } from "./Integrations";
 import "./workspace.css";
 
@@ -741,6 +742,8 @@ export default function Settings() {
                   ) : null}
                   <p className="muted small">{t("settings.embedding.hint")}</p>
                 </Card>
+
+                <GenerationPanel />
               </>
             ) : null}
 

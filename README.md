@@ -81,16 +81,19 @@ proposes dense candidates inside the same filtered scope; the final dense score
 is exact, and a missing, stale, incompatible or corrupt index falls back to the
 exact scan.
 
-### Local neural embeddings
+### Local neural embeddings and text generation
 
 Dense vectors can come from a real transformer running fully offline: any GGUF
 embedding model is loaded through llama.cpp on the CPU (optional GPU features),
 with no cloud API and no telemetry. Model identity, dimensions and a content
 fingerprint are stored beside every vector, so switching models never mixes
 incompatible vectors and never deletes the previous set. Search modes select
-`hybrid`, `lexical` or `semantic` channels. See
-[`docs/EMBEDDINGS.md`](docs/EMBEDDINGS.md) for model choices, licenses,
-installation and measured retrieval quality.
+`hybrid`, `lexical` or `semantic` channels. The same runtime also generates text
+from GGUF instruct models with streaming, cancellation and context limits; the
+CLI (`khem generation`) and Settings expose it, and encoder-only models are
+refused. See [`docs/EMBEDDINGS.md`](docs/EMBEDDINGS.md) for model choices,
+licenses, installation and measured retrieval quality, and
+[`docs/GENERATION.md`](docs/GENERATION.md) for generation.
 
 ### Context and handoff
 
