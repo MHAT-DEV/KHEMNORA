@@ -822,6 +822,8 @@ pub fn run() {
             cognitive::memory_evolution_run,
             cognitive::memory_evolution_list,
             cognitive::memory_evolution_findings,
+            cognitive::runtime_components,
+            cognitive::migration_status,
             updater::app_version,
             updater::check_update,
             updater::install_update,

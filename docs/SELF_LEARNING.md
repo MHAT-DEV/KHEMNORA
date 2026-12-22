@@ -93,6 +93,16 @@ Partial outcomes are supported. Users do not have to rate every task.
 - `adaptive_retrieval` settings are user-controlled: enable/disable, rates,
   minimum samples, decay and context cap.
 
+## Learning guard (0.4.0)
+
+`memory_learning guard` and the `retrieval_learning` maintenance kind re-run the
+representative evaluation. If Recall@10 or MRR falls below the configured
+thresholds (`guard_min_recall_delta` default 0.0, `guard_min_mrr_delta` default
+-0.02), learned contexts are reset and adaptive ranking is disabled. Local
+health also detects ranking collapse (many multipliers at one clamp) and
+one-sided negative evidence; a collapsing context is disabled automatically and
+the fallback is written to history.
+
 ## Memory evolution
 
 `crates/khemnora-core/src/cognitive/evolution.rs`

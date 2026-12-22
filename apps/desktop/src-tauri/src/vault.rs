@@ -577,36 +577,27 @@ impl VaultState {
         id: &str,
         patch: MemoryPatchArgs,
     ) -> Result<Memory, KhemnoraError> {
-        if let Some(expected) = patch.expected_revision {
-            let current = self
-                .store
-                .get_memory(id)?
-                .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
-            if current.revision != expected {
-                return Err(KhemnoraError::Conflict(format!(
-                    "memory {id} changed since it was opened (expected revision {expected}, \
-                     current revision {}); reload it and apply the edit again",
-                    current.revision
-                )));
+        let expected = patch.expected_revision;
+        let memory_patch = MemoryPatch {
+            content: patch.content,
+            abstraction: patch.abstraction,
+            tags: patch.tags,
+            cue_anchors: patch.cue_anchors,
+            confidence: patch.confidence,
+            verification: patch.verification,
+            importance: patch.importance,
+            archive: patch.archive,
+            restore: patch.restore,
+            change_note: patch.note,
+            ..MemoryPatch::default()
+        };
+        match expected {
+            Some(expected) => {
+                self.store
+                    .update_memory_checked(id, &memory_patch, expected, DESKTOP_ACTOR)
             }
+            None => self.store.update_memory(id, &memory_patch, DESKTOP_ACTOR),
         }
-        self.store.update_memory(
-            id,
-            &MemoryPatch {
-                content: patch.content,
-                abstraction: patch.abstraction,
-                tags: patch.tags,
-                cue_anchors: patch.cue_anchors,
-                confidence: patch.confidence,
-                verification: patch.verification,
-                importance: patch.importance,
-                archive: patch.archive,
-                restore: patch.restore,
-                change_note: patch.note,
-                ..MemoryPatch::default()
-            },
-            DESKTOP_ACTOR,
-        )
     }
 
     pub fn archive_memory(&mut self, id: &str) -> Result<Memory, KhemnoraError> {

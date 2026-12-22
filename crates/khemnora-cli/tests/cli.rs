@@ -410,6 +410,139 @@ fn backup_and_restore_round_trip_requires_confirmation() {
 }
 
 #[test]
+fn components_and_retrieval_benchmark_are_inspectable() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let components = run(&vault, &["--json", "components", "status"]);
+    assert!(components.status.success(), "{}", stderr(&components));
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&components)).expect("components json");
+    assert_eq!(report["schema_version"], report["latest_schema_version"]);
+    assert!(report["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|component| component["id"] == "vault_database"));
+
+    let refreshed = run(&vault, &["--json", "components", "status", "--refresh"]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+
+    let benchmark = run(&vault, &["--json", "benchmark"]);
+    assert!(benchmark.status.success(), "{}", stderr(&benchmark));
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout(&benchmark)).expect("benchmark json");
+    assert_eq!(value["mode"], "hybrid");
+    assert!(value["overall"]["recall_at_10"].as_f64().unwrap() > 0.0);
+    assert!(value["by_language"]["th"].is_object());
+
+    let lexical = run(&vault, &["--json", "benchmark", "--mode", "lexical"]);
+    assert!(lexical.status.success(), "{}", stderr(&lexical));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&lexical)).expect("benchmark json");
+    assert_eq!(value["mode"], "lexical");
+}
+
+#[test]
+fn concurrent_cli_writers_and_reader_share_one_vault() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let mut handles = Vec::new();
+    for worker in 0..3 {
+        let vault = vault.clone();
+        handles.push(std::thread::spawn(move || {
+            for index in 0..4 {
+                let content = format!("worker {worker} memory {index}");
+                let output = run(&vault, &["mem", "add", "semantic", &content]);
+                assert!(
+                    output.status.success(),
+                    "writer {worker}/{index}: {}",
+                    stderr(&output)
+                );
+            }
+        }));
+    }
+    let reader_vault = vault.clone();
+    handles.push(std::thread::spawn(move || {
+        for _ in 0..6 {
+            let output = run(&reader_vault, &["mem", "search", "memory"]);
+            assert!(output.status.success(), "reader: {}", stderr(&output));
+        }
+    }));
+    for handle in handles {
+        handle.join().expect("thread");
+    }
+
+    let listed = run(&vault, &["--json", "mem", "list", "--limit", "100"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&listed)).expect("list json");
+    assert_eq!(value.as_array().expect("array").len(), 12);
+
+    let verified = run(&vault, &["vault", "verify"]);
+    assert!(verified.status.success(), "{}", stderr(&verified));
+}
+
+#[test]
+fn concurrent_updates_to_one_memory_keep_one_winner_and_history() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let added = run(&vault, &["--json", "mem", "add", "semantic", "shared fact"]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let memory: serde_json::Value = serde_json::from_str(&stdout(&added)).expect("memory json");
+    let id = memory["id"].as_str().expect("id").to_string();
+    let revision = memory["revision"].as_i64().expect("revision");
+
+    let mut handles = Vec::new();
+    for writer in 0..3 {
+        let vault = vault.clone();
+        let id = id.clone();
+        let revision = revision.to_string();
+        handles.push(std::thread::spawn(move || {
+            run(
+                &vault,
+                &[
+                    "--json",
+                    "mem",
+                    "update",
+                    &id,
+                    "--content",
+                    &format!("shared fact, writer {writer}"),
+                    "--expected-revision",
+                    &revision,
+                ],
+            )
+            .status
+            .success()
+        }));
+    }
+    let outcomes: Vec<bool> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("thread"))
+        .collect();
+    let winners = outcomes.into_iter().filter(|success| *success).count();
+    assert_eq!(winners, 1, "exactly one stale-checked update may win");
+
+    let fetched = run(&vault, &["--json", "mem", "get", &id]);
+    assert!(fetched.status.success(), "{}", stderr(&fetched));
+    let memory: serde_json::Value = serde_json::from_str(&stdout(&fetched)).expect("memory json");
+    assert_eq!(memory["memory"]["revision"].as_i64().unwrap(), revision + 1);
+    let revisions = run(&vault, &["--json", "mem", "revisions", &id]);
+    assert!(revisions.status.success(), "{}", stderr(&revisions));
+    let revisions: serde_json::Value =
+        serde_json::from_str(&stdout(&revisions)).expect("revisions json");
+    assert_eq!(revisions.as_array().expect("array").len(), 2);
+}
+
+#[test]
 fn knowledge_claim_scan_and_consolidation_round_trip() {
     use serde_json::Value;
 

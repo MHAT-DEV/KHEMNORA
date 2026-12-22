@@ -1,0 +1,349 @@
+//! Representative Thai/English retrieval benchmark over the existing hybrid
+//! search. The corpus is declarative and the harness uses a disposable
+//! in-memory vault, so it can run from the CLI, a test or an agent without
+//! touching the user's knowledge.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::db::Store;
+use crate::embedding::Embedder;
+use crate::error::{KhemnoraError, Result};
+use crate::models::{MemoryKind, NewMemory};
+use crate::retrieval::{RetrievalHit, RetrievalQuery, SearchMode};
+
+/// One benchmark document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalBenchmarkDocument {
+    pub key: String,
+    pub content: String,
+}
+
+/// One query with its relevant document keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalBenchmarkCase {
+    pub text: String,
+    pub relevant: Vec<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// Declarative benchmark input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalBenchmark {
+    pub name: String,
+    pub documents: Vec<RetrievalBenchmarkDocument>,
+    pub cases: Vec<RetrievalBenchmarkCase>,
+}
+
+impl RetrievalBenchmark {
+    pub fn from_json(value: &serde_json::Value) -> Result<Self> {
+        Ok(serde_json::from_value(value.clone())?)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.documents.is_empty() || self.cases.is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "benchmark needs at least one document and one case".to_string(),
+            ));
+        }
+        let keys: BTreeSet<&str> = self
+            .documents
+            .iter()
+            .map(|document| document.key.as_str())
+            .collect();
+        if keys.len() != self.documents.len() {
+            return Err(KhemnoraError::Invalid(
+                "benchmark document keys must be unique".to_string(),
+            ));
+        }
+        for case in &self.cases {
+            if case.relevant.is_empty() {
+                return Err(KhemnoraError::Invalid(format!(
+                    "benchmark case `{}` has no relevant keys",
+                    case.text
+                )));
+            }
+            for key in &case.relevant {
+                if !keys.contains(key.as_str()) {
+                    return Err(KhemnoraError::Invalid(format!(
+                        "benchmark case `{}` references unknown key `{key}`",
+                        case.text
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One observed miss, kept so an average can be checked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalBenchmarkMiss {
+    pub text: String,
+    pub relevant_ranks: BTreeMap<String, Option<usize>>,
+    pub top_keys: Vec<String>,
+}
+
+/// Aggregate metrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalBenchmarkMetrics {
+    pub queries: usize,
+    pub recall_at_5: f64,
+    pub recall_at_10: f64,
+    pub mrr: f64,
+    /// Precision in the top five.
+    pub context_relevance: f64,
+    pub duplicate_retrieval_rate: f64,
+    pub mean_latency_ms: f64,
+    pub misses: Vec<RetrievalBenchmarkMiss>,
+}
+
+/// Metrics for the whole benchmark and for each labelled language.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetrievalBenchmarkReport {
+    pub benchmark: String,
+    pub mode: String,
+    pub overall: RetrievalBenchmarkMetrics,
+    pub by_language: BTreeMap<String, RetrievalBenchmarkMetrics>,
+}
+
+fn normalized(hit: &RetrievalHit) -> String {
+    hit.memory
+        .content
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn rank(hits: &[RetrievalHit], ids: &BTreeMap<String, String>, key: &str) -> Option<usize> {
+    let id = ids.get(key)?;
+    hits.iter()
+        .position(|hit| &hit.memory.id == id)
+        .map(|index| index + 1)
+}
+
+fn key_of<'a>(ids: &'a BTreeMap<String, String>, hit: &RetrievalHit) -> Option<&'a str> {
+    ids.iter()
+        .find(|(_, id)| **id == hit.memory.id)
+        .map(|(key, _)| key.as_str())
+}
+
+fn measure(
+    store: &Store,
+    benchmark: &RetrievalBenchmark,
+    ids: &BTreeMap<String, String>,
+    mode: SearchMode,
+    language: Option<&str>,
+    embedder: &dyn Embedder,
+) -> Result<RetrievalBenchmarkMetrics> {
+    let mut queries = 0usize;
+    let mut recall5 = 0.0;
+    let mut recall10 = 0.0;
+    let mut mrr = 0.0;
+    let mut context = 0.0;
+    let mut duplicates = 0.0;
+    let mut latency = 0.0;
+    let mut misses = Vec::new();
+    for case in &benchmark.cases {
+        if language.is_some_and(|wanted| case.language.as_deref() != Some(wanted)) {
+            continue;
+        }
+        let mut query = RetrievalQuery::for_text(case.text.clone());
+        query.mode = mode;
+        query.limit = 10;
+        let started = Instant::now();
+        let result = store.hybrid_search(&query, embedder)?;
+        latency += started.elapsed().as_secs_f64() * 1_000.0;
+        let hits = result.hits;
+        let relevant: BTreeSet<&str> = case.relevant.iter().map(String::as_str).collect();
+        let ranks: Vec<usize> = relevant
+            .iter()
+            .filter_map(|key| rank(&hits, ids, key))
+            .collect();
+        let found5 = ranks.iter().filter(|rank| **rank <= 5).count() as f64;
+        let found10 = ranks.iter().filter(|rank| **rank <= 10).count() as f64;
+        recall5 += found5 / relevant.len() as f64;
+        recall10 += found10 / relevant.len() as f64;
+        mrr += ranks
+            .iter()
+            .min()
+            .map(|rank| 1.0 / *rank as f64)
+            .unwrap_or(0.0);
+        let top5: Vec<&RetrievalHit> = hits.iter().take(5).collect();
+        if !top5.is_empty() {
+            let matched = top5
+                .iter()
+                .filter(|hit| key_of(ids, hit).is_some_and(|key| relevant.contains(key)))
+                .count();
+            context += matched as f64 / top5.len() as f64;
+        }
+        let mut seen = BTreeSet::new();
+        let mut duplicate = 0usize;
+        for hit in &hits {
+            if !seen.insert(normalized(hit)) {
+                duplicate += 1;
+            }
+        }
+        if !hits.is_empty() {
+            duplicates += duplicate as f64 / hits.len() as f64;
+        }
+        if found10 < relevant.len() as f64 {
+            misses.push(RetrievalBenchmarkMiss {
+                text: case.text.clone(),
+                relevant_ranks: case
+                    .relevant
+                    .iter()
+                    .map(|key| (key.clone(), rank(&hits, ids, key)))
+                    .collect(),
+                top_keys: hits
+                    .iter()
+                    .take(3)
+                    .filter_map(|hit| key_of(ids, hit).map(str::to_string))
+                    .collect(),
+            });
+        }
+        queries += 1;
+    }
+    if queries == 0 {
+        return Err(KhemnoraError::Invalid(
+            "benchmark language has no cases".to_string(),
+        ));
+    }
+    let count = queries as f64;
+    Ok(RetrievalBenchmarkMetrics {
+        queries,
+        recall_at_5: recall5 / count,
+        recall_at_10: recall10 / count,
+        mrr: mrr / count,
+        context_relevance: context / count,
+        duplicate_retrieval_rate: duplicates / count,
+        mean_latency_ms: latency / count,
+        misses,
+    })
+}
+
+/// Run a benchmark in a disposable in-memory vault.
+pub fn evaluate_retrieval_benchmark(
+    benchmark: &RetrievalBenchmark,
+    embedder: &dyn Embedder,
+    mode: SearchMode,
+) -> Result<RetrievalBenchmarkReport> {
+    benchmark.validate()?;
+    let mut store = Store::open_in_memory()?;
+    store.migrate()?;
+    let mut ids = BTreeMap::new();
+    for document in &benchmark.documents {
+        let memory = store.create_memory(
+            &NewMemory::new(MemoryKind::Semantic, document.content.clone()),
+            "evaluation",
+        )?;
+        ids.insert(document.key.clone(), memory.id);
+    }
+    store.reindex(embedder)?;
+    let overall = measure(&store, benchmark, &ids, mode, None, embedder)?;
+    let mut by_language = BTreeMap::new();
+    for language in benchmark
+        .cases
+        .iter()
+        .filter_map(|case| case.language.clone())
+        .collect::<BTreeSet<_>>()
+    {
+        by_language.insert(
+            language.clone(),
+            measure(&store, benchmark, &ids, mode, Some(&language), embedder)?,
+        );
+    }
+    Ok(RetrievalBenchmarkReport {
+        benchmark: benchmark.name.clone(),
+        mode: mode.as_str().to_string(),
+        overall,
+        by_language,
+    })
+}
+
+/// The checked-in Thai/English corpus: unspaced Thai, compounds, mixed
+/// scripts, English, and one exact duplicate pair.
+pub fn builtin_thai_english_benchmark() -> RetrievalBenchmark {
+    let document = |key: &str, content: &str| RetrievalBenchmarkDocument {
+        key: key.to_string(),
+        content: content.to_string(),
+    };
+    let case = |text: &str, relevant: &[&str], language: &str| RetrievalBenchmarkCase {
+        text: text.to_string(),
+        relevant: relevant.iter().map(|key| (*key).to_string()).collect(),
+        language: Some(language.to_string()),
+    };
+    RetrievalBenchmark {
+        name: "khemnora-thai-english-retrieval-v1".to_string(),
+        documents: vec![
+            document("bangkok", "กรุงเทพเป็นเมืองหลวงของประเทศไทย"),
+            document("bangkok-duplicate", "กรุงเทพเป็นเมืองหลวงของประเทศไทย"),
+            document("chiang-mai", "เชียงใหม่เป็นเมืองทางภาคเหนือของไทย"),
+            document("thai-spacing", "ภาษาไทยไม่มีการเว้นวรรคระหว่างคำ"),
+            document("sqlite", "SQLite เก็บฐานข้อมูลไว้ในไฟล์เดียว"),
+            document("rust-ownership", "Rust ownership prevents data races"),
+            document(
+                "rust-borrowing",
+                "Rust borrowing checks references at compile time",
+            ),
+            document("backup", "การสำรองข้อมูลสำคัญมากก่อนอัปเกรดฐานข้อมูล"),
+            document("long-memory", "ความจำระยะยาวเก็บความรู้ที่ใช้บ่อย"),
+            document("short-memory", "ความจำระยะสั้นใช้ชั่วคราวแล้วลืม"),
+            document("mcp", "MCP server communicates over stdio"),
+            document("installer", "ตัวติดตั้ง Windows ใช้ MSI หรือ NSIS"),
+            document("checksum", "ตรวจสอบ checksum หลังดาวน์โหลด"),
+            document("embedding-en", "embedding model helps semantic search"),
+            document("embedding-th", "โมเดล embedding ช่วยค้นหาตามความหมาย"),
+        ],
+        cases: vec![
+            case("เมืองหลวงประเทศไทย", &["bangkok", "bangkok-duplicate"], "th"),
+            case("เชียงใหม่ ภาคเหนือ", &["chiang-mai"], "th"),
+            case("ภาษาไทย เว้นวรรค", &["thai-spacing"], "th"),
+            case("SQLite ฐานข้อมูล", &["sqlite"], "mixed"),
+            case("Rust data races ownership", &["rust-ownership"], "en"),
+            case("Rust references compile time", &["rust-borrowing"], "en"),
+            case("สำรองข้อมูล ก่อน อัปเกรด", &["backup"], "th"),
+            case("ความจำระยะยาว", &["long-memory"], "th"),
+            case("ความจำ ระยะยาว", &["long-memory"], "th"),
+            case("MCP stdio", &["mcp"], "en"),
+            case("ตัวติดตั้ง Windows", &["installer"], "mixed"),
+            case("checksum ดาวน์โหลด", &["checksum"], "mixed"),
+            case(
+                "embedding semantic search",
+                &["embedding-en", "embedding-th"],
+                "en",
+            ),
+            case("Thai language spaces", &["thai-spacing"], "en"),
+            case(
+                "SQLite ความจำ",
+                &["sqlite", "long-memory", "short-memory"],
+                "mixed",
+            ),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedding::HashingEmbedder;
+
+    #[test]
+    fn builtin_benchmark_runs_in_both_modes() {
+        let benchmark = builtin_thai_english_benchmark();
+        benchmark.validate().unwrap();
+        let embedder = HashingEmbedder::default();
+        let lexical =
+            evaluate_retrieval_benchmark(&benchmark, &embedder, SearchMode::Lexical).unwrap();
+        let hybrid =
+            evaluate_retrieval_benchmark(&benchmark, &embedder, SearchMode::Hybrid).unwrap();
+        assert_eq!(lexical.overall.queries, benchmark.cases.len());
+        assert_eq!(hybrid.overall.queries, benchmark.cases.len());
+        assert!(lexical.overall.recall_at_10 > 0.0);
+        assert!(hybrid.overall.recall_at_10 > 0.0);
+        assert!(lexical.by_language.contains_key("th"));
+    }
+}

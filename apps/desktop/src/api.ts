@@ -34,6 +34,8 @@ import type {
   MemoryIntelligenceReport,
   MemoryUtilityHistoryEntry,
   RetrievalLearningHistoryEntry,
+  ComponentReport,
+  MigrationStatus,
   Collection,
   CollectionDeletion,
   CollectionItems,
@@ -444,6 +446,9 @@ export const api = {
     invoke<MemoryEvolutionRun[]>("memory_evolution_list", { limit }),
   memoryEvolutionFindings: (limit = 50) =>
     invoke<EvolutionFinding[]>("memory_evolution_findings", { limit }),
+  runtimeComponents: (refresh = false) =>
+    invoke<ComponentReport>("runtime_components", { refresh }),
+  migrationStatus: () => invoke<MigrationStatus>("migration_status"),
 
   appVersion: () => invoke<string>("app_version"),
   setWindowTheme: (theme: "light" | "dark") =>

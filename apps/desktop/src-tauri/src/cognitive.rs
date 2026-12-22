@@ -25,8 +25,8 @@ use khemnora_core::cognitive::{
     WorkingSessionStatus, MAX_COGNITIVE_PAGE, MAX_WORKING_ITEMS,
 };
 use khemnora_core::{
-    AgentIdentity, Embedder, EmbeddingPlan, HeuristicTokenizer, KhemnoraError, LoadedEmbedder,
-    Store,
+    AgentIdentity, ComponentReport, Embedder, EmbeddingPlan, HeuristicTokenizer, KhemnoraError,
+    LoadedEmbedder, MigrationStatus, Store,
 };
 use serde::Deserialize;
 use tauri::State;
@@ -743,4 +743,26 @@ pub fn memory_evolution_findings(
     limit: usize,
 ) -> Result<Vec<EvolutionFinding>, String> {
     state.with_vault(|vault| vault.store.recent_evolution_findings(limit))
+}
+
+// --------------------------------------------------------- runtime health
+
+#[tauri::command]
+pub fn runtime_components(
+    state: State<'_, AppState>,
+    refresh: bool,
+) -> Result<ComponentReport, String> {
+    state.with_vault(|vault| {
+        khemnora_core::components::component_status(
+            &mut vault.store,
+            Some(&vault.config),
+            None,
+            refresh,
+        )
+    })
+}
+
+#[tauri::command]
+pub fn migration_status(state: State<'_, AppState>) -> Result<MigrationStatus, String> {
+    state.with_vault(|vault| vault.store.migration_status())
 }

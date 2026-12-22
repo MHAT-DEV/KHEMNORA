@@ -29,6 +29,84 @@ fn migrations_are_idempotent() {
 }
 
 #[test]
+fn stale_revision_is_rejected_and_history_is_preserved() {
+    let (_dir, mut store) = open_temp_store();
+    store.migrate().unwrap();
+    let memory = store
+        .create_memory(&memory("Concurrency-safe fact"), "user")
+        .unwrap();
+    let patch = MemoryPatch {
+        content: Some("Concurrency-safe fact, corrected".to_string()),
+        ..MemoryPatch::default()
+    };
+    let updated = store
+        .update_memory_checked(&memory.id, &patch, memory.revision, "user")
+        .unwrap();
+    assert_eq!(updated.revision, memory.revision + 1);
+    let error = store
+        .update_memory_checked(&memory.id, &patch, memory.revision, "user")
+        .unwrap_err();
+    assert!(error.to_string().contains("expected"), "{error}");
+    // The rejected write left no revision and no content change behind.
+    let stored = store.get_memory(&memory.id).unwrap().unwrap();
+    assert_eq!(stored.revision, updated.revision);
+    assert_eq!(stored.content, "Concurrency-safe fact, corrected");
+    assert_eq!(store.memory_revisions(&memory.id).unwrap().len(), 2);
+}
+
+#[test]
+fn concurrent_writers_cannot_overwrite_each_other() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("vault").join("khemnora.db");
+    let mut store = Store::open(&path).expect("open");
+    store.migrate().expect("migrate");
+    let memory = store
+        .create_memory(&memory("Shared memory"), "user")
+        .expect("memory");
+    let expected = memory.revision;
+    let id = memory.id.clone();
+    let initial_audit = store.audit_head().unwrap();
+
+    // Each thread owns its own connection, exactly like separate agent
+    // processes. All start from the same revision and race to update.
+    let mut stores = Vec::new();
+    for _ in 0..4 {
+        stores.push(Store::open(&path).expect("second connection"));
+    }
+    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+        let handles: Vec<_> = stores
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut writer)| {
+                let id = id.clone();
+                scope.spawn(move || {
+                    let patch = MemoryPatch {
+                        content: Some(format!("Shared memory, writer {index}")),
+                        ..MemoryPatch::default()
+                    };
+                    writer
+                        .update_memory_checked(&id, &patch, expected, "agent")
+                        .is_ok()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("writer thread"))
+            .collect()
+    });
+    assert_eq!(outcomes.iter().filter(|success| **success).count(), 1);
+    drop(store);
+
+    let reopened = Store::open(&path).expect("reopen");
+    let stored = reopened.get_memory(&id).unwrap().unwrap();
+    assert_eq!(stored.revision, expected + 1);
+    assert_eq!(reopened.memory_revisions(&id).unwrap().len(), 2);
+    assert!(reopened.audit_head().unwrap() > initial_audit);
+    assert_eq!(reopened.quick_check().unwrap(), "ok");
+}
+
+#[test]
 fn memory_crud_and_revision_history() {
     let (_dir, mut store) = open_temp_store();
     store.migrate().unwrap();

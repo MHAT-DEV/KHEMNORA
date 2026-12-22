@@ -16,6 +16,8 @@ vi.mock("../api", () => ({
     embeddingConfigure: vi.fn(),
     embeddingRebuild: vi.fn(),
     appVersion: vi.fn(),
+    runtimeComponents: vi.fn(),
+    migrationStatus: vi.fn(),
     checkUpdate: vi.fn(),
     installUpdate: vi.fn(),
     restartApp: vi.fn(),
@@ -86,6 +88,33 @@ beforeEach(() => {
     embeddings_updated: 0,
   });
   apiMock.appVersion.mockResolvedValue("0.1.0");
+  apiMock.runtimeComponents.mockResolvedValue({
+    generated_at: "2026-01-01T00:00:00.000Z",
+    vault: "G:/vaults/khemnora/khemnora.db",
+    schema_version: 11,
+    latest_schema_version: 11,
+    cached: false,
+    fingerprint: "test",
+    overall: "ready",
+    required_missing: [],
+    components: [
+      {
+        id: "vault_database",
+        name: "Vault database",
+        required: true,
+        status: "ready",
+        detail: "schema v11 is current",
+        action: null,
+      },
+    ],
+  });
+  apiMock.migrationStatus.mockResolvedValue({
+    current_version: 11,
+    latest_version: 11,
+    pending: [],
+    database_is_newer: false,
+    history_gap: false,
+  });
 });
 
 describe("Settings", () => {
@@ -112,6 +141,8 @@ describe("Settings", () => {
       screen.getByText("G:/vaults/khemnora/khemnora.db"),
     ).toBeInTheDocument();
     expect(screen.getByText("v5")).toBeInTheDocument();
+    expect(await screen.findByText("Runtime health")).toBeInTheDocument();
+    expect(screen.getByText("Vault database")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh index" }));
 

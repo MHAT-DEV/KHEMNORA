@@ -968,6 +968,36 @@ fn fts_match_expression(input: &str) -> Option<String> {
                 let key = tokens.join(" ");
                 (key, format!("\"{}\"", quoted.join(" ")), quoted.len(), true)
             }
+            crate::text::SearchUnit::Balanced(windows) => {
+                let mut remaining = MAX_FTS_TOKENS - token_count;
+                let mut quoted_windows = Vec::new();
+                let mut count = 0usize;
+                for window in windows {
+                    if window.len() > remaining {
+                        break;
+                    }
+                    remaining -= window.len();
+                    count += window.len();
+                    let quoted: Vec<String> = window
+                        .iter()
+                        .map(|token| token.replace('"', "\"\""))
+                        .collect();
+                    quoted_windows.push(format!("\"{}\"", quoted.join(" ")));
+                }
+                if quoted_windows.is_empty() {
+                    break;
+                }
+                let key = quoted_windows.join(" ");
+                let expression = if quoted_windows.len() < 2 {
+                    quoted_windows.join(" OR ")
+                } else {
+                    let middle = quoted_windows.len() / 2;
+                    let left = quoted_windows[..middle].join(" OR ");
+                    let right = quoted_windows[middle..].join(" OR ");
+                    format!("({left}) AND ({right})")
+                };
+                (key, expression, count, true)
+            }
         };
         if !seen.insert(key) {
             continue;
@@ -1096,6 +1126,28 @@ mod tests {
             assert!(hit.score <= previous);
             previous = hit.score;
         }
+    }
+
+    #[test]
+    fn thai_unspaced_query_matches_across_word_boundaries() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let id = semantic(&mut store, "กรุงเทพเป็นเมืองหลวงของประเทศไทย");
+        store.reindex(&embedder).unwrap();
+        // The query is one unspaced run and does not occur contiguously in the
+        // memory: window phrases must still find the shared words.
+        let result = store
+            .hybrid_search(&RetrievalQuery::for_text("เมืองหลวงประเทศไทย"), &embedder)
+            .expect("search");
+        assert!(
+            result.hits.iter().any(|hit| hit.memory.id == id.id),
+            "expected cross-boundary Thai match, got {:?}",
+            result
+                .hits
+                .iter()
+                .map(|hit| hit.memory.content.clone())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1503,7 +1555,7 @@ mod tests {
         assert!(fts_match_expression("!!! ??? ---").is_none());
         assert_eq!(
             fts_match_expression("กรุงเทพ").unwrap(),
-            "\"กร รุ ุง งเ เท ทพ\""
+            "\"กร รุ ุง งเ\" OR \"รุ ุง งเ เท\" OR \"ุง งเ เท ทพ\""
         );
         assert_eq!(fts_match_expression("ก").unwrap(), "\"ก\"*");
 

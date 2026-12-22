@@ -10,6 +10,7 @@ pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod cognitive;
+pub mod components;
 pub mod config;
 pub mod context;
 pub mod db;
@@ -35,6 +36,7 @@ pub mod organization;
 pub mod provenance;
 pub mod provider;
 pub mod retrieval;
+pub mod retrieval_evaluation;
 pub mod security;
 pub mod tokens;
 pub mod vault;
@@ -79,6 +81,9 @@ pub use cognitive::{
     ReflectionFindingKind, ReflectionReport, RetrievalEvaluationDataset, RetrievalSignals,
     ScoreContext, SignalContribution, WorkingContext, WorkingContextItem, WorkingItem,
     WorkingItemRole, WorkingSession, WorkingSessionStatus,
+};
+pub use components::{
+    component_status, ComponentOverall, ComponentReport, ComponentState, ComponentStatus,
 };
 pub use config::{AiConfig, Config};
 pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSection};
@@ -128,6 +133,7 @@ pub use mcp::{
     protocol_version, serve_jsonrpc, serve_stdio, serve_stdio_authenticated, tool_catalog,
     tools_without_capability, McpServer, McpToolInfo,
 };
+pub use migrations::{MigrationOutcome, MigrationStatus, PendingMigration};
 pub use models::{
     AuditEntry, ContradictionCandidate, Document, DuplicateGroup, Entity, GraphIssue,
     GraphNeighborhood, Memory, MemoryFilter, MemoryKind, MemoryLink, MemoryPatch, MemoryRevision,
@@ -144,6 +150,11 @@ pub use provider::{
     OpenAICompatibleProvider, API_KEY_ENV,
 };
 pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult, SearchMode};
+pub use retrieval_evaluation::{
+    builtin_thai_english_benchmark, evaluate_retrieval_benchmark, RetrievalBenchmark,
+    RetrievalBenchmarkCase, RetrievalBenchmarkDocument, RetrievalBenchmarkMetrics,
+    RetrievalBenchmarkMiss, RetrievalBenchmarkReport,
+};
 pub use security::{resolve_within, validate_relative_path, Capability, PermissionPolicy};
 pub use tokens::{estimate, HeuristicTokenizer, TokenEstimate, Tokenizer};
 pub use vault::{

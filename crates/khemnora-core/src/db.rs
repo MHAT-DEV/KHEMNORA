@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::backup;
 use crate::error::{KhemnoraError, Result};
-use crate::migrations::{self, MigrationOutcome};
+use crate::migrations::{self, MigrationOutcome, MigrationStatus};
 use crate::models::{
     normalize_tags, validate_unit, AuditEntry, Document, Memory, MemoryFilter, MemoryPatch,
     MemoryRevision, MemorySource, NewDocument, NewMemory, Stats,
@@ -30,6 +30,8 @@ pub struct Store {
     /// Database key while the vault is unlocked. It is never serialized or
     /// printed and zeroizes when the store is dropped.
     key: Option<Zeroizing<[u8; 32]>>,
+    /// On-disk location, used for pre-migration snapshots. `None` in memory.
+    path: Option<PathBuf>,
 }
 
 impl Store {
@@ -47,7 +49,7 @@ impl Store {
             )));
         }
         let conn = Connection::open(path)?;
-        Self::from_connection(conn, None)
+        Self::from_connection(conn, None, Some(path.to_path_buf()))
     }
 
     /// Open (or create) an encrypted vault database with a 32-byte key.
@@ -67,22 +69,26 @@ impl Store {
             )));
         }
         let conn = Connection::open(path)?;
-        Self::from_connection(conn, Some(key))
+        Self::from_connection(conn, Some(key), Some(path.to_path_buf()))
     }
 
     /// In-memory store for tests and ephemeral work.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::from_connection(conn, None)
+        Self::from_connection(conn, None, None)
     }
 
     /// In-memory encrypted store (pages are encrypted in the pager).
     pub fn open_in_memory_with_key(key: &[u8; 32]) -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::from_connection(conn, Some(key))
+        Self::from_connection(conn, Some(key), None)
     }
 
-    fn from_connection(conn: Connection, key: Option<&[u8; 32]>) -> Result<Self> {
+    fn from_connection(
+        conn: Connection,
+        key: Option<&[u8; 32]>,
+        path: Option<PathBuf>,
+    ) -> Result<Self> {
         if let Some(key) = key {
             configure_encryption(&conn, key)?;
         }
@@ -90,11 +96,25 @@ impl Store {
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        // A short busy timeout turns a lock conflict into an error. Long
+        // maintenance writes and several agent processes need queueing, so the
+        // default is longer and can be tuned per deployment.
+        let busy_ms = std::env::var("KHEMNORA_BUSY_TIMEOUT_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(15_000)
+            .clamp(1_000, 120_000);
+        conn.busy_timeout(Duration::from_millis(busy_ms))?;
         Ok(Self {
             conn,
             key: key.map(|key| Zeroizing::new(*key)),
+            path,
         })
+    }
+
+    /// On-disk location of this vault, if any.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// True when this store was opened with an encryption key.
@@ -139,7 +159,16 @@ impl Store {
     }
 
     /// Apply pending schema migrations and finish any audit-chain backfill.
+    ///
+    /// Before the first pending migration of an existing on-disk vault, a
+    /// verified snapshot is written next to it as
+    /// `<database>.pre-migrate-v<from>.bak`. A fresh vault needs no snapshot,
+    /// and an existing valid snapshot is reused instead of overwritten.
     pub fn migrate(&mut self) -> Result<MigrationOutcome> {
+        let status = migrations::status(&self.conn)?;
+        if status.current_version > 0 && !status.pending.is_empty() {
+            self.ensure_pre_migration_backup(status.current_version)?;
+        }
         let outcome = migrations::apply(&mut self.conn)?;
         // Backfill only when needed, in one immediate transaction so
         // concurrent processes cannot interleave and produce two chains.
@@ -151,6 +180,37 @@ impl Store {
             tx.commit()?;
         }
         Ok(outcome)
+    }
+
+    /// Current version, latest known version and the migrations still to run.
+    pub fn migration_status(&self) -> Result<MigrationStatus> {
+        migrations::status(&self.conn)
+    }
+
+    fn ensure_pre_migration_backup(&self, from_version: i64) -> Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("khemnora.db");
+        let destination = path.with_file_name(format!("{name}.pre-migrate-v{from_version}.bak"));
+        if !destination.exists() {
+            match self.backup(&destination) {
+                Ok(_) => {}
+                // Another process won the race; verify its snapshot.
+                Err(KhemnoraError::Conflict(_)) if destination.exists() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.verify_backup(&destination).map_err(|error| {
+            KhemnoraError::Invalid(format!(
+                "pre-migration snapshot {} is not usable: {error}",
+                destination.display()
+            ))
+        })?;
+        Ok(())
     }
 
     /// Current schema version stored in the database.
@@ -253,6 +313,32 @@ impl Store {
     /// Apply a partial update, bumping the revision and storing a snapshot.
     pub fn update_memory(&mut self, id: &str, patch: &MemoryPatch, actor: &str) -> Result<Memory> {
         let tx = self.transaction()?;
+        let updated = update_memory_row(&tx, id, patch, actor)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Update only when the stored revision still matches `expected_revision`.
+    ///
+    /// The check and the write share one immediate transaction, so a
+    /// concurrent writer cannot slip between them. This is the optimistic
+    /// concurrency primitive used by desktop, CLI and MCP updates.
+    pub fn update_memory_checked(
+        &mut self,
+        id: &str,
+        patch: &MemoryPatch,
+        expected_revision: i64,
+        actor: &str,
+    ) -> Result<Memory> {
+        let tx = self.transaction()?;
+        let current =
+            read_memory(&tx, id)?.ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
+        if current.revision != expected_revision {
+            return Err(KhemnoraError::Conflict(format!(
+                "memory {id} is at revision {}, expected {expected_revision}; reload it and retry",
+                current.revision
+            )));
+        }
         let updated = update_memory_row(&tx, id, patch, actor)?;
         tx.commit()?;
         Ok(updated)
@@ -555,6 +641,19 @@ impl Store {
         Ok(self
             .conn
             .query_row("PRAGMA quick_check", [], |row| row.get(0))?)
+    }
+
+    /// Fold the WAL back into the database and truncate it.
+    ///
+    /// Returns `(busy, log_frames, checkpointed_frames)` exactly as SQLite
+    /// reports them. A busy result means another reader prevented truncation;
+    /// nothing is lost and the call can be retried.
+    pub fn checkpoint_wal(&self) -> Result<(i64, i64, i64)> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?)
     }
 
     /// Append an application-level audit event to the hash chain.

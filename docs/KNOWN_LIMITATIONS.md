@@ -1,9 +1,8 @@
-# KHEMNORA 0.3.2 - Known Limitations
+# KHEMNORA 0.4.0 - Known Limitations
 
-Honest limits of the 0.3.2 release (schema version 11; the self-learning
-migration is additive), observed or documented in this repository as of
-2026-12-22. The desktop application is release-verified on Windows x64 only;
-Linux x64 ships the CLI.
+Honest limits of the 0.4.0 release (schema version 11; no schema change from
+0.3.2), observed or documented in this repository as of 2026-12-22. The desktop
+application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
 
@@ -145,7 +144,7 @@ Linux x64 ships the CLI.
   possible on minimal systems.
 - A Windows display-language change may require a restart; theme changes are
   detected live.
-- The GUI is verified by the production build and **141 component tests**.
+- The GUI is verified by the production build and **142 component tests**.
   Create, edit, live CLI updates and the Settings sections were also driven in
   the packaged Windows application. Screen-reader behavior has not been
   audited with NVDA or Narrator.
@@ -238,6 +237,31 @@ Linux x64 ships the CLI.
 - Feedback is capped at 64 memory targets per row, 16 learned updates per row
   and 120 rows per agent per hour. These caps are deliberate protection, not
   full Byzantine-feedback resistance.
+
+## Reliability and concurrency (0.4.0)
+
+- SQLite allows one writer at a time. Writers queue up to the busy timeout
+  (15 s by default) and then fail clearly; long maintenance batches can make
+  other writers wait.
+- The stdio MCP server handles one request at a time per process. Concurrent
+  agents are supported across processes, not inside one stdio session.
+- WAL can grow until a checkpoint; `Store::checkpoint_wal` truncates it.
+  `synchronous=NORMAL` may lose the latest transaction on power loss, though
+  the database stays consistent.
+- No multi-hour or multi-day soak test was run. Bounded stress tests cover
+  sustained local work, connection cycling and interrupted transactions only.
+- No physical power cut or kernel crash was injected.
+- Migration snapshots are written next to the vault as
+  `<database>.pre-migrate-v<from>.bak` and are not deleted automatically.
+- Component checks are cached in `cognitive_settings`; a stale result can
+  survive until configuration, file stamps or versions change, or until
+  `--refresh` is used.
+- The desktop Runtime health card can re-check and repair the search index. It
+  cannot install embedding models or change provider configuration.
+- Thai retrieval still uses dictionary-free bigram phrasing, not full Thai word
+  segmentation. The remaining cross-lingual miss needs a multilingual model.
+- The Thai/English benchmark is small and runs with the hashing embedder;
+  latency is machine-dependent.
 
 ## Organization (KHEMNORA Evolution)
 

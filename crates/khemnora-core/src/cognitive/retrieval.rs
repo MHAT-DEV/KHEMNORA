@@ -137,6 +137,8 @@ pub struct CognitiveHit {
     pub hit: RetrievalHit,
     pub signals: RetrievalSignals,
     pub contributions: Vec<SignalContribution>,
+    /// Score before learned multipliers, so the preserved baseline is visible.
+    pub baseline_adjusted_score: f64,
     /// One-line summary of the strongest positive and negative signals.
     pub explanation: String,
 }
@@ -501,6 +503,12 @@ pub fn cognitive_retrieve(
             format!("freshness {fresh:.2}"),
         ));
 
+        let baseline_adjusted_score = unit(
+            contributions
+                .iter()
+                .map(|signal| signal.contribution)
+                .sum::<f64>(),
+        );
         let mut learned_applied = false;
         for signal in &mut contributions {
             let multiplier = learned.multiplier(&signal.name, &learning_settings);
@@ -563,6 +571,7 @@ pub fn cognitive_retrieve(
             hit,
             signals,
             contributions,
+            baseline_adjusted_score,
             explanation,
         });
     }

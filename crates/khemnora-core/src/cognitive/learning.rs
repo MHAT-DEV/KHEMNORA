@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::db::Store;
+use crate::embedding::Embedder;
 use crate::error::{KhemnoraError, Result};
 use crate::now_rfc3339;
 
@@ -69,6 +70,10 @@ pub struct AdaptiveRetrievalSettings {
     pub decay_per_day: f64,
     /// Context rows kept; least-used contexts are pruned first.
     pub max_contexts: u32,
+    /// Guard fails when adaptive Recall@10 falls below baseline by more.
+    pub guard_min_recall_delta: f64,
+    /// Guard fails when adaptive MRR falls below baseline by more.
+    pub guard_min_mrr_delta: f64,
 }
 
 impl Default for AdaptiveRetrievalSettings {
@@ -81,6 +86,8 @@ impl Default for AdaptiveRetrievalSettings {
             min_negative: 2,
             decay_per_day: 0.02,
             max_contexts: DEFAULT_MAX_CONTEXTS,
+            guard_min_recall_delta: 0.0,
+            guard_min_mrr_delta: -0.02,
         }
     }
 }
@@ -98,6 +105,16 @@ impl AdaptiveRetrievalSettings {
         bounded("learning_rate", self.learning_rate, 0.5)?;
         bounded("max_multiplier_delta", self.max_multiplier_delta, 0.9)?;
         bounded("decay_per_day", self.decay_per_day, 0.5)?;
+        for (name, value) in [
+            ("guard_min_recall_delta", self.guard_min_recall_delta),
+            ("guard_min_mrr_delta", self.guard_min_mrr_delta),
+        ] {
+            if !value.is_finite() || !(-1.0..=1.0).contains(&value) {
+                return Err(KhemnoraError::Invalid(format!(
+                    "adaptive retrieval `{name}` must be between -1 and 1"
+                )));
+            }
+        }
         if self.min_positive == 0 || self.min_negative == 0 {
             return Err(KhemnoraError::Invalid(
                 "adaptive retrieval minimum samples must be at least 1".to_string(),
@@ -283,6 +300,37 @@ pub struct RetrievalLearningUpdate {
     pub reason: String,
     pub before_multipliers: BTreeMap<String, f64>,
     pub after_multipliers: BTreeMap<String, f64>,
+}
+
+/// Local health of one learned context.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LearningHealth {
+    pub context_key: String,
+    pub activation: f64,
+    pub healthy: bool,
+    pub reason: String,
+    /// Features whose multiplier sits at a clamp.
+    pub at_clamp: usize,
+    pub max_deviation: f64,
+    pub mean_multiplier: f64,
+}
+
+/// Result of the representative-query quality guard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LearningGuardReport {
+    pub dataset: String,
+    pub baseline_recall_at_10: f64,
+    pub adaptive_recall_at_10: f64,
+    pub baseline_mrr: f64,
+    pub adaptive_mrr: f64,
+    pub recall_at_10_delta: f64,
+    pub mrr_delta: f64,
+    pub min_recall_delta: f64,
+    pub min_mrr_delta: f64,
+    pub passed: bool,
+    /// `kept`, `reset_and_disabled` or `reported_only`.
+    pub action: String,
+    pub contexts_reset: usize,
 }
 
 /// Explicit signal from feedback, a task outcome or a correction.
@@ -474,6 +522,112 @@ impl Store {
         let mut settings = self.adaptive_retrieval_settings()?;
         settings.enabled = enabled;
         self.set_adaptive_retrieval_settings(&settings, actor)
+    }
+
+    /// Detect local ranking collapse or one-sided feedback for one context.
+    pub fn retrieval_learning_health(&self, context_key: &str) -> Result<LearningHealth> {
+        let settings = self.adaptive_retrieval_settings()?;
+        let weights = self.learned_retrieval_weights(context_key)?;
+        let activation = weights.activation(&settings);
+        let deviations: Vec<f64> = weights
+            .multipliers
+            .values()
+            .map(|value| value - 1.0)
+            .collect();
+        let max_deviation = deviations
+            .iter()
+            .fold(0.0f64, |max, value| max.max(value.abs()));
+        let mean_multiplier =
+            weights.multipliers.values().sum::<f64>() / weights.multipliers.len().max(1) as f64;
+        let clamp = settings.max_multiplier_delta - 1e-9;
+        let at_clamp = deviations
+            .iter()
+            .filter(|value| value.abs() >= clamp)
+            .count();
+        let all_up = deviations.iter().all(|value| *value >= -1e-9);
+        let all_down = deviations.iter().all(|value| *value <= 1e-9);
+        let collapse = at_clamp >= 6 && max_deviation > 0.0 && (all_up || all_down);
+        let negative_dominance = weights.negative_samples >= 4
+            && weights.negative_samples as f64 >= 2.0 * weights.positive_samples.max(1) as f64;
+        let (healthy, reason) = if collapse {
+            (
+                false,
+                format!("ranking collapse: {at_clamp} multipliers at a clamp in one direction"),
+            )
+        } else if negative_dominance && activation > 0.0 {
+            (
+                false,
+                format!(
+                    "negative evidence dominates ({} negative vs {} positive)",
+                    weights.negative_samples, weights.positive_samples
+                ),
+            )
+        } else {
+            (
+                true,
+                "bounded multipliers and balanced evidence".to_string(),
+            )
+        };
+        Ok(LearningHealth {
+            context_key: context_key.to_string(),
+            activation,
+            healthy,
+            reason,
+            at_clamp,
+            max_deviation,
+            mean_multiplier,
+        })
+    }
+
+    /// Re-run the representative evaluation and fall back to baseline when the
+    /// configured quality thresholds regress.
+    pub fn run_learning_guard(
+        &mut self,
+        embedder: &dyn Embedder,
+        min_recall_delta: f64,
+        min_mrr_delta: f64,
+        actor: &str,
+    ) -> Result<LearningGuardReport> {
+        let dataset = super::evaluation::builtin_evaluation_dataset();
+        let comparison = super::evaluation::evaluate_retrieval_learning(&dataset, embedder)?;
+        let passed = comparison.recall_at_10_delta + 1e-9 >= min_recall_delta
+            && comparison.mrr_delta + 1e-9 >= min_mrr_delta;
+        let has_contexts = !self.list_learned_retrieval_weights(1)?.is_empty();
+        let (action, contexts_reset) = if passed {
+            ("kept", 0)
+        } else if has_contexts {
+            let reset = self.reset_retrieval_learning(None, actor)?;
+            self.set_adaptive_retrieval_enabled(false, actor)?;
+            ("reset_and_disabled", reset)
+        } else {
+            ("reported_only", 0)
+        };
+        self.append_audit(
+            actor,
+            "memory.learning.guard",
+            "retrieval_learning_weights",
+            None,
+            serde_json::json!({
+                "passed": passed,
+                "recall_at_10_delta": comparison.recall_at_10_delta,
+                "mrr_delta": comparison.mrr_delta,
+                "action": action,
+            }),
+        )?;
+        Ok(LearningGuardReport {
+            dataset: comparison.dataset,
+            baseline_recall_at_10: comparison.baseline.recall_at_10,
+            adaptive_recall_at_10: comparison.adaptive.recall_at_10,
+            baseline_mrr: comparison.baseline.mrr,
+            adaptive_mrr: comparison.adaptive.mrr,
+            recall_at_10_delta: comparison.recall_at_10_delta,
+            mrr_delta: comparison.mrr_delta,
+            min_recall_delta,
+            min_mrr_delta,
+            passed,
+            action: action.to_string(),
+            contexts_reset,
+        })
     }
 
     pub fn learned_retrieval_weights(&self, context_key: &str) -> Result<LearnedRetrievalWeights> {
@@ -730,6 +884,23 @@ impl Store {
             ),
             actor,
         )?;
+        let health = self.retrieval_learning_health(context_key)?;
+        let mut reason = format!("multipliers updated from {} label", signal.as_str());
+        if !health.healthy && before.enabled {
+            let mut disabled = before.clone();
+            disabled.enabled = false;
+            disabled.updated_at = now_rfc3339();
+            self.write_learned_weights(&disabled)?;
+            self.insert_learning_history(
+                context_key,
+                &before,
+                &disabled,
+                retrievals,
+                &format!("automatic fallback: {}", health.reason),
+                actor,
+            )?;
+            reason.push_str(&format!("; auto-disabled: {}", health.reason));
+        }
         self.prune_learning_contexts(settings.max_contexts)?;
         self.append_audit(
             actor,
@@ -748,7 +919,7 @@ impl Store {
             signal,
             applied: true,
             history_id: Some(history_id),
-            reason: format!("multipliers updated from {} label", signal.as_str()),
+            reason,
             before_multipliers: before_snapshot.multipliers,
             after_multipliers: before.multipliers,
         })
@@ -1290,5 +1461,94 @@ mod tests {
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0]["count"], 2);
         assert!(pairs[0]["memory_a"].as_str().unwrap() < pairs[0]["memory_b"].as_str().unwrap());
+    }
+
+    #[test]
+    fn health_detects_collapse_and_guard_falls_back_on_regression() {
+        use crate::embedding::HashingEmbedder;
+
+        let mut store = store();
+        let id = memory(&mut store, "Fact");
+        let now = now_rfc3339();
+        store
+            .record_retrieval_features("global", &id, &features(1.0, 1.0), &[], &now)
+            .unwrap();
+        store
+            .apply_retrieval_learning(&id, LearningSignal::Useful, "global", "agent")
+            .unwrap();
+        let mut collapsed = store.learned_retrieval_weights("global").unwrap();
+        for value in collapsed.multipliers.values_mut() {
+            *value = 1.35;
+        }
+        collapsed.samples = 10;
+        collapsed.positive_samples = 2;
+        collapsed.negative_samples = 2;
+        collapsed.updates = 10;
+        store.write_learned_weights(&collapsed).unwrap();
+        let health = store.retrieval_learning_health("global").unwrap();
+        assert!(!health.healthy);
+        assert!(health.reason.contains("collapse"), "{}", health.reason);
+        assert!(health.at_clamp >= 6);
+
+        // A guard run measures honestly and keeps a non-regressing learner.
+        let kept = store
+            .run_learning_guard(&HashingEmbedder::default(), 0.0, -0.02, "user")
+            .unwrap();
+        assert!(kept.passed, "{kept:?}");
+        assert_eq!(kept.action, "kept");
+
+        // An impossible threshold forces the documented fallback.
+        let failed = store
+            .run_learning_guard(&HashingEmbedder::default(), 1.0, 1.0, "user")
+            .unwrap();
+        assert!(!failed.passed);
+        assert_eq!(failed.action, "reset_and_disabled");
+        assert!(!store.adaptive_retrieval_settings().unwrap().enabled);
+        assert_eq!(
+            store
+                .learned_retrieval_weights("global")
+                .unwrap()
+                .multipliers["relevance"],
+            1.0
+        );
+    }
+
+    #[test]
+    fn collapsed_context_is_automatically_disabled() {
+        let mut store = store();
+        let good = memory(&mut store, "Good");
+        let bad = memory(&mut store, "Bad");
+        let now = now_rfc3339();
+        for id in [&good, &bad] {
+            store
+                .record_retrieval_features("global", id, &features(0.5, 0.5), &[], &now)
+                .unwrap();
+        }
+        store
+            .record_retrieval_label(&good, LearningSignal::Useful, "global", &now)
+            .unwrap();
+        store
+            .record_retrieval_label(&bad, LearningSignal::Irrelevant, "global", &now)
+            .unwrap();
+        let mut collapsed = store.learned_retrieval_weights("global").unwrap();
+        for value in collapsed.multipliers.values_mut() {
+            *value = 1.35;
+        }
+        collapsed.samples = 10;
+        collapsed.positive_samples = 2;
+        collapsed.negative_samples = 2;
+        collapsed.updates = 10;
+        store.write_learned_weights(&collapsed).unwrap();
+
+        let update = store
+            .apply_retrieval_learning(&good, LearningSignal::Useful, "global", "agent")
+            .unwrap();
+        assert!(update.reason.contains("auto-disabled"), "{}", update.reason);
+        let weights = store.learned_retrieval_weights("global").unwrap();
+        assert!(!weights.enabled);
+        assert_eq!(
+            weights.multiplier("relevance", &store.adaptive_retrieval_settings().unwrap()),
+            1.0
+        );
     }
 }

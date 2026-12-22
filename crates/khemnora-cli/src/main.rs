@@ -38,6 +38,9 @@ enum Command {
     Init,
     /// Show resolved configuration
     Config,
+    /// Runtime component inventory and cached readiness checks
+    #[command(subcommand)]
+    Components(ComponentsCommand),
     /// Vault statistics
     Stats,
     /// Write a consistent database snapshot
@@ -164,6 +167,15 @@ enum Command {
         relevant: Vec<String>,
         #[arg(long, default_value_t = 2000)]
         budget: usize,
+    },
+    /// Measure Thai/English retrieval quality on a local corpus
+    Benchmark {
+        /// Benchmark JSON; the built-in Thai/English corpus is used when omitted
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+        /// Relevance channels: hybrid, lexical or semantic
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
     },
     /// Run the MCP server on stdio
     Mcp,
@@ -1031,8 +1043,8 @@ enum CognitiveMaintenanceCommand {
     Create {
         /// embedding, graph_associations, duplicate_scan, episode_consolidation,
         /// stale_knowledge, contradiction_scan, importance_recalculation,
-        /// archive_recommendations, retrieval_learning, utility_recalculation
-        /// or memory_evolution
+        /// archive_recommendations, retrieval_learning, utility_recalculation,
+        /// memory_evolution or working_memory_prune
         #[arg(long)]
         kind: String,
         #[arg(long, default_value_t = 50)]
@@ -1141,6 +1153,25 @@ enum CognitiveLearningCommand {
     },
     /// Pull multipliers toward neutral with the configured daily decay
     Decay {
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Detect ranking collapse or one-sided evidence per context
+    Health {
+        /// One context key; omit to inspect every learned context
+        #[arg(long)]
+        context: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Re-run the representative evaluation and fall back on regression
+    Guard {
+        /// Minimum acceptable Recall@10 delta versus baseline
+        #[arg(long)]
+        min_recall_delta: Option<f64>,
+        /// Minimum acceptable MRR delta versus baseline
+        #[arg(long)]
+        min_mrr_delta: Option<f64>,
         #[arg(long, default_value = "cli")]
         agent: String,
     },
@@ -1267,6 +1298,16 @@ enum EmbeddingsCommand {
         /// Confirm deleting the rollback vectors
         #[arg(long)]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ComponentsCommand {
+    /// Show readiness, versions, missing parts and cached status
+    Status {
+        /// Bypass the validated cache and re-check every component
+        #[arg(long)]
+        refresh: bool,
     },
 }
 
@@ -1472,6 +1513,9 @@ enum MemCommand {
         /// Revision note
         #[arg(long)]
         note: Option<String>,
+        /// Refuse the update unless the stored revision still matches
+        #[arg(long)]
+        expected_revision: Option<i64>,
     },
     /// Archive a memory (kept, hidden from default listings)
     Archive { id: String },
@@ -2220,6 +2264,34 @@ fn run_cli() -> Result<()> {
                 );
             }
         }
+        Command::Components(action) => match action {
+            ComponentsCommand::Status { refresh } => {
+                let report = khemnora_core::components::component_status(
+                    &mut store,
+                    Some(&config),
+                    None,
+                    refresh,
+                )?;
+                if cli.json {
+                    print_json(&report)?;
+                } else {
+                    println!(
+                        "vault:    {}  schema v{}/v{}",
+                        report.vault, report.schema_version, report.latest_schema_version
+                    );
+                    println!("overall:  {:?}", report.overall);
+                    if !report.required_missing.is_empty() {
+                        println!("blocked:  {}", report.required_missing.join(", "));
+                    }
+                    for line in khemnora_core::components::progress_lines(&report) {
+                        println!("{line}");
+                    }
+                    if report.cached {
+                        println!("note:     cached; pass --refresh to re-check");
+                    }
+                }
+            }
+        },
         Command::Stats => {
             let stats = store.stats()?;
             if cli.json {
@@ -2558,12 +2630,46 @@ fn run_cli() -> Result<()> {
                 }
             }
         }
+        Command::Benchmark { dataset, mode } => {
+            let mode = SearchMode::parse(&mode)
+                .ok_or_else(|| anyhow::anyhow!("unknown benchmark mode `{mode}`"))?;
+            let benchmark = match dataset {
+                Some(path) => {
+                    let raw = std::fs::read_to_string(&path)
+                        .with_context(|| format!("read benchmark {}", path.display()))?;
+                    let value: serde_json::Value = serde_json::from_str(&raw)
+                        .with_context(|| format!("parse benchmark {}", path.display()))?;
+                    khemnora_core::RetrievalBenchmark::from_json(&value)?
+                }
+                None => khemnora_core::builtin_thai_english_benchmark(),
+            };
+            let loaded = load_embedder(&config);
+            let report =
+                khemnora_core::evaluate_retrieval_benchmark(&benchmark, loaded.as_ref(), mode)?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                println!("benchmark: {}  mode: {}", report.benchmark, report.mode);
+                for (language, metrics) in
+                    std::iter::once(("all".to_string(), report.overall)).chain(report.by_language)
+                {
+                    println!(
+                        "{language:<6} recall@5 {:.3}  recall@10 {:.3}  MRR {:.3}  context {:.3}  dup {:.3}  {:.2} ms",
+                        metrics.recall_at_5,
+                        metrics.recall_at_10,
+                        metrics.mrr,
+                        metrics.context_relevance,
+                        metrics.duplicate_retrieval_rate,
+                        metrics.mean_latency_ms
+                    );
+                }
+            }
+        }
         Command::Mcp => {
             let permissions = match std::env::var("KHEMNORA_MCP_CAPABILITIES") {
                 Ok(value) => khemnora_core::security::PermissionPolicy::from_csv(&value)?,
                 Err(_) => khemnora_core::security::PermissionPolicy::allow_all(),
             };
-            let loaded = load_embedder(&config);
             match mcp_token()? {
                 Some(token) => {
                     let principal = match khemnora_core::auth::authenticate(&store, &token) {
@@ -2590,6 +2696,9 @@ fn run_cli() -> Result<()> {
                         }),
                         &principal.attribution(),
                     )?;
+                    // Load the optional embedding model only after the
+                    // connection is authorized.
+                    let loaded = load_embedder(&config);
                     khemnora_core::mcp::serve_stdio_authenticated(
                         store,
                         principal,
@@ -2616,6 +2725,7 @@ fn run_cli() -> Result<()> {
                         None,
                         serde_json::json!({ "legacy_allow_all": true }),
                     )?;
+                    let loaded = load_embedder(&config);
                     khemnora_core::mcp::serve_stdio_with_permissions(
                         store,
                         permissions,
@@ -2635,11 +2745,84 @@ fn run_cli() -> Result<()> {
     Ok(())
 }
 
+fn run_phase<T>(
+    json: bool,
+    index: usize,
+    total: usize,
+    label: &str,
+    action: impl FnOnce() -> Result<T>,
+    describe: impl FnOnce(&T) -> String,
+) -> Result<T> {
+    use std::io::Write;
+    if !json {
+        print!("[{index}/{total}] {label} ... ");
+        let _ = std::io::stdout().flush();
+    }
+    match action() {
+        Ok(value) => {
+            if !json {
+                println!("{}", describe(&value));
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            if !json {
+                println!("failed: {error}");
+            }
+            Err(error)
+        }
+    }
+}
+
 fn initialize_vault(config: &Config, json: bool) -> Result<()> {
     let database = config.database_path();
     if database.is_file() {
-        let (mut store, _vault) = open_vault_session(config)?;
-        let outcome = store.migrate()?;
+        let (mut store, _vault) = run_phase(
+            json,
+            1,
+            3,
+            "open existing vault",
+            || open_vault_session(config),
+            |(store, _)| {
+                format!(
+                    "schema v{}, {}",
+                    store.schema_version().unwrap_or(0),
+                    if store.is_encrypted() {
+                        "encrypted"
+                    } else {
+                        "plaintext"
+                    }
+                )
+            },
+        )?;
+        let outcome = run_phase(
+            json,
+            2,
+            3,
+            "schema migrations",
+            || Ok(store.migrate()?),
+            |outcome| {
+                format!(
+                    "applied {:?}, schema v{}",
+                    outcome.applied, outcome.current_version
+                )
+            },
+        )?;
+        let report = run_phase(
+            json,
+            3,
+            3,
+            "runtime components",
+            || {
+                Ok(khemnora_core::components::component_status(
+                    &mut store,
+                    Some(config),
+                    None,
+                    false,
+                )?)
+            },
+            |report| format!("overall {:?}", report.overall),
+        )?;
         let encrypted = store.is_encrypted();
         if json {
             print_json(&serde_json::json!({
@@ -2648,6 +2831,7 @@ fn initialize_vault(config: &Config, json: bool) -> Result<()> {
                 "applied_migrations": outcome.applied,
                 "schema_version": outcome.current_version,
                 "encrypted": encrypted,
+                "components": report,
             }))?;
         } else {
             println!("vault:     {}", config.vault_dir.display());
@@ -2673,10 +2857,59 @@ fn initialize_vault(config: &Config, json: bool) -> Result<()> {
             config.vault_dir.display()
         );
     }
-    config.save()?;
-    let created = khemnora_core::vault::Vault::create(&config.vault_dir)?;
-    let mut store = created.vault.open_store(&database)?;
-    let outcome = store.migrate()?;
+    let created = run_phase(
+        json,
+        1,
+        4,
+        "vault directory and key envelope",
+        || {
+            config.save()?;
+            Ok(khemnora_core::vault::Vault::create(&config.vault_dir)?)
+        },
+        |_| format!("{}", config.vault_dir.display()),
+    )?;
+    let mut store = run_phase(
+        json,
+        2,
+        4,
+        "database",
+        || Ok(created.vault.open_store(&database)?),
+        |store| {
+            format!(
+                "{} schema v{}",
+                database.display(),
+                store.schema_version().unwrap_or(0)
+            )
+        },
+    )?;
+    let outcome = run_phase(
+        json,
+        3,
+        4,
+        "schema migrations",
+        || Ok(store.migrate()?),
+        |outcome| {
+            format!(
+                "applied {:?}, schema v{}",
+                outcome.applied, outcome.current_version
+            )
+        },
+    )?;
+    let report = run_phase(
+        json,
+        4,
+        4,
+        "runtime components",
+        || {
+            Ok(khemnora_core::components::component_status(
+                &mut store,
+                Some(config),
+                None,
+                false,
+            )?)
+        },
+        |report| format!("overall {:?}", report.overall),
+    )?;
     if json {
         print_json(&serde_json::json!({
             "vault": config.vault_dir,
@@ -2685,6 +2918,7 @@ fn initialize_vault(config: &Config, json: bool) -> Result<()> {
             "schema_version": outcome.current_version,
             "encrypted": true,
             "recovery_key": created.recovery_key,
+            "components": report,
         }))?;
     } else {
         println!("vault:     {}", config.vault_dir.display());
@@ -2692,6 +2926,7 @@ fn initialize_vault(config: &Config, json: bool) -> Result<()> {
         println!("schema:    v{}", outcome.current_version);
         println!("encryption: encrypted (SQLCipher-compatible, SQLite3 Multiple Ciphers)");
         println!("status:    initialized");
+        println!("components: {:?}", report.overall);
         println!();
         println!("RECOVERY KEY (shown once, not stored):");
         println!("  {}", created.recovery_key);
@@ -3793,6 +4028,7 @@ fn run_mem(store: &mut Store, cmd: MemCommand, actor: &str, json: bool) -> Resul
             archive,
             restore,
             note,
+            expected_revision,
         } => {
             let tags = if clear_tags {
                 Some(Vec::new())
@@ -3813,7 +4049,10 @@ fn run_mem(store: &mut Store, cmd: MemCommand, actor: &str, json: bool) -> Resul
                 change_note: note,
                 ..Default::default()
             };
-            let memory = store.update_memory(&id, &patch, actor)?;
+            let memory = match expected_revision {
+                Some(expected) => store.update_memory_checked(&id, &patch, expected, actor)?,
+                None => store.update_memory(&id, &patch, actor)?,
+            };
             if json {
                 print_json(&memory)?;
             } else {
@@ -5661,6 +5900,36 @@ fn run_cognitive(
             CognitiveLearningCommand::Decay { agent } => {
                 let decayed = store.decay_retrieval_learning(&agent)?;
                 print_value(&serde_json::json!({ "contexts_decayed": decayed }), json)?;
+            }
+            CognitiveLearningCommand::Health { context, limit } => {
+                let contexts: Vec<String> = match context {
+                    Some(context) => vec![context],
+                    None => store
+                        .list_learned_retrieval_weights(limit)?
+                        .into_iter()
+                        .map(|weights| weights.context_key)
+                        .collect(),
+                };
+                let health = contexts
+                    .iter()
+                    .map(|context| store.retrieval_learning_health(context))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                print_value(&health, json)?;
+            }
+            CognitiveLearningCommand::Guard {
+                min_recall_delta,
+                min_mrr_delta,
+                agent,
+            } => {
+                let settings = store.adaptive_retrieval_settings()?;
+                let loaded = load_embedder(config);
+                let report = store.run_learning_guard(
+                    loaded.as_ref(),
+                    min_recall_delta.unwrap_or(settings.guard_min_recall_delta),
+                    min_mrr_delta.unwrap_or(settings.guard_min_mrr_delta),
+                    &agent,
+                )?;
+                print_value(&report, json)?;
             }
             CognitiveLearningCommand::Evaluate { dataset } => {
                 let dataset = match dataset {

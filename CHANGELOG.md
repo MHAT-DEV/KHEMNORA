@@ -4,6 +4,54 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.0] - 2026-12-22
+
+Reliability release: concurrent access, runtime stability, Thai retrieval,
+learning regression protection, migration safety and first-run diagnostics.
+Schema stays v11.
+
+### Added
+
+- Optimistic memory updates with an expected revision, shared by desktop, CLI
+  (`mem update --expected-revision`) and MCP (`memory_update`).
+- Configurable SQLite busy timeout (`KHEMNORA_BUSY_TIMEOUT_MS`, default 15 s)
+  and WAL checkpoint/truncate support.
+- Read-only migration status, migration preflight checks, per-migration
+  immediate transactions and verified pre-migration snapshots.
+- Runtime component inventory with cached readiness checks (`khem components
+  status`, `runtime_status` MCP tool, desktop Runtime health card).
+- Sequential initialization phases in `khem init`, a desktop boot checklist
+  and actionable component diagnostics.
+- Learning health detection, automatic disable on ranking collapse and a
+  representative-query learning guard with automatic reset/disable on
+  regression.
+- `working_memory_prune` maintenance kind.
+- Overlapping Thai phrase windows for unspaced queries, with a two-half match
+  requirement for long runs.
+- `khem benchmark` and a core Thai/English retrieval benchmark.
+
+### Changed
+
+- MCP loads the optional embedding model only after authorization and treats a
+  closed client pipe as a clean shutdown.
+- Project-context retrieval remains part of adaptive ranking, so disabling
+  learning restores neutral behaviour.
+
+### Measured
+
+- Thai lexical retrieval (15-query corpus): Recall@10 0.833 -> 1.000, MRR
+  0.833 -> 1.000, context relevance 0.750 -> 0.833 for Thai cases; English and
+  hybrid results unchanged.
+- Workspace and desktop test suites pass; concurrency tests cover multi-process
+  writers, stale updates and shared MCP vaults.
+
+### Notes
+
+- No multi-hour soak test was run; bounded stress tests are documented in
+  `docs/RELIABILITY.md`.
+- The Thai corpus is small and uses the hashing embedder; results demonstrate
+  behaviour, not statistical significance.
+
 ## [0.3.2] - 2026-12-22
 
 Self-learning retrieval and memory evolution. Additive schema v11 on top of the

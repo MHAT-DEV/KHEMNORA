@@ -105,6 +105,7 @@ const MAINTENANCE_KINDS: MaintenanceKind[] = [
   "retrieval_learning",
   "utility_recalculation",
   "memory_evolution",
+  "working_memory_prune",
 ];
 const MAINTENANCE_STATUSES: MaintenanceStatus[] = [
   "pending",

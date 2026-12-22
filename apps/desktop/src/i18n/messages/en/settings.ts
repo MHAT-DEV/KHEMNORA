@@ -60,6 +60,20 @@ export const settings = {
   "settings.updates.lastChecked": "Last checked {date}",
 
   "settings.vault.title": "Vault",
+  "settings.runtime.title": "Runtime health",
+  "settings.runtime.description":
+    "Local component readiness. Checks are cached until configuration, versions or files change.",
+  "settings.runtime.overall": "Overall",
+  "settings.runtime.cached": "cached",
+  "settings.runtime.refresh": "Re-check",
+  "settings.runtime.checking": "Checking…",
+  "settings.runtime.repairIndex": "Repair search index",
+  "settings.runtime.retry": "Retry",
+  "settings.runtime.optional": "optional",
+  "settings.runtime.migration":
+    "Migration v{current} of v{latest}, {pending} pending",
+  "settings.runtime.newer": "vault is newer than this app",
+  "settings.runtime.gap": "migration history gap",
   "settings.vault.directory": "Vault directory",
   "settings.vault.database": "Database",
   "settings.vault.schema": "Schema version",
@@ -77,8 +91,7 @@ export const settings = {
   "settings.ai.available": "AI features are available.",
   "settings.ai.unavailable": "Set the provider environment variables to enable AI features.",
 
-  "settings.index.title": "Index maintenance",
-  "settings.index.description": "Refresh re-indexes changed memories. Rebuild drops and recreates the full index.",
+  "settings.index.title": "Index maintenance",  "settings.index.description": "Refresh re-indexes changed memories. Rebuild drops and recreates the full index.",
   "settings.index.refresh": "Refresh index",
   "settings.index.refreshing": "Refreshing…",
   "settings.index.rebuild": "Rebuild index",

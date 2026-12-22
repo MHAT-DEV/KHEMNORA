@@ -275,6 +275,37 @@ p {
   font-size: 12px;
 }
 
+.splash-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.splash-steps li::before {
+  display: inline-block;
+  width: 1.4em;
+  content: "·";
+}
+
+.splash-steps li.running::before {
+  content: "…";
+}
+
+.splash-steps li.done::before {
+  content: "✓";
+  color: var(--ok, #2f9e6b);
+}
+
+.splash-steps li.error::before {
+  content: "!";
+  color: var(--bad, #c0392b);
+}
+
 /* ---------------------------------------------------------------- app shell */
 
 .app-shell {

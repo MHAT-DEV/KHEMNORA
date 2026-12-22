@@ -81,9 +81,9 @@ pub use insights::{
     UsefulMemory,
 };
 pub use learning::{
-    retrieval_context_key, AdaptiveRetrievalSettings, LearnedRetrievalWeights, LearningSignal,
-    RetrievalContextStat, RetrievalFeatureVector, RetrievalLearningHistoryEntry,
-    RetrievalLearningUpdate,
+    retrieval_context_key, AdaptiveRetrievalSettings, LearnedRetrievalWeights, LearningGuardReport,
+    LearningHealth, LearningSignal, RetrievalContextStat, RetrievalFeatureVector,
+    RetrievalLearningHistoryEntry, RetrievalLearningUpdate,
 };
 pub use limits::{LimitDecision, LimitScope, LimitScopeKind, MemoryLimits, MemoryLimitsInput};
 pub use maintenance::{

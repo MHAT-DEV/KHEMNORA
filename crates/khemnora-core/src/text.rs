@@ -20,7 +20,17 @@ pub(crate) enum SearchUnit {
     Prefix(String),
     /// An ordered token sequence, matched as an FTS5 phrase.
     Phrase(Vec<String>),
+    /// Several phrase windows from one long run. The FTS builder requires a
+    /// match in both halves so one common window cannot carry an unrelated hit.
+    Balanced(Vec<Vec<String>>),
 }
+
+/// Bigrams in one query phrase window. Three bigrams cover four characters,
+/// which is long enough to be selective and short enough to survive a word or
+/// compound boundary inside a longer run.
+const QUERY_WINDOW: usize = 4;
+/// Windows emitted per unsegmented run; the FTS token cap bounds the rest.
+const MAX_QUERY_WINDOWS: usize = 4;
 
 /// Scripts written without spaces between words: Thai, Han, Hiragana, Katakana
 /// and Hangul. They are indexed as overlapping bigrams.
@@ -49,9 +59,33 @@ pub(crate) fn search_units(text: &str) -> Vec<SearchUnit> {
         match run.len() {
             0 => {}
             1 => units.push(SearchUnit::Prefix(run[0].to_string())),
-            _ => units.push(SearchUnit::Phrase(
-                run.windows(2).map(|pair| pair.iter().collect()).collect(),
-            )),
+            _ => {
+                let bigrams: Vec<String> =
+                    run.windows(2).map(|pair| pair.iter().collect()).collect();
+                if bigrams.len() <= QUERY_WINDOW {
+                    units.push(SearchUnit::Phrase(bigrams));
+                } else {
+                    // Overlapping phrase windows instead of one phrase over the
+                    // whole run: a compound or word boundary inside the query
+                    // then breaks only the windows that cross it.
+                    let windows = bigrams.len() - QUERY_WINDOW + 1;
+                    let step = if windows > MAX_QUERY_WINDOWS {
+                        (windows as f64 / MAX_QUERY_WINDOWS as f64).ceil() as usize
+                    } else {
+                        1
+                    };
+                    let selected: Vec<Vec<String>> = (0..windows)
+                        .step_by(step)
+                        .take(MAX_QUERY_WINDOWS)
+                        .map(|start| bigrams[start..start + QUERY_WINDOW].to_vec())
+                        .collect();
+                    if selected.len() >= 4 {
+                        units.push(SearchUnit::Balanced(selected));
+                    } else {
+                        units.extend(selected.into_iter().map(SearchUnit::Phrase));
+                    }
+                }
+            }
         }
         run.clear();
     }
@@ -80,14 +114,44 @@ pub(crate) fn search_units(text: &str) -> Vec<SearchUnit> {
 }
 
 /// Text stored in the FTS table for one field.
+///
+/// The index always gets every bigram of an unsegmented run. Query windows are
+/// only a query-side construct; using them here would hide bigrams from the
+/// index.
 pub(crate) fn segment_for_fts(text: &str) -> String {
     let mut tokens = Vec::new();
-    for unit in search_units(text) {
-        match unit {
-            SearchUnit::Token(token) | SearchUnit::Prefix(token) => tokens.push(token),
-            SearchUnit::Phrase(phrase) => tokens.extend(phrase),
+    let mut run: Vec<char> = Vec::new();
+    let mut word = String::new();
+
+    fn flush_run(run: &mut Vec<char>, tokens: &mut Vec<String>) {
+        match run.len() {
+            0 => {}
+            1 => tokens.push(run[0].to_string()),
+            _ => tokens.extend(run.windows(2).map(|pair| pair.iter().collect::<String>())),
+        }
+        run.clear();
+    }
+
+    fn flush_word(word: &mut String, tokens: &mut Vec<String>) {
+        if !word.is_empty() {
+            tokens.push(std::mem::take(word));
         }
     }
+
+    for c in text.chars() {
+        if is_unsegmented(c) {
+            flush_word(&mut word, &mut tokens);
+            run.push(c);
+        } else if c.is_alphanumeric() || c == '_' {
+            flush_run(&mut run, &mut tokens);
+            word.extend(c.to_lowercase());
+        } else {
+            flush_run(&mut run, &mut tokens);
+            flush_word(&mut word, &mut tokens);
+        }
+    }
+    flush_run(&mut run, &mut tokens);
+    flush_word(&mut word, &mut tokens);
     tokens.join(" ")
 }
 

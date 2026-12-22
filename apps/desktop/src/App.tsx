@@ -11,7 +11,7 @@ import { LanguageProvider, useI18n } from "./i18n";
 import { MotionProvider } from "./motion";
 import { ThemeProvider, useTheme } from "./theme";
 import { UpdateProvider, useUpdates } from "./updates";
-import type { VaultInfo } from "./types";
+import type { ComponentReport, VaultInfo } from "./types";
 import ActivityHub from "./pages/ActivityHub";
 import CognitiveHub from "./pages/CognitiveHub";
 import Dashboard from "./pages/Dashboard";
@@ -113,6 +113,9 @@ function AppShell() {
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultLoading, setVaultLoading] = useState(true);
+  const [components, setComponents] = useState<ComponentReport | null>(null);
+  const [componentsLoading, setComponentsLoading] = useState(false);
+  const [componentsError, setComponentsError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [compact, setCompact] = useState(storedCompact);
 
@@ -156,9 +159,31 @@ function AppShell() {
     }
   }, []);
 
+  const loadComponents = useCallback(async (refresh = false) => {
+    setComponentsLoading(true);
+    setComponentsError(null);
+    try {
+      setComponents(await api.runtimeComponents(refresh));
+    } catch (loadError) {
+      setComponentsError(String(loadError));
+    } finally {
+      setComponentsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadVault();
   }, [loadVault]);
+
+  useEffect(() => {
+    if (vault) {
+      void loadComponents();
+    }
+  }, [vault, loadComponents]);
+
+  const booting =
+    (vaultLoading && !vault && !vaultError) ||
+    Boolean(vault && componentsLoading && !components && !componentsError);
 
   useEffect(() => {
     appEvents.setVault(vault?.vaultDir);
@@ -210,12 +235,38 @@ function AppShell() {
         />
         <RestartGuard />
         <div className={`app-shell${compact ? " compact" : ""}`}>
-        {vaultLoading && !vault && !vaultError ? (
+        {booting ? (
           <div className="splash" role="status" aria-live="polite">
             <img className="splash-logo" src={iconUrl} alt="" />
             <div className="splash-name">KHEMNORA</div>
             <div className="splash-sub">{t("app.brandSub")}</div>
-            <div className="splash-status">{t("shell.openingVault")}</div>
+            <ol className="splash-steps">
+              <li
+                className={
+                  vault ? "done" : vaultError ? "error" : "running"
+                }
+              >
+                {t("shell.stepVault")}
+              </li>
+              <li
+                className={
+                  components
+                    ? "done"
+                    : componentsError
+                      ? "error"
+                      : vault
+                        ? "running"
+                        : "pending"
+                }
+              >
+                {t("shell.stepComponents")}
+              </li>
+            </ol>
+            <div className="splash-status">
+              {vaultLoading
+                ? t("shell.openingVault")
+                : t("shell.checkingComponents")}
+            </div>
           </div>
         ) : null}
         <aside className={`sidebar${menuOpen ? " open" : ""}`}>

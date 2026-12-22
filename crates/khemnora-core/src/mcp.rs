@@ -23,6 +23,7 @@ use crate::cognitive::{
     MemoryOperation, MemoryProposalKind, MemoryScoreWeights, NewMaintenanceTask, ObserveRequest,
     PolicyScope, PolicyScopeKind, RetrievalEvaluationDataset, TaskFeedbackInput,
 };
+use crate::components::component_status;
 use crate::context::{ContextProfile, ContextRequest};
 use crate::db::{audit_attributed, Store};
 use crate::embedding::{Embedder, HashingEmbedder};
@@ -31,6 +32,9 @@ use crate::handoff::HandoffRequest;
 use crate::knowledge::{KnowledgeRelationFilter, KnowledgeSubjectKind, NewClaim};
 use crate::models::{Entity, MemoryKind, MemoryPatch, NewMemory, Relationship, VerificationStatus};
 use crate::retrieval::{RetrievalHit, RetrievalQuery, SearchMode};
+use crate::retrieval_evaluation::{
+    builtin_thai_english_benchmark, evaluate_retrieval_benchmark, RetrievalBenchmark,
+};
 use crate::security::{Capability, PermissionPolicy};
 use crate::tokens::HeuristicTokenizer;
 
@@ -418,6 +422,7 @@ impl McpServer {
             tool_name::MEMORY_UTILITY => self.tool_memory_utility(args),
             tool_name::MEMORY_EVOLUTION => self.tool_memory_evolution(args),
             tool_name::MEMORY_INSIGHTS => self.tool_memory_insights(args),
+            tool_name::RUNTIME_STATUS => self.tool_runtime_status(args),
             other => Err(format!("unknown tool `{other}`")),
         };
         if let Err(error) = self.record_audit(
@@ -613,10 +618,13 @@ impl McpServer {
         }
         self.require_admin_for_trust_claim(patch.verification)?;
         let actor = self.actor();
-        let memory = self
-            .store
-            .update_memory(&id, &patch, &actor)
-            .map_err(tool_error)?;
+        let memory = match optional_i64(args, "expected_revision")? {
+            Some(expected) => self
+                .store
+                .update_memory_checked(&id, &patch, expected, &actor),
+            None => self.store.update_memory(&id, &patch, &actor),
+        }
+        .map_err(tool_error)?;
         serde_json::to_value(memory).map_err(|error| error.to_string())
     }
 
@@ -630,10 +638,13 @@ impl McpServer {
         self.require_admin_for_trust_claim(patch.verification)?;
         patch.change_note = Some(reason);
         let actor = self.actor();
-        let memory = self
-            .store
-            .update_memory(&id, &patch, &actor)
-            .map_err(tool_error)?;
+        let memory = match optional_i64(args, "expected_revision")? {
+            Some(expected) => self
+                .store
+                .update_memory_checked(&id, &patch, expected, &actor),
+            None => self.store.update_memory(&id, &patch, &actor),
+        }
+        .map_err(tool_error)?;
         serde_json::to_value(memory).map_err(|error| error.to_string())
     }
 
@@ -1842,6 +1853,36 @@ impl McpServer {
                     .map_err(tool_error)?;
                 Ok(json!({ "contexts_decayed": decayed }))
             }
+            "health" => {
+                let contexts: Vec<String> = match optional_str(args, "context")? {
+                    Some(context) => vec![context],
+                    None => self
+                        .store
+                        .list_learned_retrieval_weights(page_limit(args)?)
+                        .map_err(tool_error)?
+                        .into_iter()
+                        .map(|weights| weights.context_key)
+                        .collect(),
+                };
+                let health = contexts
+                    .iter()
+                    .map(|context| self.store.retrieval_learning_health(context))
+                    .collect::<Result<Vec<_>>>()
+                    .map_err(tool_error)?;
+                Ok(json!({ "count": health.len(), "health": health }))
+            }
+            "guard" => {
+                let settings = self.store.adaptive_retrieval_settings().map_err(tool_error)?;
+                let min_recall = optional_f64(args, "min_recall_delta")?
+                    .unwrap_or(settings.guard_min_recall_delta);
+                let min_mrr = optional_f64(args, "min_mrr_delta")?
+                    .unwrap_or(settings.guard_min_mrr_delta);
+                as_json(
+                    self.store
+                        .run_learning_guard(self.embedder.as_ref(), min_recall, min_mrr, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
             "evaluate" => {
                 let dataset = match args.get("dataset") {
                     Some(value) => {
@@ -1854,9 +1895,24 @@ impl McpServer {
                         .map_err(tool_error)?,
                 )
             }
+            "benchmark" => {
+                let mode = match optional_str(args, "mode")? {
+                    Some(value) => SearchMode::parse(&value)
+                        .ok_or_else(|| format!("unknown benchmark mode `{value}`"))?,
+                    None => SearchMode::Hybrid,
+                };
+                let benchmark = match args.get("dataset") {
+                    Some(value) => RetrievalBenchmark::from_json(value).map_err(tool_error)?,
+                    None => builtin_thai_english_benchmark(),
+                };
+                as_json(
+                    evaluate_retrieval_benchmark(&benchmark, self.embedder.as_ref(), mode)
+                        .map_err(tool_error)?,
+                )
+            }
             other => Err(format!(
                 "unknown memory_learning action `{other}` (expected status, weights, history, \
-                 revert, reset, enable, disable, label, decay or evaluate)"
+                 revert, reset, enable, disable, label, decay, health, guard, evaluate or benchmark)"
             )),
         }
     }
@@ -1964,6 +2020,14 @@ impl McpServer {
         as_json(
             self.store
                 .memory_intelligence(page_limit(args)?)
+                .map_err(tool_error)?,
+        )
+    }
+
+    fn tool_runtime_status(&mut self, args: &Value) -> ToolResult {
+        let refresh = optional_bool(args, "refresh")?.unwrap_or(false);
+        as_json(
+            component_status(&mut self.store, None, Some(self.embedder.as_ref()), refresh)
                 .map_err(tool_error)?,
         )
     }
@@ -2137,8 +2201,20 @@ fn serve_server<R: BufRead, W: Write>(
             continue;
         }
         if let Some(response) = server.handle_message(&line) {
-            writeln!(output, "{response}")?;
-            output.flush()?;
+            // A client that closes its end is a normal shutdown, not a server
+            // error; anything else is propagated.
+            if let Err(error) = writeln!(output, "{response}") {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
+            if let Err(error) = output.flush() {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
         }
     }
     Ok(())
@@ -2260,6 +2336,7 @@ mod tool_name {
     pub const MEMORY_UTILITY: &str = "memory_utility";
     pub const MEMORY_EVOLUTION: &str = "memory_evolution";
     pub const MEMORY_INSIGHTS: &str = "memory_insights";
+    pub const RUNTIME_STATUS: &str = "runtime_status";
 }
 
 /// Capability required by a tool, or `None` for an unknown tool (which is
@@ -2283,6 +2360,7 @@ fn required_capability(name: &str) -> Option<Capability> {
         | tool_name::MEMORY_DECISION
         | tool_name::MEMORY_UTILITY
         | tool_name::MEMORY_INSIGHTS
+        | tool_name::RUNTIME_STATUS
         | tool_name::VAULT_STATS => Some(Capability::Read),
         tool_name::MEMORY_CREATE | tool_name::KNOWLEDGE_CLAIM | tool_name::MEMORY_OBSERVE => {
             Some(Capability::Create)
@@ -2462,7 +2540,8 @@ fn tool_definitions() -> Value {
                     "importance": { "type": "number", "minimum": 0, "maximum": 1 },
                     "verification": { "type": "string", "enum": ["unverified", "verified", "user_provided", "ai_generated", "inference", "conflicting", "outdated"] },
                     "valid_from": { "type": "string" },
-                    "valid_to": { "type": "string" }
+                    "valid_to": { "type": "string" },
+                    "expected_revision": { "type": "integer", "description": "Refuse the update unless the stored revision still matches." }
                 },
                 "required": ["id"]
             }
@@ -2864,7 +2943,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "run", "list", "show", "cancel"] },
                     "id": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["embedding", "graph_associations", "duplicate_scan", "episode_consolidation", "stale_knowledge", "contradiction_scan", "importance_recalculation", "archive_recommendations", "retrieval_learning", "utility_recalculation", "memory_evolution"] },
+                    "kind": { "type": "string", "enum": ["embedding", "graph_associations", "duplicate_scan", "episode_consolidation", "stale_knowledge", "contradiction_scan", "importance_recalculation", "archive_recommendations", "retrieval_learning", "utility_recalculation", "memory_evolution", "working_memory_prune"] },
                     "batch_size": { "type": "integer", "minimum": 1, "maximum": 1000 },
                     "max_batches": { "type": "integer", "minimum": 1, "maximum": 1000 },
                     "payload": { "type": "object" },
@@ -2886,9 +2965,12 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "weights", "history", "revert", "reset", "enable", "disable", "label", "decay", "evaluate"] },
+                    "action": { "type": "string", "enum": ["status", "weights", "history", "revert", "reset", "enable", "disable", "label", "decay", "health", "guard", "evaluate", "benchmark"] },
                     "context": { "type": "string", "description": "Context key such as global, project:<id> or task:<terms>." },
                     "history_id": { "type": "integer" },
+                    "min_recall_delta": { "type": "number" },
+                    "min_mrr_delta": { "type": "number" },
+                    "mode": { "type": "string", "enum": ["hybrid", "lexical", "semantic"], "default": "hybrid" },
                     "memory_id": { "type": "string" },
                     "signal": { "type": "string", "enum": ["useful", "irrelevant", "outdated", "procedure_success", "procedure_failure", "corrected", "expanded", "task_success", "task_failure", "caution"] },
                     "project_id": { "type": "string" },
@@ -2935,6 +3017,16 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }
+        },
+        {
+            "name": tool_name::RUNTIME_STATUS,
+            "description": "Report runtime component readiness (core, vault schema, embedding runtime and model, MCP configuration, search indexes, graph, optional AI provider) with cached checks. It never installs or downloads anything.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "refresh": { "type": "boolean", "default": false, "description": "Bypass the validated cache and re-check." }
                 }
             }
         }
@@ -3303,6 +3395,29 @@ mod tests {
         let value: Value = serde_json::from_str(&response).expect("json");
         assert_eq!(value["error"]["code"], PARSE_ERROR);
         assert_eq!(value["id"], Value::Null);
+    }
+
+    #[test]
+    fn broken_pipe_ends_the_serve_loop_cleanly() {
+        struct BrokenPipeWriter;
+        impl std::io::Write for BrokenPipeWriter {
+            fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "client closed",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate().expect("migrate");
+        let input =
+            std::io::Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec());
+        let outcome = serve_server(McpServer::new(store), input, BrokenPipeWriter);
+        assert!(outcome.is_ok(), "broken pipe must be a clean shutdown");
     }
 
     #[test]

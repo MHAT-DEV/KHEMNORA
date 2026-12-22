@@ -203,3 +203,104 @@ fn oversized_feedback_is_rejected_instead_of_queued() {
         .unwrap_err();
     assert!(error.to_string().contains("64"), "{error}");
 }
+
+#[test]
+fn v10_vault_migrates_with_a_verified_snapshot_and_keeps_data() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("vault").join("khemnora.db");
+    let mut store = Store::open(&path).expect("open");
+    store.migrate().expect("migrate");
+    let memory = store
+        .create_memory(
+            &NewMemory::new(MemoryKind::Semantic, "written before v11"),
+            "user",
+        )
+        .unwrap();
+    let audit = store.audit_head().unwrap();
+    // Downgrade this disposable vault to the exact v10 shape.
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE retrieval_cooccurrence;
+             DROP TABLE retrieval_context_stats;
+             DROP TABLE retrieval_learning_weights;
+             DROP TABLE retrieval_learning_history;
+             DROP TABLE memory_utility_estimates;
+             DROP TABLE memory_utility_history;
+             DROP TABLE memory_evolution_runs;
+             ALTER TABLE memory_usage DROP COLUMN caution_marks;
+             ALTER TABLE memory_usage DROP COLUMN last_context_key;
+             ALTER TABLE memory_usage DROP COLUMN utility_samples;
+             ALTER TABLE task_feedback DROP COLUMN learning_applied;
+             ALTER TABLE task_feedback DROP COLUMN learning_context_key;
+             DELETE FROM cognitive_settings WHERE key = 'adaptive_retrieval';
+             DELETE FROM schema_migrations WHERE version = 11;",
+        )
+        .unwrap();
+    }
+    let mut reopened = Store::open(&path).expect("reopen");
+    assert_eq!(reopened.schema_version().unwrap(), 10);
+    let status = reopened.migration_status().unwrap();
+    assert_eq!(status.pending.len(), 1);
+    assert!(!status.up_to_date());
+    let outcome = reopened.migrate().expect("migrate v10 -> v11");
+    assert_eq!(outcome.applied, vec![11]);
+    assert_eq!(outcome.current_version, 11);
+    assert!(reopened.migration_status().unwrap().up_to_date());
+    assert_eq!(
+        reopened.get_memory(&memory.id).unwrap().unwrap().content,
+        "written before v11"
+    );
+    assert_eq!(reopened.audit_head().unwrap(), audit);
+    assert_eq!(reopened.quick_check().unwrap(), "ok");
+    let snapshot = path.with_file_name("khemnora.db.pre-migrate-v10.bak");
+    assert!(snapshot.is_file(), "pre-migration snapshot missing");
+    reopened
+        .verify_backup(&snapshot)
+        .expect("snapshot verifies");
+}
+
+#[test]
+fn a_reopened_v032_vault_keeps_learning_history_and_settings() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("vault").join("khemnora.db");
+    let memory_id;
+    {
+        let mut store = Store::open(&path).expect("open");
+        store.migrate().expect("migrate");
+        let memory = store
+            .create_memory(
+                &NewMemory::new(MemoryKind::Semantic, "learned fact"),
+                "user",
+            )
+            .unwrap();
+        memory_id = memory.id.clone();
+        let now = khemnora_core::now_rfc3339();
+        store
+            .record_retrieval_features(
+                "global",
+                &memory_id,
+                &khemnora_core::cognitive::RetrievalFeatureVector::default(),
+                &[],
+                &now,
+            )
+            .unwrap();
+        store
+            .record_learning_label(&memory_id, LearningSignal::Useful, "global", "agent")
+            .unwrap();
+        store.set_adaptive_retrieval_enabled(false, "user").unwrap();
+    }
+    let mut reopened = Store::open(&path).expect("reopen");
+    reopened.migrate().expect("idempotent migrate");
+    assert!(!reopened.adaptive_retrieval_settings().unwrap().enabled);
+    let weights = reopened.learned_retrieval_weights("global").unwrap();
+    assert_eq!(weights.samples, 1);
+    assert!(!reopened
+        .retrieval_learning_history(Some("global"), 10)
+        .unwrap()
+        .is_empty());
+    assert!(!reopened
+        .memory_utility_history(Some(&memory_id), 10)
+        .unwrap()
+        .is_empty());
+}

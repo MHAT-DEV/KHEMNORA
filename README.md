@@ -538,6 +538,13 @@ limits, adaptive context packages, task feedback and durable maintenance
 0.3.2 adds self-learning retrieval and memory evolution with reversible
 per-context multipliers, utility estimates and a Thai/English evaluation
 harness ([`docs/SELF_LEARNING.md`](docs/SELF_LEARNING.md)).
+0.4.0 hardens concurrency, migration, startup diagnostics, learning guards and
+Thai retrieval ([`docs/RELIABILITY.md`](docs/RELIABILITY.md)).
+
+0.4.0 is a reliability release: optimistic concurrent updates, migration
+snapshots and preflight checks, runtime component diagnostics, learning
+regression guards, Thai query-window retrieval and bounded concurrency/stress
+tests ([`docs/RELIABILITY.md`](docs/RELIABILITY.md)).
 Next work is driven by the measured
 limitations: neural embeddings, ANN tuning or a graph index if the 1M evidence
 supports it, an in-app recovery-key prompt, and OS keyring support outside

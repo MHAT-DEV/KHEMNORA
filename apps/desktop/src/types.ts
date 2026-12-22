@@ -1266,6 +1266,42 @@ export interface MemoryEvolutionRun {
   completed_at: string | null;
 }
 
+export type ComponentState =
+  | "ready"
+  | "fallback"
+  | "missing"
+  | "not_configured"
+  | "error";
+
+export interface ComponentStatus {
+  id: string;
+  name: string;
+  required: boolean;
+  status: ComponentState;
+  detail: string;
+  action: string | null;
+}
+
+export interface ComponentReport {
+  generated_at: string;
+  vault: string;
+  schema_version: number;
+  latest_schema_version: number;
+  cached: boolean;
+  fingerprint: string;
+  overall: "ready" | "degraded" | "blocked";
+  required_missing: string[];
+  components: ComponentStatus[];
+}
+
+export interface MigrationStatus {
+  current_version: number;
+  latest_version: number;
+  pending: { version: number; name: string }[];
+  database_is_newer: boolean;
+  history_gap: boolean;
+}
+
 export type MaintenanceKind =
   | "embedding"
   | "graph_associations"
@@ -1277,7 +1313,8 @@ export type MaintenanceKind =
   | "archive_recommendations"
   | "retrieval_learning"
   | "utility_recalculation"
-  | "memory_evolution";
+  | "memory_evolution"
+  | "working_memory_prune";
 
 export type MaintenanceStatus =
   | "pending"

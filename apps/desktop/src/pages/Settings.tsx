@@ -4,9 +4,11 @@ import { api } from "../api";
 import iconUrl from "../assets/khemnora-icon.svg";
 import type {
   AppConfig,
+  ComponentReport,
   DownloadProgress,
   EmbeddingInfo,
   IndexReport,
+  MigrationStatus,
   SystemDiagnostics,
   UpdateChannel,
   VaultInfo,
@@ -128,6 +130,31 @@ export default function Settings() {
 
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [components, setComponents] = useState<ComponentReport | null>(null);
+  const [componentsLoading, setComponentsLoading] = useState(false);
+  const [componentsError, setComponentsError] = useState<string | null>(null);
+  const [migration, setMigration] = useState<MigrationStatus | null>(null);
+
+  async function checkComponents(refresh: boolean) {
+    setComponentsLoading(true);
+    setComponentsError(null);
+    try {
+      const [report, migrations] = await Promise.all([
+        api.runtimeComponents(refresh),
+        api.migrationStatus(),
+      ]);
+      setComponents(report);
+      setMigration(migrations);
+    } catch (checkError) {
+      setComponentsError(String(checkError));
+    } finally {
+      setComponentsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void checkComponents(false);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -309,7 +336,7 @@ export default function Settings() {
                       <div className="about-name">KHEMNORA</div>
                       <div className="muted">{t("app.brandSub")}</div>
                       <div className="muted small">
-                        v{appVersion ?? "0.3.2"} · MIT
+                        v{appVersion ?? "0.4.0"} · MIT
                       </div>
                       <p className="muted small">
                         {t("settings.about.description")}
@@ -447,6 +474,102 @@ export default function Settings() {
                     <dt>{t("settings.vault.auditEntries")}</dt>
                     <dd>{vault.stats.audit_entries}</dd>
                   </dl>
+                </Card>
+
+                <Card title={t("settings.runtime.title")}>
+                  <p className="muted">{t("settings.runtime.description")}</p>
+                  <div className="pill-row">
+                    {components ? (
+                      <Badge tone={components.overall === "blocked" ? "bad" : undefined}>
+                        {t("settings.runtime.overall")}: {components.overall}
+                      </Badge>
+                    ) : null}
+                    {components?.cached ? (
+                      <Badge>{t("settings.runtime.cached")}</Badge>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      disabled={componentsLoading}
+                      onClick={() => void checkComponents(true)}
+                    >
+                      {componentsLoading
+                        ? t("settings.runtime.checking")
+                        : t("settings.runtime.refresh")}
+                    </Button>
+                    {components?.components.some(
+                      (component) =>
+                        component.id === "search_index" &&
+                        component.status === "missing",
+                    ) ? (
+                      <Button
+                        disabled={reindexing !== null}
+                        onClick={() => runReindex("refresh")}
+                      >
+                        {t("settings.runtime.repairIndex")}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {componentsError ? (
+                    <>
+                      <ErrorBanner message={componentsError} />
+                      <Button
+                        variant="ghost"
+                        onClick={() => void checkComponents(true)}
+                      >
+                        {t("settings.runtime.retry")}
+                      </Button>
+                    </>
+                  ) : null}
+                  {componentsLoading && !components ? (
+                    <Loading label={t("settings.runtime.checking")} />
+                  ) : null}
+                  {components ? (
+                    <ul className="list">
+                      {components.components.map((component) => (
+                        <li className="list-item" key={component.id}>
+                          <div className="pill-row">
+                            <Badge
+                              tone={
+                                component.status === "ready"
+                                  ? "good"
+                                  : component.status === "error" ||
+                                      component.status === "missing"
+                                    ? "bad"
+                                    : undefined
+                              }
+                            >
+                              {component.status}
+                            </Badge>
+                            <strong>{component.name}</strong>
+                            {component.required ? null : (
+                              <span className="muted small">
+                                {t("settings.runtime.optional")}
+                              </span>
+                            )}
+                          </div>
+                          <div className="muted small">{component.detail}</div>
+                          {component.action ? (
+                            <div className="mono small">{component.action}</div>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {migration ? (
+                    <p className="muted small">
+                      {t("settings.runtime.migration", {
+                        current: migration.current_version,
+                        latest: migration.latest_version,
+                        pending: migration.pending.length,
+                      })}
+                      {migration.database_is_newer
+                        ? ` · ${t("settings.runtime.newer")}`
+                        : ""}
+                      {migration.history_gap
+                        ? ` · ${t("settings.runtime.gap")}`
+                        : ""}
+                    </p>
+                  ) : null}
                 </Card>
 
                 <Card title={t("settings.index.title")}>
@@ -639,7 +762,7 @@ export default function Settings() {
                 <dl className="kv">
                   <dt>{t("settings.updates.currentVersion")}</dt>
                   <dd>
-                    <Badge tone="neutral">v{appVersion ?? "0.3.2"}</Badge>
+                    <Badge tone="neutral">v{appVersion ?? "0.4.0"}</Badge>
                   </dd>
                 </dl>
                 <div className="filter-row">
@@ -802,7 +925,7 @@ export default function Settings() {
                     <dt>{t("settings.vault.database")}</dt>
                     <dd className="mono">{vault.databasePath}</dd>
                     <dt>{t("health.version")}</dt>
-                    <dd>v{appVersion ?? "0.3.2"}</dd>
+                    <dd>v{appVersion ?? "0.4.0"}</dd>
                   </dl>
                 </Card>
                 <HealthPanel />

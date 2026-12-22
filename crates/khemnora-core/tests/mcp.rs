@@ -8,6 +8,7 @@ use khemnora_core::{
     NewRelationship, PermissionPolicy, Store,
 };
 use serde_json::{json, Value};
+use tempfile::TempDir;
 
 fn setup() -> McpServer {
     let mut store = Store::open_in_memory().expect("open store");
@@ -713,6 +714,7 @@ fn cognitive_tools_are_advertised_and_capability_mapped() {
         "memory_utility",
         "memory_evolution",
         "memory_insights",
+        "runtime_status",
     ] {
         assert!(names.contains(&expected), "missing tool `{expected}`");
     }
@@ -745,6 +747,7 @@ fn cognitive_tools_are_advertised_and_capability_mapped() {
     assert_eq!(capability("memory_utility"), Some(Capability::Read));
     assert_eq!(capability("memory_evolution"), Some(Capability::Update));
     assert_eq!(capability("memory_insights"), Some(Capability::Read));
+    assert_eq!(capability("runtime_status"), Some(Capability::Read));
 }
 
 #[test]
@@ -1148,6 +1151,59 @@ fn memory_intelligence_learning_utility_and_evolution_are_exposed() {
         json!({ "action": "reset", "context": "project:p1" }),
     ));
     assert_eq!(reset["contexts_reset"], 1);
+
+    let runtime = tool_ok(&call(&mut server, "runtime_status", json!({})));
+    assert!(runtime["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|component| component["id"] == "vault_database"));
+}
+
+#[test]
+fn two_mcp_servers_share_one_vault_without_lost_updates() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("vault").join("khemnora.db");
+    let mut first_store = Store::open(&path).expect("open");
+    first_store.migrate().expect("migrate");
+    let second_store = Store::open(&path).expect("second connection");
+    let mut first = McpServer::new(first_store);
+    let mut second = McpServer::new(second_store);
+
+    let created = tool_ok(&call(
+        &mut first,
+        "memory_create",
+        json!({ "kind": "semantic", "content": "shared across MCP servers" }),
+    ));
+    let id = created_id(&created);
+    let seen = tool_ok(&call(&mut second, "memory_recall", json!({ "id": id })));
+    let revision = seen["memory"]["revision"].as_i64().expect("revision");
+    let updated = tool_ok(&call(
+        &mut second,
+        "memory_update",
+        json!({
+            "id": id,
+            "content": "shared across MCP servers, updated",
+            "expected_revision": revision
+        }),
+    ));
+    assert_eq!(updated["revision"], revision + 1);
+    // The first connection has the stale revision and must not overwrite.
+    let stale = tool_err(&call(
+        &mut first,
+        "memory_update",
+        json!({
+            "id": id,
+            "content": "stale overwrite",
+            "expected_revision": revision
+        }),
+    ));
+    assert!(stale.contains("expected"), "{stale}");
+    let final_state = tool_ok(&call(&mut first, "memory_recall", json!({ "id": id })));
+    assert_eq!(
+        final_state["memory"]["content"],
+        "shared across MCP servers, updated"
+    );
 }
 
 #[test]

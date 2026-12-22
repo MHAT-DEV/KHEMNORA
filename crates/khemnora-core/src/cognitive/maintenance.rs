@@ -40,10 +40,11 @@ pub enum MaintenanceKind {
     RetrievalLearning,
     UtilityRecalculation,
     MemoryEvolution,
+    WorkingMemoryPrune,
 }
 
 impl MaintenanceKind {
-    pub const ALL: [MaintenanceKind; 11] = [
+    pub const ALL: [MaintenanceKind; 12] = [
         MaintenanceKind::Embedding,
         MaintenanceKind::GraphAssociations,
         MaintenanceKind::DuplicateScan,
@@ -55,6 +56,7 @@ impl MaintenanceKind {
         MaintenanceKind::RetrievalLearning,
         MaintenanceKind::UtilityRecalculation,
         MaintenanceKind::MemoryEvolution,
+        MaintenanceKind::WorkingMemoryPrune,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -70,6 +72,7 @@ impl MaintenanceKind {
             MaintenanceKind::RetrievalLearning => "retrieval_learning",
             MaintenanceKind::UtilityRecalculation => "utility_recalculation",
             MaintenanceKind::MemoryEvolution => "memory_evolution",
+            MaintenanceKind::WorkingMemoryPrune => "working_memory_prune",
         }
     }
 }
@@ -98,6 +101,7 @@ impl FromStr for MaintenanceKind {
             "retrieval_learning" | "learning" => Ok(MaintenanceKind::RetrievalLearning),
             "utility_recalculation" | "utility" => Ok(MaintenanceKind::UtilityRecalculation),
             "memory_evolution" | "evolution" => Ok(MaintenanceKind::MemoryEvolution),
+            "working_memory_prune" | "working_prune" => Ok(MaintenanceKind::WorkingMemoryPrune),
             other => Err(KhemnoraError::Invalid(format!(
                 "unknown maintenance kind `{other}`"
             ))),
@@ -676,7 +680,31 @@ fn run_batch(
             let decayed = store.decay_retrieval_learning(actor)?;
             let mut counters = BTreeMap::new();
             counter(&mut counters, "contexts_decayed", decayed as i64);
-            Ok(BatchOutcome::done(decayed as i64, counters, Vec::new()))
+            let guard_enabled = payload
+                .get("guard")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut notes = Vec::new();
+            if guard_enabled {
+                let settings = store.adaptive_retrieval_settings()?;
+                let guard = store.run_learning_guard(
+                    embedder,
+                    settings.guard_min_recall_delta,
+                    settings.guard_min_mrr_delta,
+                    actor,
+                )?;
+                counter(&mut counters, "guard_runs", 1);
+                counter(&mut counters, "guard_failures", i64::from(!guard.passed));
+                counter(&mut counters, "contexts_reset", guard.contexts_reset as i64);
+                notes.push(format!(
+                    "guard {}: recall@10 {:+.3}, MRR {:+.3}, action {}",
+                    if guard.passed { "passed" } else { "failed" },
+                    guard.recall_at_10_delta,
+                    guard.mrr_delta,
+                    guard.action
+                ));
+            }
+            Ok(BatchOutcome::done(decayed as i64, counters, notes))
         }
         MaintenanceKind::UtilityRecalculation => {
             let actor = payload
@@ -706,6 +734,15 @@ fn run_batch(
                 counters,
                 vec![format!("evolution run {}", run.id)],
             ))
+        }
+        MaintenanceKind::WorkingMemoryPrune => {
+            let now = now_rfc3339();
+            let expired = store.expire_working_sessions(&now)?;
+            let pruned = store.prune_working_items(None, &now)?;
+            let mut counters = BTreeMap::new();
+            counter(&mut counters, "sessions_expired", expired as i64);
+            counter(&mut counters, "items_pruned", pruned as i64);
+            Ok(BatchOutcome::done(0, counters, Vec::new()))
         }
     }
 }
@@ -1066,6 +1103,62 @@ mod tests {
         assert!(error.to_string().contains("cannot run"), "{error}");
         let stored = store.get_maintenance_task(&task.id).unwrap().unwrap();
         assert_eq!(stored.status, MaintenanceStatus::Cancelled);
+    }
+
+    #[test]
+    fn working_memory_prune_expires_sessions_and_items() {
+        use crate::cognitive::{NewWorkingItem, NewWorkingSession, WorkingItemRole};
+
+        let mut store = store();
+        let session = store
+            .create_working_session(&NewWorkingSession::new("agent"))
+            .unwrap();
+        store
+            .add_working_item(
+                &session.id,
+                &NewWorkingItem::new(WorkingItemRole::Note, "expiring note"),
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE working_sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1",
+                [&session.id],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE working_items SET expires_at = '2000-01-01T00:00:00.000Z' WHERE session_id = ?1",
+                [&session.id],
+            )
+            .unwrap();
+        let task = store
+            .create_maintenance_task(&NewMaintenanceTask::new(
+                MaintenanceKind::WorkingMemoryPrune,
+                "user",
+            ))
+            .unwrap();
+        let report = store
+            .run_maintenance_task(&task.id, "worker", &HashingEmbedder::default())
+            .unwrap();
+        assert_eq!(report.status, MaintenanceStatus::Completed);
+        assert!(
+            report.result["counters"]["sessions_expired"]
+                .as_i64()
+                .unwrap()
+                >= 1
+        );
+        assert!(report.result["counters"]["items_pruned"].as_i64().unwrap() >= 1);
+        let session = store.get_working_session(&session.id).unwrap().unwrap();
+        assert_eq!(
+            session.status,
+            crate::cognitive::WorkingSessionStatus::Expired
+        );
+        assert!(store
+            .list_working_items(&session.id, false, 10)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

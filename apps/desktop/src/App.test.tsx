@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Stats, VaultInfo } from "./types";
 import App from "./App";
@@ -13,6 +13,8 @@ const apiMock = vi.hoisted(() => ({
   listMemories: vi.fn(),
   listDocuments: vi.fn(),
   search: vi.fn(),
+  runtimeComponents: vi.fn(),
+  migrationStatus: vi.fn(),
   checkUpdate: vi.fn(),
 }));
 
@@ -52,6 +54,24 @@ describe("App", () => {
     apiMock.listAudit.mockResolvedValue([]);
     apiMock.listMemories.mockResolvedValue([]);
     apiMock.listDocuments.mockResolvedValue([]);
+    apiMock.runtimeComponents.mockResolvedValue({
+      generated_at: "2026-01-01T00:00:00.000Z",
+      vault: vault.vaultDir,
+      schema_version: 11,
+      latest_schema_version: 11,
+      cached: false,
+      fingerprint: "test",
+      overall: "ready",
+      required_missing: [],
+      components: [],
+    });
+    apiMock.migrationStatus.mockResolvedValue({
+      current_version: 11,
+      latest_version: 11,
+      pending: [],
+      database_is_newer: false,
+      history_gap: false,
+    });
     apiMock.checkUpdate.mockResolvedValue({
       currentVersion: "0.1.0",
       channel: "stable",
@@ -96,5 +116,22 @@ describe("App", () => {
 
     expect(await screen.findByText("Vault unavailable")).toBeInTheDocument();
     expect(screen.getByText("vault not configured")).toBeInTheDocument();
+  });
+
+  it("shows initialization progress while the vault opens", async () => {
+    let release: (value: VaultInfo) => void = () => {};
+    apiMock.openVault.mockReturnValue(
+      new Promise<VaultInfo>((resolve) => {
+        release = resolve;
+      }),
+    );
+    render(<App />);
+
+    expect(await screen.findByText("Open vault")).toBeInTheDocument();
+    expect(screen.getByText("Check runtime components")).toBeInTheDocument();
+    release(vault);
+    await waitFor(() =>
+      expect(screen.queryByText("Open vault")).not.toBeInTheDocument(),
+    );
   });
 });
