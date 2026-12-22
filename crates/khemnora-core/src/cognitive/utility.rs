@@ -521,6 +521,17 @@ impl Store {
         let memory = self
             .get_memory(memory_id)?
             .ok_or_else(|| KhemnoraError::NotFound(format!("memory {memory_id}")))?;
+        self.compute_memory_utility_for(&memory, now)
+    }
+
+    /// Same calculation for a memory the caller already loaded, so retrieval
+    /// does not re-read every hit just to score it.
+    pub(crate) fn compute_memory_utility_for(
+        &self,
+        memory: &crate::models::Memory,
+        now: &str,
+    ) -> Result<MemoryUtilityEstimate> {
+        let memory_id = memory.id.as_str();
         let stats = self.retrieval_context_stats(memory_id)?;
         let positive: i64 = stats.iter().map(|stat| stat.positive).sum();
         let negative: i64 = stats.iter().map(|stat| stat.negative).sum();
@@ -538,7 +549,7 @@ impl Store {
             .unwrap_or_else(|| memory.updated_at.clone());
         let days = days_since(&last_signal, now);
         let recovered = (-days / UTILITY_HALF_LIFE_DAYS * std::f64::consts::LN_2).exp();
-        let temporal_decay = match temporal_state(&memory, now) {
+        let temporal_decay = match temporal_state(memory, now) {
             TemporalState::Active => {
                 (UTILITY_DECAY_FLOOR + (1.0 - UTILITY_DECAY_FLOOR) * recovered).clamp(0.0, 1.0)
             }

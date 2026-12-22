@@ -1,7 +1,7 @@
-# KHEMNORA 0.4.0 - Known Limitations
+# KHEMNORA 0.4.1 - Known Limitations
 
-Honest limits of the 0.4.0 release (schema version 11; no schema change from
-0.3.2), observed or documented in this repository as of 2026-12-22. The desktop
+Honest limits of the 0.4.1 release (schema version 11; no schema change from
+0.4.0), observed or documented in this repository as of 2026-12-22. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
@@ -345,3 +345,21 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - Large-vault behavior is measured by the scale harness at 1K/10K/100K/1M.
   Actual outcomes are recorded in `PHASE9.md` and `PHASE10.md`; no number is
   extrapolated to a size that did not run.
+
+## Maintenance release (0.4.1)
+
+- Retrieval speedups were measured on this repository's Windows machine with
+  the hashing embedder. At 10K the dense channel is dominated by SQLite page
+  reads, so the plain-search gain is smaller than the rerank and cognitive
+  retrieval gains.
+- The desktop stops its supervised MCP server on a clean exit. A crash or a
+  forced kill of the desktop can still leave the child process running until
+  it exits on its own.
+- The vault recovery view can retry but cannot repair a corrupt vault, unlock
+  with a recovery key or change configuration; those remain CLI-first.
+- First-run guidance is a card on the Home page, not a multi-step wizard.
+- Discard protection covers the memory add and edit dialogs; other forms keep
+  their existing confirmation behavior.
+- Contrast was checked by computing WCAG ratios from the theme tokens, not by
+  an automated accessibility audit; screen-reader behavior is still unaudited
+  with NVDA or Narrator.

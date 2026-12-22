@@ -179,3 +179,68 @@ pub fn decode_vector(bytes: &[u8]) -> Vec<f32> {
     }
     vector
 }
+
+/// Cosine similarity for one fixed query against many candidates.
+///
+/// The query norm is computed once. Each candidate then accumulates only the
+/// dot product and its own norm, in the same order as
+/// [`cosine_similarity`], so the result is identical.
+pub struct CosineScorer<'a> {
+    query: &'a [f32],
+    query_squared_norm: f64,
+}
+
+impl<'a> CosineScorer<'a> {
+    pub fn new(query: &'a [f32]) -> Self {
+        let query_squared_norm = query
+            .iter()
+            .map(|value| f64::from(*value) * f64::from(*value))
+            .sum();
+        Self {
+            query,
+            query_squared_norm,
+        }
+    }
+
+    pub fn similarity(&self, candidate: &[f32]) -> f64 {
+        if self.query.len() != candidate.len() || self.query.is_empty() {
+            return 0.0;
+        }
+        let mut dot = 0.0f64;
+        let mut candidate_squared_norm = 0.0f64;
+        for (query, candidate) in self.query.iter().zip(candidate) {
+            dot += f64::from(*query) * f64::from(*candidate);
+            candidate_squared_norm += f64::from(*candidate) * f64::from(*candidate);
+        }
+        self.finish(dot, candidate_squared_norm)
+    }
+
+    /// Score a candidate stored as little-endian f32 bytes without decoding it
+    /// into a temporary buffer. Trailing partial bytes are ignored, so a byte
+    /// length that is not a whole number of query dimensions returns 0.
+    ///
+    /// The arithmetic is the same operations in the same order as decoding
+    /// with [`decode_vector`] and calling [`Self::similarity`].
+    // `as_chunks` needs a newer Rust than the declared 1.80 minimum.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    pub fn similarity_le_bytes(&self, candidate: &[u8]) -> f64 {
+        if self.query.is_empty() || candidate.len() / 4 != self.query.len() {
+            return 0.0;
+        }
+        let mut dot = 0.0f64;
+        let mut candidate_squared_norm = 0.0f64;
+        for (query, chunk) in self.query.iter().zip(candidate.chunks_exact(4)) {
+            let candidate = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            dot += f64::from(*query) * f64::from(candidate);
+            candidate_squared_norm += f64::from(candidate) * f64::from(candidate);
+        }
+        self.finish(dot, candidate_squared_norm)
+    }
+
+    fn finish(&self, dot: f64, candidate_squared_norm: f64) -> f64 {
+        if self.query_squared_norm <= f64::EPSILON || candidate_squared_norm <= f64::EPSILON {
+            return 0.0;
+        }
+        dot / (self.query_squared_norm.sqrt() * candidate_squared_norm.sqrt())
+    }
+}

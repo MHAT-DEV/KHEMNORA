@@ -185,6 +185,46 @@ English cases were unchanged. No improvement is claimed for the one remaining
 cross-lingual miss ("Thai language spaces" in English): the hashing embedder
 cannot translate, and a multilingual model is optional.
 
+## 0.4.1 performance and lifecycle
+
+Measured on the same Windows machine (x86_64, 56 logical CPUs, 63 GiB RAM) with
+the hashing embedder. The 1K numbers come from the Phase 7 performance harness
+with `KHEMNORA_RETRIEVAL_PROFILE=1`; the 10K numbers come from the Phase 9 scale
+harness with its default parameters. Both versions ran on the same machine and
+the same synthetic data shape.
+
+| Measurement | 0.4.0 | 0.4.1 |
+| --- | --- | --- |
+| Dense scoring, 350 candidates (1K) | 1.46 ms | 1.31 ms |
+| Dense scoring, 318 candidates (1K) | 1.58 ms | 1.28 ms |
+| Dense scoring, 250 candidates (1K) | 1.17 ms | 1.01 ms |
+| Materialize, rerank query (1K) | 11.5-13.7 ms | 2.1-2.8 ms |
+| Cognitive retrieve, 10 hits (1K) | 15.3-15.9 ms | 8.6 ms |
+| Usage and learning writes (1K) | 8.6 ms | 2.4 ms |
+| Per-hit signal reads (1K) | 2.9 ms | 1.9 ms |
+| Search p50, 10K | 14.9 ms | 15.8 ms |
+| Search p95, 10K | 25.0 ms | 26.8 ms |
+| Rerank p50, 10K | 31.4 ms | 20.2 ms |
+| Quality Recall@10 / MRR, 10K | 0.95 / 0.95 | 0.95 / 0.95 |
+| Insert throughput, 10K | 546/s | 528/s |
+
+What changed:
+
+- cosine scoring computes the query norm once and scores the stored blob
+  directly, without copying or decoding it into a temporary vector;
+- retrieval materialization loads memories, tags and sources in batches instead
+  of two or three queries per fused candidate;
+- usage and learning writes run in one immediate transaction with cached
+  statements, and utility scoring reuses the already-loaded hit.
+
+What did not improve: plain 10K search is dominated by FTS5 ranking and SQLite
+page reads. The p50/p95 differences between runs are within noise, and no
+improvement is claimed there. Insert throughput and the isolated dense scan also
+vary between runs on this machine. Quality is unchanged.
+
+Lifecycle: the desktop now stops its supervised MCP server child process on a
+clean exit. A crash or forced kill of the desktop can still orphan the child.
+
 ## Not qualified
 
 - No multi-hour or multi-day soak test was run. The stress tests above are

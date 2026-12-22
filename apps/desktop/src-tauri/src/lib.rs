@@ -849,6 +849,11 @@ pub fn run() {
             if let Some(store) = app_handle.try_state::<window_state::WindowStateStore>() {
                 store.flush();
             }
+            // The supervised MCP server is a child process: it does not exit
+            // with the desktop on its own.
+            if let Some(service) = app_handle.try_state::<McpService>() {
+                let _ = service.stop();
+            }
         }
         _ => {}
     });

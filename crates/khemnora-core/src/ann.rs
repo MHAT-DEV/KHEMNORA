@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Store;
-use crate::embedding::{cosine_similarity, decode_vector, l2_normalize, Embedder};
+use crate::embedding::{decode_vector, l2_normalize, CosineScorer, Embedder};
 use crate::error::{KhemnoraError, Result};
 use crate::now_rfc3339;
 
@@ -756,17 +756,12 @@ pub fn search(
     let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
     let mut entries = Vec::new();
     let mut scanned = 0usize;
+    let scorer = CosineScorer::new(&query_vector);
     while let Some(row) = rows.next()? {
-        let memory_id: String = row.get(0)?;
-        let blob: Vec<u8> = row.get(1)?;
         scanned += 1;
-        let vector = decode_vector(&blob);
-        if vector.len() != query_vector.len() {
-            continue;
-        }
-        let similarity = cosine_similarity(&query_vector, &vector);
+        let similarity = scorer.similarity_le_bytes(crate::db::blob_column(row, 1)?);
         if similarity > 0.0 {
-            entries.push((memory_id, similarity));
+            entries.push((row.get::<_, String>(0)?, similarity));
         }
     }
     entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

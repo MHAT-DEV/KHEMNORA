@@ -72,6 +72,9 @@ export const redesign = {
   // Knowledge workflow.
   "memories.capture": "Add knowledge",
   "memories.captureTitle": "Add knowledge",
+  "memories.discardTitle": "Discard unsaved changes?",
+  "memories.discardDescription": "What you typed in this window will be lost.",
+  "memories.discardConfirm": "Discard",
   "memories.captureDescription":
     "Write what you want to remember. Everything else is optional.",
   "memories.contentPlaceholder":

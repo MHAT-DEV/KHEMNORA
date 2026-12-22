@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NavigationProvider } from "../components/navigation";
 import type { AuditEntry, IndexReport, Stats } from "../types";
 import Dashboard from "./Dashboard";
 
@@ -54,6 +55,25 @@ describe("Dashboard", () => {
     expect(screen.getByText("Documents")).toBeInTheDocument();
     expect(screen.getByText("memory.created")).toBeInTheDocument();
     expect(screen.getByText("user")).toBeInTheDocument();
+    // A vault with content does not get the first-run card.
+    expect(screen.queryByText("Start your knowledge space")).not.toBeInTheDocument();
+  });
+
+  it("offers a first-run path in an empty vault", async () => {
+    apiMock.stats.mockResolvedValue({ ...stats, memories_active: 0, documents: 0 });
+    apiMock.listAudit.mockResolvedValue([]);
+    const navigate = vi.fn();
+    render(
+      <NavigationProvider value={{ activeId: "dashboard", navigate }}>
+        <Dashboard />
+      </NavigationProvider>,
+    );
+
+    expect(await screen.findByText("Start your knowledge space")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Find memories" }));
+    expect(navigate).toHaveBeenCalledWith("knowledge");
+    fireEvent.click(screen.getByRole("button", { name: "Run a search" }));
+    expect(navigate).toHaveBeenCalledWith("search");
   });
 
   it("runs a reindex and shows the returned report", async () => {

@@ -6,8 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::db::{read_memory, Store};
-use crate::embedding::{cosine_similarity, decode_vector, Embedder};
+use crate::db::{memory_sources_for, read_memories, Store};
+use crate::embedding::{CosineScorer, Embedder};
 use crate::error::Result;
 use crate::models::{Memory, MemoryKind, MemorySource, VerificationStatus};
 
@@ -472,20 +472,28 @@ impl Store {
         }
 
         // 7-9. Materialize hits, rerank when asked, attach sources.
+        // Reranking inspects every fused candidate, so rows are loaded in
+        // batches rather than one query per id.
+        let ids: Vec<String> = ranked
+            .iter()
+            .map(|(memory_id, _)| memory_id.clone())
+            .collect();
+        let mut loaded = read_memories(&self.conn, &ids)?;
+        let mut sources_by_memory = if query.include_sources {
+            memory_sources_for(&self.conn, &ids)?
+        } else {
+            HashMap::new()
+        };
         let mut hits = Vec::new();
         for (memory_id, entry) in ranked {
-            let Some(memory) = read_memory(&self.conn, &memory_id)? else {
+            let Some(memory) = loaded.remove(&memory_id) else {
                 continue;
             };
             let mut score = normalize(entry.score);
             if query.rerank {
                 score = (score * trust_factor(&memory)).clamp(0.0, 1.0);
             }
-            let sources = if query.include_sources {
-                self.memory_sources(&memory_id)?
-            } else {
-                Vec::new()
-            };
+            let sources = sources_by_memory.remove(&memory_id).unwrap_or_default();
             hits.push(RetrievalHit {
                 memory,
                 score,
@@ -734,31 +742,31 @@ impl Store {
         }
         let temp_us = mark.elapsed().as_micros();
         mark = std::time::Instant::now();
-        let mut stmt = self.conn.prepare(
-            "SELECT e.memory_id, e.dim, e.vector FROM retrieval_candidates_tmp c \
+        let vector_sql = "SELECT e.memory_id, e.dim, e.vector FROM retrieval_candidates_tmp c \
              CROSS JOIN memory_embeddings e \
-             WHERE e.memory_id = c.id AND e.model = ?1",
-        )?;
-        let rows = stmt.query_map(params![embedder.model_id()], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })?;
+             WHERE e.memory_id = c.id AND e.model = ?1";
+        if profile {
+            let mut plan_stmt = self
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {vector_sql}"))?;
+            let plan: Vec<String> = plan_stmt
+                .query_map(params![embedder.model_id()], |row| row.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            eprintln!("vector plan: {plan:?}");
+        }
+        let mut stmt = self.conn.prepare(vector_sql)?;
+        let mut rows = stmt.query(params![embedder.model_id()])?;
+        let scorer = CosineScorer::new(&query_vector);
         let mut entries = Vec::new();
-        for row in rows {
-            let (memory_id, dim, blob) = row?;
+        while let Some(row) = rows.next()? {
+            let dim: i64 = row.get(1)?;
             if dim.max(0) as usize != query_vector.len() {
                 continue;
             }
-            let stored = decode_vector(&blob);
-            if stored.len() != query_vector.len() {
-                continue;
-            }
-            let similarity = cosine_similarity(&query_vector, &stored);
+            // Borrow the blob from SQLite and score it without a copy.
+            let similarity = scorer.similarity_le_bytes(crate::db::blob_column(row, 2)?);
             if similarity > 0.0 && similarity >= floor {
-                entries.push((memory_id, similarity));
+                entries.push((row.get::<_, String>(0)?, similarity));
             }
         }
         entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

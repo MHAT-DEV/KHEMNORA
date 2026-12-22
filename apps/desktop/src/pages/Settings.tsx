@@ -336,7 +336,7 @@ export default function Settings() {
                       <div className="about-name">KHEMNORA</div>
                       <div className="muted">{t("app.brandSub")}</div>
                       <div className="muted small">
-                        v{appVersion ?? "0.4.0"} · MIT
+                        v{appVersion ?? "0.4.1"} · MIT
                       </div>
                       <p className="muted small">
                         {t("settings.about.description")}
@@ -762,7 +762,7 @@ export default function Settings() {
                 <dl className="kv">
                   <dt>{t("settings.updates.currentVersion")}</dt>
                   <dd>
-                    <Badge tone="neutral">v{appVersion ?? "0.4.0"}</Badge>
+                    <Badge tone="neutral">v{appVersion ?? "0.4.1"}</Badge>
                   </dd>
                 </dl>
                 <div className="filter-row">
@@ -925,7 +925,7 @@ export default function Settings() {
                     <dt>{t("settings.vault.database")}</dt>
                     <dd className="mono">{vault.databasePath}</dd>
                     <dt>{t("health.version")}</dt>
-                    <dd>v{appVersion ?? "0.4.0"}</dd>
+                    <dd>v{appVersion ?? "0.4.1"}</dd>
                   </dl>
                 </Card>
                 <HealthPanel />

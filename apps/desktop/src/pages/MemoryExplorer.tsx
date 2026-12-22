@@ -273,6 +273,10 @@ export default function MemoryExplorer() {
   const [editOpen, setEditOpen] = useState(false);
   const [editDraft, setEditDraft] = useState<MemoryDraft>(EMPTY_DRAFT);
   const [editBaseRevision, setEditBaseRevision] = useState(0);
+  // Drafts as opened, so closing a dialog can tell a real edit from a no-op.
+  const [createBaseline, setCreateBaseline] = useState<MemoryDraft>(EMPTY_DRAFT);
+  const [editBaseline, setEditBaseline] = useState<MemoryDraft>(EMPTY_DRAFT);
+  const [discard, setDiscard] = useState<"create" | "edit" | null>(null);
   const [hasConflict, setHasConflict] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
@@ -377,6 +381,7 @@ export default function MemoryExplorer() {
 
   function openCreate() {
     setCreateDraft(EMPTY_DRAFT);
+    setCreateBaseline(EMPTY_DRAFT);
     setFormError(null);
     setCreateOpen(true);
   }
@@ -384,7 +389,7 @@ export default function MemoryExplorer() {
   function openEdit() {
     if (!detail) return;
     const memory = detail.memory;
-    setEditDraft({
+    const draft: MemoryDraft = {
       kind: memory.kind,
       content: memory.content,
       abstraction: memory.abstraction ?? "",
@@ -394,11 +399,32 @@ export default function MemoryExplorer() {
       verification: memory.verification,
       importance: String(memory.importance),
       note: "",
-    });
+    };
+    setEditDraft(draft);
+    setEditBaseline(draft);
     setEditBaseRevision(memory.revision);
     setHasConflict(false);
     setFormError(null);
     setEditOpen(true);
+  }
+
+  /** Close only when nothing was typed; otherwise ask before losing it. */
+  function requestCloseCreate() {
+    if (busy !== null) return;
+    if (JSON.stringify(createDraft) !== JSON.stringify(createBaseline)) {
+      setDiscard("create");
+      return;
+    }
+    setCreateOpen(false);
+  }
+
+  function requestCloseEdit() {
+    if (busy !== null) return;
+    if (JSON.stringify(editDraft) !== JSON.stringify(editBaseline)) {
+      setDiscard("edit");
+      return;
+    }
+    setEditOpen(false);
   }
 
   /** Shared by the form and the restart guard: persists the open draft. */
@@ -965,13 +991,13 @@ export default function MemoryExplorer() {
         open={createOpen}
         title={t("memories.captureTitle")}
         description={t("memories.captureDescription")}
-        onClose={() => setCreateOpen(false)}
+        onClose={requestCloseCreate}
         busy={busy === "create"}
         footer={
           <>
             <Button
               variant="ghost"
-              onClick={() => setCreateOpen(false)}
+              onClick={requestCloseCreate}
               disabled={busy !== null}
             >
               {t("common.cancel")}
@@ -1003,14 +1029,14 @@ export default function MemoryExplorer() {
         open={editOpen}
         title={t("memories.editTitle")}
         description={t("memories.editDescription")}
-        onClose={() => setEditOpen(false)}
+        onClose={requestCloseEdit}
         busy={busy === "update"}
         size="large"
         footer={
           <>
             <Button
               variant="ghost"
-              onClick={() => setEditOpen(false)}
+              onClick={requestCloseEdit}
               disabled={busy !== null}
             >
               {t("common.cancel")}
@@ -1070,6 +1096,23 @@ export default function MemoryExplorer() {
         busy={busy === "delete"}
         onCancel={() => setConfirm(null)}
         onConfirm={() => void deleteSelected()}
+      />
+
+      <ConfirmDialog
+        open={discard !== null}
+        title={t("memories.discardTitle")}
+        description={t("memories.discardDescription")}
+        confirmLabel={t("memories.discardConfirm")}
+        onCancel={() => setDiscard(null)}
+        onConfirm={() => {
+          if (discard === "create") {
+            setCreateOpen(false);
+            setCreateDraft(EMPTY_DRAFT);
+          } else if (discard === "edit") {
+            setEditOpen(false);
+          }
+          setDiscard(null);
+        }}
       />
     </>
   );

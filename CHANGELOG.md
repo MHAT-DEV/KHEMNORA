@@ -4,6 +4,48 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.1] - 2026-12-22
+
+Maintenance release: faster retrieval, safer process lifecycle and a clearer
+desktop. Schema stays v11; 0.4.0 vaults open unchanged.
+
+### Performance
+
+- Dense vector scoring decodes straight from SQLite's blob and computes the
+  query norm once per search instead of once per candidate. At 1K memories the
+  scoring stage fell from 0.6-1.6 ms to 0.5-1.2 ms per search.
+- Hybrid materialization batches memories, tags and sources instead of running
+  two or three queries per fused candidate. The rerank path fell from 11-13 ms
+  to about 2.5 ms per search at 1K memories.
+- Cognitive retrieval records usage and learning features in one immediate
+  transaction with cached statements, and reuses the loaded hit for utility
+  scoring. Usage recording fell from 8.6 ms to 2.4 ms and a 10-hit cognitive
+  retrieve from 15.3 ms to 8.6 ms at 1K memories.
+
+### Stability
+
+- The desktop stops its supervised MCP server process on exit instead of
+  leaving the child running.
+- Cognitive usage writes are atomic: a failure no longer leaves a partially
+  recorded retrieval.
+
+### Desktop
+
+- A vault that cannot be opened shows a dedicated recovery view with retry and
+  technical details instead of an empty workspace.
+- The start screen shows elapsed time on slow starts, and loading regions are
+  announced to screen readers.
+- An empty vault shows a first-run card that leads to Knowledge or Search.
+- Add and edit dialogs ask before discarding typed changes.
+- The application reopens on the last visited page.
+
+### Notes
+
+- No schema change and no new dependency.
+- Measurements are from this repository's Windows machine with the hashing
+  embedder; latency is machine-dependent and the Thai/English corpus remains
+  small.
+
 ## [0.4.0] - 2026-12-22
 
 Reliability release: concurrent access, runtime stability, Thai retrieval,

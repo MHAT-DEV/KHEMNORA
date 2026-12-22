@@ -156,6 +156,20 @@ export default function Dashboard() {
         </div>
       ) : null}
 
+      {stats && stats.memories_active === 0 && stats.documents === 0 ? (
+        <Card title={t("dashboard.firstRun.title")}>
+          <p className="muted">{t("dashboard.firstRun.description")}</p>
+          <div className="row-actions">
+            <Button onClick={() => navigate("knowledge")}>
+              {t("dashboard.quick.findMemories.title")}
+            </Button>
+            <Button variant="ghost" onClick={() => navigate("search")}>
+              {t("dashboard.quick.runSearch.title")}
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
       <div className="grid grid-2">
         <Card
           title={t("dashboard.index.title")}

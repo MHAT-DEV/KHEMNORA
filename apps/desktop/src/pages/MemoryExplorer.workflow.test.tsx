@@ -143,6 +143,44 @@ describe("MemoryExplorer workflows", () => {
     );
   });
 
+  it("asks before discarding a typed draft and keeps it on request", async () => {
+    renderExplorer();
+    await screen.findByText(memory.content);
+    fireEvent.click(screen.getByRole("button", { name: "Add knowledge" }));
+    fireEvent.change(screen.getByLabelText("Content"), {
+      target: { value: "Draft that would be lost" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const prompt = await screen.findByRole("dialog", {
+      name: "Discard unsaved changes?",
+    });
+    fireEvent.click(within(prompt).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Content")).toHaveValue("Draft that would be lost");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const again = await screen.findByRole("dialog", {
+      name: "Discard unsaved changes?",
+    });
+    fireEvent.click(within(again).getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Content")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("closes a clean draft without asking", async () => {
+    renderExplorer();
+    await screen.findByText(memory.content);
+    fireEvent.click(screen.getByRole("button", { name: "Add knowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Content")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Discard unsaved changes?" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("requires confirmation before a permanent delete", async () => {
     renderExplorer();
     fireEvent.click(await screen.findByText(memory.content));

@@ -130,5 +130,9 @@ export function ErrorBanner({ message }: { message: string }) {
 
 export function Loading({ label }: { label?: string }) {
   const { t } = useI18n();
-  return <div className="loading">{label ?? t("common.loading")}</div>;
+  return (
+    <div className="loading" role="status" aria-live="polite">
+      {label ?? t("common.loading")}
+    </div>
+  );
 }

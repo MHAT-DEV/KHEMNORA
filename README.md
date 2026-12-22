@@ -540,8 +540,11 @@ per-context multipliers, utility estimates and a Thai/English evaluation
 harness ([`docs/SELF_LEARNING.md`](docs/SELF_LEARNING.md)).
 0.4.0 hardens concurrency, migration, startup diagnostics, learning guards and
 Thai retrieval ([`docs/RELIABILITY.md`](docs/RELIABILITY.md)).
+0.4.1 is a maintenance release: measured retrieval and cognitive-retrieval
+speedups, a desktop vault-recovery view, first-run guidance, discard protection
+and MCP child-process cleanup on exit ([`CHANGELOG.md`](CHANGELOG.md)).
 
-0.4.0 is a reliability release: optimistic concurrent updates, migration
+0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning
 regression guards, Thai query-window retrieval and bounded concurrency/stress
 tests ([`docs/RELIABILITY.md`](docs/RELIABILITY.md)).

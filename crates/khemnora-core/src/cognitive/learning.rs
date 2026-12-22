@@ -666,64 +666,14 @@ impl Store {
         co_retrieved: &[String],
         now: &str,
     ) -> Result<()> {
-        let existing: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT feature_sums_json FROM retrieval_context_stats \
-                 WHERE context_key = ?1 AND memory_id = ?2",
-                params![context_key, memory_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mut sums: BTreeMap<String, f64> = existing
-            .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or_default();
-        for (name, value) in features.as_map() {
-            *sums.entry(name).or_insert(0.0) += value;
-        }
-        let sums = serde_json::to_string(&sums)?;
-        self.conn.execute(
-            "INSERT INTO retrieval_context_stats \
-             (context_key, memory_id, retrievals, feature_sums_json, last_retrieved_at, updated_at) \
-             VALUES (?1, ?2, 1, ?3, ?4, ?4) \
-             ON CONFLICT(context_key, memory_id) DO UPDATE SET \
-               retrievals = retrieval_context_stats.retrievals + 1, \
-               feature_sums_json = excluded.feature_sums_json, \
-               last_retrieved_at = excluded.last_retrieved_at, \
-               updated_at = excluded.updated_at",
-            params![context_key, memory_id, sums, now],
-        )?;
-
-        let mut ids: Vec<String> = co_retrieved.to_vec();
-        ids.push(memory_id.to_string());
-        ids.retain(|id| !id.trim().is_empty());
-        ids.sort();
-        ids.dedup();
-        ids.truncate(MAX_COOCCURRENCE_HITS);
-        for i in 0..ids.len() {
-            for j in (i + 1)..ids.len() {
-                let (a, b) = if ids[i] < ids[j] {
-                    (&ids[i], &ids[j])
-                } else {
-                    (&ids[j], &ids[i])
-                };
-                self.conn.execute(
-                    "INSERT INTO retrieval_cooccurrence (context_key, memory_a, memory_b, count, last_at) \
-                     VALUES (?1, ?2, ?3, 1, ?4) \
-                     ON CONFLICT(context_key, memory_a, memory_b) DO UPDATE SET \
-                       count = retrieval_cooccurrence.count + 1, last_at = excluded.last_at",
-                    params![context_key, a, b, now],
-                )?;
-            }
-        }
-        self.conn.execute(
-            "DELETE FROM retrieval_cooccurrence WHERE context_key = ?1 AND rowid NOT IN \
-             (SELECT rowid FROM retrieval_cooccurrence WHERE context_key = ?1 \
-              ORDER BY count DESC, last_at DESC LIMIT ?2)",
-            params![context_key, MAX_COOCCURRENCE_PAIRS],
-        )?;
-        Ok(())
+        record_retrieval_features(
+            &self.conn,
+            context_key,
+            memory_id,
+            features,
+            co_retrieved,
+            now,
+        )
     }
 
     /// Aggregate stats for one memory, strongest context first.
@@ -1218,6 +1168,77 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Connection-scoped form of [`Store::record_retrieval_features`], so a
+/// caller recording several hits can run them in one transaction.
+pub(crate) fn record_retrieval_features(
+    conn: &rusqlite::Connection,
+    context_key: &str,
+    memory_id: &str,
+    features: &RetrievalFeatureVector,
+    co_retrieved: &[String],
+    now: &str,
+) -> Result<()> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT feature_sums_json FROM retrieval_context_stats \
+             WHERE context_key = ?1 AND memory_id = ?2",
+            params![context_key, memory_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut sums: BTreeMap<String, f64> = existing
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    for (name, value) in features.as_map() {
+        *sums.entry(name).or_insert(0.0) += value;
+    }
+    let sums = serde_json::to_string(&sums)?;
+    // The statement cache keeps the SQL text parsed across the hundreds of
+    // writes one retrieval performs.
+    conn.prepare_cached(
+        "INSERT INTO retrieval_context_stats \
+         (context_key, memory_id, retrievals, feature_sums_json, last_retrieved_at, updated_at) \
+         VALUES (?1, ?2, 1, ?3, ?4, ?4) \
+         ON CONFLICT(context_key, memory_id) DO UPDATE SET \
+           retrievals = retrieval_context_stats.retrievals + 1, \
+           feature_sums_json = excluded.feature_sums_json, \
+           last_retrieved_at = excluded.last_retrieved_at, \
+           updated_at = excluded.updated_at",
+    )?
+    .execute(params![context_key, memory_id, sums, now])?;
+
+    let mut ids: Vec<String> = co_retrieved.to_vec();
+    ids.push(memory_id.to_string());
+    ids.retain(|id| !id.trim().is_empty());
+    ids.sort();
+    ids.dedup();
+    ids.truncate(MAX_COOCCURRENCE_HITS);
+    for i in 0..ids.len() {
+        for j in (i + 1)..ids.len() {
+            let (a, b) = if ids[i] < ids[j] {
+                (&ids[i], &ids[j])
+            } else {
+                (&ids[j], &ids[i])
+            };
+            conn.prepare_cached(
+                "INSERT INTO retrieval_cooccurrence (context_key, memory_a, memory_b, count, last_at) \
+                 VALUES (?1, ?2, ?3, 1, ?4) \
+                 ON CONFLICT(context_key, memory_a, memory_b) DO UPDATE SET \
+                   count = retrieval_cooccurrence.count + 1, last_at = excluded.last_at",
+            )?
+            .execute(params![context_key, a, b, now])?;
+        }
+    }
+    conn.prepare_cached(
+        "DELETE FROM retrieval_cooccurrence WHERE context_key = ?1 AND rowid NOT IN \
+         (SELECT rowid FROM retrieval_cooccurrence WHERE context_key = ?1 \
+          ORDER BY count DESC, last_at DESC LIMIT ?2)",
+    )?
+    .execute(params![context_key, MAX_COOCCURRENCE_PAIRS])?;
+    Ok(())
 }
 
 #[cfg(test)]

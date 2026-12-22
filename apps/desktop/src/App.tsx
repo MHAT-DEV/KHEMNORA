@@ -5,6 +5,7 @@ import { NavigationProvider } from "./components/navigation";
 import { RestartGuard } from "./components/RestartGuard";
 import { Titlebar } from "./components/Titlebar";
 import { ToastProvider } from "./components/Toast";
+import { VaultRecovery } from "./components/VaultRecovery";
 import { VaultSync } from "./components/VaultSync";
 import { appEvents, useEventVersion } from "./events";
 import { LanguageProvider, useI18n } from "./i18n";
@@ -80,6 +81,7 @@ function vaultName(path: string): string {
 }
 
 const SIDEBAR_STORAGE_KEY = "khemnora.sidebar";
+const PAGE_STORAGE_KEY = "khemnora.page";
 
 function storedCompact(): boolean {
   try {
@@ -87,6 +89,17 @@ function storedCompact(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Reopen on the last page, but never on a page this build no longer has. */
+function storedPage(): string {
+  try {
+    const value = window.localStorage.getItem(PAGE_STORAGE_KEY);
+    if (value && navigation.some((item) => item.id === value)) return value;
+  } catch {
+    // Storage can be unavailable; the default page still works.
+  }
+  return "dashboard";
 }
 
 export default function App() {
@@ -109,7 +122,7 @@ function AppShell() {
   const { t } = useI18n();
   const { available } = useUpdates();
   const { resolved } = useTheme();
-  const [activeId, setActiveId] = useState<string>("dashboard");
+  const [activeId, setActiveId] = useState<string>(storedPage);
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultLoading, setVaultLoading] = useState(true);
@@ -118,6 +131,14 @@ function AppShell() {
   const [componentsError, setComponentsError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [compact, setCompact] = useState(storedCompact);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PAGE_STORAGE_KEY, activeId);
+    } catch {
+      // The page still works for this session.
+    }
+  }, [activeId]);
 
   function toggleCompact() {
     setCompact((current) => {
@@ -184,6 +205,21 @@ function AppShell() {
   const booting =
     (vaultLoading && !vault && !vaultError) ||
     Boolean(vault && componentsLoading && !components && !componentsError);
+  const vaultFailed = !vault && vaultError !== null;
+
+  // A long model load or a slow disk should not look like a frozen window.
+  const [bootSeconds, setBootSeconds] = useState(0);
+  useEffect(() => {
+    if (!booting) {
+      setBootSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setBootSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [booting]);
 
   useEffect(() => {
     appEvents.setVault(vault?.vaultDir);
@@ -234,6 +270,13 @@ function AppShell() {
           menuOpen={menuOpen}
         />
         <RestartGuard />
+        {vaultFailed ? (
+          <VaultRecovery
+            error={vaultError ?? ""}
+            retrying={vaultLoading}
+            onRetry={() => void loadVault()}
+          />
+        ) : (
         <div className={`app-shell${compact ? " compact" : ""}`}>
         {booting ? (
           <div className="splash" role="status" aria-live="polite">
@@ -267,6 +310,11 @@ function AppShell() {
                 ? t("shell.openingVault")
                 : t("shell.checkingComponents")}
             </div>
+            {bootSeconds >= 3 ? (
+              <div className="splash-status">
+                {t("shell.startingSeconds", { seconds: bootSeconds })}
+              </div>
+            ) : null}
           </div>
         ) : null}
         <aside className={`sidebar${menuOpen ? " open" : ""}`}>
@@ -393,6 +441,7 @@ function AppShell() {
           </div>
         </main>
         </div>
+        )}
       </div>
     </NavigationProvider>
   );

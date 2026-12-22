@@ -1,5 +1,5 @@
 use khemnora_core::embedding::{
-    cosine_similarity, decode_vector, encode_vector, Embedder, HashingEmbedder,
+    cosine_similarity, decode_vector, encode_vector, CosineScorer, Embedder, HashingEmbedder,
 };
 #[cfg(feature = "neural")]
 use khemnora_core::{NeuralConfig, NeuralEmbedder};
@@ -81,6 +81,30 @@ fn empty_text_embeds_to_zero_vector() {
     assert!(vector.iter().all(|v| *v == 0.0));
     let other = embedder.embed("something");
     assert_eq!(cosine_similarity(&vector, &other), 0.0);
+}
+
+#[test]
+fn byte_scorer_matches_decoded_similarity_exactly() {
+    let embedder = HashingEmbedder::default();
+    let query = embedder.embed("hybrid retrieval fuses channels");
+    let scorer = CosineScorer::new(&query);
+    for text in [
+        "hybrid retrieval fuses channels",
+        "SQLite stores rows",
+        "",
+        "ภาษาไทยไม่มีช่องว่าง",
+    ] {
+        let candidate = embedder.embed(text);
+        let bytes = encode_vector(&candidate);
+        assert_eq!(
+            scorer.similarity_le_bytes(&bytes).to_bits(),
+            cosine_similarity(&query, &candidate).to_bits(),
+            "fused scoring drifted for {text:?}"
+        );
+    }
+    // A truncated or over-long blob is rejected instead of scored.
+    let bytes = encode_vector(&embedder.embed("short"));
+    assert_eq!(scorer.similarity_le_bytes(&bytes[..bytes.len() - 3]), 0.0);
 }
 
 #[test]

@@ -95,6 +95,24 @@ describe("App", () => {
     );
   });
 
+  it("remembers the active page across restarts", async () => {
+    window.localStorage.setItem("khemnora.page", "search");
+    const { unmount } = render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: "Search" }),
+    ).toBeInTheDocument();
+
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    fireEvent.click(within(nav).getByRole("button", { name: /Home$/ }));
+    expect(window.localStorage.getItem("khemnora.page")).toBe("dashboard");
+    unmount();
+
+    // A page that no longer exists falls back to Home.
+    window.localStorage.setItem("khemnora.page", "removed-page");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
+  });
+
   it("collapses the sidebar and remembers the choice", async () => {
     render(<App />);
     await screen.findByText("test-vault");
@@ -116,6 +134,19 @@ describe("App", () => {
 
     expect(await screen.findByText("Vault unavailable")).toBeInTheDocument();
     expect(screen.getByText("vault not configured")).toBeInTheDocument();
+  });
+
+  it("recovers from a vault error when the user retries", async () => {
+    apiMock.openVault.mockRejectedValueOnce("vault not configured");
+    apiMock.vaultInfo.mockRejectedValueOnce("no vault open");
+
+    render(<App />);
+    expect(await screen.findByText("Technical details")).toBeInTheDocument();
+
+    // The retry reopens the vault and restores the normal workspace.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("test-vault")).toBeInTheDocument();
+    expect(screen.queryByText("Technical details")).not.toBeInTheDocument();
   });
 
   it("shows initialization progress while the vault opens", async () => {

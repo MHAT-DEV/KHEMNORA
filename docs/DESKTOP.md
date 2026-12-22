@@ -12,6 +12,11 @@ unavailable, set `KHEMNORA_MASTER_KEY` or `KHEMNORA_RECOVERY_KEY` before
 launching. The GUI has no recovery-key prompt yet, and it never receives a key
 over the webview boundary.
 
+If the vault cannot be opened, the shell shows a dedicated recovery view instead
+of an empty workspace: it states that the data was not changed, suggests closing
+other KHEMNORA processes, offers a retry and keeps the raw error behind a
+technical-details disclosure. It never attempts a repair or an unlock.
+
 ## Window behavior
 
 The desktop uses one frameless native window with a custom titlebar.
@@ -54,6 +59,10 @@ Integrations (MCP, CLI, system health) live under Settings → External AI
 connections. Technical detail is folded into disclosures or Advanced settings;
 no capability was removed.
 
+Home shows a first-run card while the vault is empty, leading to Knowledge or
+Search. The last visited page is stored in `localStorage` and restored on the
+next launch; a page that no longer exists falls back to Home.
+
 ## Live synchronization
 
 The desktop stays current without navigation or a refresh button:
@@ -87,6 +96,10 @@ one interval, not instantly).
   warnings can stay until dismissed.
 - **Confirmations** are required for archive, permanent delete, credential
   rotation and revocation; Cancel is focused first.
+- **Discard protection**: closing an add/edit dialog with typed changes asks
+  first; a clean dialog closes silently.
+- **Loading states** carry `role="status"` and polite live announcements, so a
+  slow vault or model load is reported rather than looking frozen.
 - **Side panels** show knowledge details without losing the list position.
 - One-time credentials are shown inside the creating dialog, can be copied,
   and are never stored.

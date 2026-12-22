@@ -26,6 +26,8 @@ export const dashboard = {
   "dashboard.index.memoriesScanned": "Memories scanned",
   "dashboard.index.ftsUpdated": "FTS updated",
   "dashboard.index.embeddings": "Embeddings",
+  "dashboard.firstRun.title": "Start your knowledge space",
+  "dashboard.firstRun.description": "This vault is empty. Open Knowledge to create your first memory or add documents. Everything you store becomes searchable and available to your agents.",
   "dashboard.quick.title": "Quick actions",
   "dashboard.quick.findMemories.title": "Find memories",
   "dashboard.quick.findMemories.hint": "Filter, inspect and edit the memory store",

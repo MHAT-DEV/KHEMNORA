@@ -876,6 +876,101 @@ pub(crate) fn read_memory(conn: &Connection, id: &str) -> Result<Option<Memory>>
     }
 }
 
+/// Borrow a BLOB column without copying it out of SQLite.
+pub(crate) fn blob_column<'row>(row: &'row Row<'_>, index: usize) -> Result<&'row [u8]> {
+    match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Blob(blob) => Ok(blob),
+        other => Err(KhemnoraError::Invalid(format!(
+            "column {index} is not a blob: {other:?}"
+        ))),
+    }
+}
+
+/// Bound on ids per `IN (...)` batch. SQLite builds with the older 999
+/// variable limit still accept this comfortably.
+const ID_BATCH: usize = 500;
+
+fn id_placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Batch form of [`read_memory`] for retrieval materialization: one memory
+/// query and one tag query per chunk instead of one of each per id.
+pub(crate) fn read_memories(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, Memory>> {
+    let mut memories = std::collections::HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(ID_BATCH) {
+        let sql = format!(
+            "SELECT {MEMORY_COLUMNS} FROM memories WHERE id IN ({})",
+            id_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk), memory_from_row)?;
+        for row in rows {
+            let memory = row?;
+            memories.insert(memory.id.clone(), memory);
+        }
+    }
+    for chunk in ids.chunks(ID_BATCH) {
+        let sql = format!(
+            "SELECT mt.memory_id, t.name FROM tags t JOIN memory_tags mt ON mt.tag_id = t.id \
+             WHERE mt.memory_id IN ({}) ORDER BY mt.memory_id, t.name",
+            id_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (memory_id, tag) = row?;
+            if let Some(memory) = memories.get_mut(&memory_id) {
+                memory.tags.push(tag);
+            }
+        }
+    }
+    Ok(memories)
+}
+
+/// Batch form of [`Store::memory_sources`], grouped by memory id.
+pub(crate) fn memory_sources_for(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<MemorySource>>> {
+    let mut grouped: std::collections::HashMap<String, Vec<MemorySource>> =
+        std::collections::HashMap::new();
+    for chunk in ids.chunks(ID_BATCH) {
+        let sql = format!(
+            "SELECT id, memory_id, document_id, locator, quote, created_at \
+             FROM memory_sources WHERE memory_id IN ({}) ORDER BY memory_id, id",
+            id_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
+            Ok(MemorySource {
+                id: row.get(0)?,
+                memory_id: row.get(1)?,
+                document_id: row.get(2)?,
+                locator: row.get(3)?,
+                quote: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        for row in rows {
+            let source = row?;
+            grouped
+                .entry(source.memory_id.clone())
+                .or_default()
+                .push(source);
+        }
+    }
+    Ok(grouped)
+}
+
 fn read_tags(conn: &Connection, memory_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT t.name FROM tags t JOIN memory_tags mt ON mt.tag_id = t.id \

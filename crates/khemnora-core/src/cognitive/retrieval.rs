@@ -260,14 +260,14 @@ fn entity_signal(
     hit: &RetrievalHit,
     filtered_entity: bool,
 ) -> Result<(f64, String)> {
+    if filtered_entity {
+        return Ok((1.0, "matches the requested entity filter".to_string()));
+    }
     let count: i64 = store.conn.query_row(
         "SELECT COUNT(*) FROM memory_entities WHERE memory_id = ?1",
         [&hit.memory.id],
         |row| row.get(0),
     )?;
-    if filtered_entity {
-        return Ok((1.0, "matches the requested entity filter".to_string()));
-    }
     let value = (count as f64 / 3.0).min(1.0);
     Ok((
         value,
@@ -355,11 +355,15 @@ pub fn cognitive_retrieve(
     request: &CognitiveRetrievalRequest,
     embedder: &dyn Embedder,
 ) -> Result<CognitiveRetrievalResult> {
+    let profile = std::env::var_os("KHEMNORA_RETRIEVAL_PROFILE").is_some();
+    let mut mark = std::time::Instant::now();
     let mut query = request.query.clone();
     if query.limit == 0 {
         query.limit = 10;
     }
     let mut base = store.hybrid_search(&query, embedder)?;
+    let base_us = mark.elapsed().as_micros();
+    mark = std::time::Instant::now();
     let mut lexical_fallback = false;
     if base.hits.is_empty()
         && query.mode == SearchMode::Semantic
@@ -474,11 +478,9 @@ pub fn cognitive_retrieve(
         contributions.push(contribution("source", source, W_SOURCE, source_reason));
 
         let (usage, usage_reason) = usage_signal(store, &hit.memory.id)?;
-        let utility = store.memory_utility_estimate(&hit.memory.id)?;
-        let learned_utility = utility
-            .as_ref()
-            .map(|estimate| estimate.effective_utility(&context_key))
-            .unwrap_or(0.5);
+        // The hit itself is the memory: no second read per candidate.
+        let utility = store.compute_memory_utility_for(&hit.memory, &now)?;
+        let learned_utility = utility.effective_utility(&context_key);
         let blended_usage = unit(usage * 0.5 + learned_utility * 0.5);
         contributions.push(contribution(
             "usage",
@@ -582,6 +584,8 @@ pub fn cognitive_retrieve(
             .total_cmp(&a.signals.adjusted_score)
             .then_with(|| a.hit.memory.id.cmp(&b.hit.memory.id))
     });
+    let signal_us = mark.elapsed().as_micros();
+    mark = std::time::Instant::now();
 
     let mut usage_recorded = 0usize;
     if request.record_usage {
@@ -591,8 +595,14 @@ pub fn cognitive_retrieve(
             .take(super::learning::MAX_COOCCURRENCE_HITS)
             .map(|hit| hit.hit.memory.id.clone())
             .collect();
-        for hit in &hits {
-            store.conn.execute(
+        // One transaction for the whole batch. Each of these write statements
+        // used to commit on its own, which dominated retrieval latency.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &store.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        {
+            let mut usage = tx.prepare_cached(
                 "INSERT INTO memory_usage \
                  (memory_id, retrieval_count, last_retrieved_at, last_context_key, updated_at) \
                  VALUES (?1, 1, ?2, ?3, ?2) \
@@ -601,9 +611,11 @@ pub fn cognitive_retrieve(
                    last_retrieved_at = excluded.last_retrieved_at, \
                    last_context_key = excluded.last_context_key, \
                    updated_at = excluded.updated_at",
-                params![hit.hit.memory.id, at, context_key],
             )?;
-            usage_recorded += 1;
+            for hit in &hits {
+                usage.execute(params![hit.hit.memory.id, at, context_key])?;
+                usage_recorded += 1;
+            }
         }
         for hit in hits.iter().take(super::learning::MAX_FEATURE_HITS) {
             let features = RetrievalFeatureVector {
@@ -619,7 +631,8 @@ pub fn cognitive_retrieve(
                 usage: hit.signals.usage,
                 freshness: hit.signals.freshness,
             };
-            store.record_retrieval_features(
+            super::learning::record_retrieval_features(
+                &tx,
                 &context_key,
                 &hit.hit.memory.id,
                 &features,
@@ -627,7 +640,10 @@ pub fn cognitive_retrieve(
                 &at,
             )?;
         }
+        tx.commit()?;
     }
+    let usage_us = mark.elapsed().as_micros();
+    mark = std::time::Instant::now();
     if request.remember_in_working {
         if let Some(session_id) = &request.working_session_id {
             for hit in &hits {
@@ -642,6 +658,14 @@ pub fn cognitive_retrieve(
         }
     }
 
+    if profile {
+        eprintln!(
+            "cognitive profile: base {base_us} us, signals {signal_us} us ({} hits), \
+             usage {usage_us} us, working {} us",
+            hits.len(),
+            mark.elapsed().as_micros()
+        );
+    }
     Ok(CognitiveRetrievalResult {
         candidate_count: base.candidate_count.max(hits.len()),
         hits,
