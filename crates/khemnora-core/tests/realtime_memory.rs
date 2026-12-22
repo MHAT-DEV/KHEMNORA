@@ -68,7 +68,10 @@ fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("vault").join("khemnora.db");
     let mut store = Store::open(&path).expect("open");
-    assert_eq!(store.migrate().expect("migrate").current_version, 11);
+    assert_eq!(
+        store.migrate().expect("migrate").current_version,
+        khemnora_core::migrations::latest_version()
+    );
 
     let memory = store
         .create_memory(
@@ -93,7 +96,10 @@ fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
         .expect("source");
     let audit_head = store.audit_head().expect("audit head");
     let revisions = store.memory_revisions(&memory.id).expect("revisions").len();
-    assert_eq!(store.schema_version().expect("version"), 11);
+    assert_eq!(
+        store.schema_version().expect("version"),
+        khemnora_core::migrations::latest_version()
+    );
     drop(store);
 
     // Downgrade this disposable vault to the v9 shape: the v11 and v10
@@ -111,7 +117,8 @@ fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
              ALTER TABLE memory_usage DROP COLUMN caution_marks;
              ALTER TABLE memory_usage DROP COLUMN last_context_key;
              ALTER TABLE memory_usage DROP COLUMN utility_samples;
-             DELETE FROM schema_migrations WHERE version = 11;
+             DROP TABLE notifications;
+             DELETE FROM schema_migrations WHERE version IN (11, 12);
              DROP TABLE feedback_adjustments;
              DROP TABLE task_feedback;
              DROP TABLE memory_decisions;
@@ -137,8 +144,11 @@ fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
     let mut store = Store::open(&path).expect("reopen");
     assert_eq!(store.schema_version().expect("version"), 9);
     let reapplied = store.migrate().expect("migrate again");
-    assert_eq!(reapplied.applied, vec![10, 11]);
-    assert_eq!(reapplied.current_version, 11);
+    assert_eq!(reapplied.applied, vec![10, 11, 12]);
+    assert_eq!(
+        reapplied.current_version,
+        khemnora_core::migrations::latest_version()
+    );
 
     let kept = store.get_memory(&memory.id).expect("get").expect("memory");
     assert_eq!(kept.content, "survives the migration upgrades");

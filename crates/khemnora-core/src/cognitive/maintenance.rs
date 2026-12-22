@@ -18,6 +18,10 @@ use crate::embedding::Embedder;
 use crate::error::{KhemnoraError, Result};
 use crate::knowledge::{KnowledgeRelationKind, KnowledgeSubjectKind, NewKnowledgeRelation};
 use crate::models::MemoryPatch;
+use crate::notifications::{
+    NewNotification, NotificationAction, NotificationCategory, NotificationSeverity,
+    NotificationTarget,
+};
 use crate::now_rfc3339;
 
 use super::{
@@ -916,6 +920,14 @@ impl Store {
                          updated_at = ?2 WHERE id = ?3",
                         params![error.to_string(), now_rfc3339(), id],
                     )?;
+                    notify_maintenance_outcome(
+                        self,
+                        id,
+                        task.kind,
+                        MaintenanceStatus::Failed,
+                        batches,
+                        Some(&error.to_string()),
+                    );
                     return Err(error);
                 }
             };
@@ -977,6 +989,7 @@ impl Store {
             Some(id),
             json!({ "batches": batches, "status": status.as_str() }),
         )?;
+        notify_maintenance_outcome(self, id, task.kind, status, batches, None);
         Ok(MaintenanceRunReport {
             task_id: task.id.clone(),
             kind: task.kind,
@@ -987,6 +1000,67 @@ impl Store {
             result: task.result,
         })
     }
+}
+
+/// Best-effort Inbox entry for a terminal maintenance state.
+///
+/// The maintenance report and audit entry are authoritative; a notification
+/// failure must not turn a finished task into an error. Pending (batch budget
+/// reached) runs are not announced.
+fn notify_maintenance_outcome(
+    store: &mut Store,
+    task_id: &str,
+    kind: MaintenanceKind,
+    status: MaintenanceStatus,
+    batches: usize,
+    error: Option<&str>,
+) {
+    let (severity, title) = match status {
+        MaintenanceStatus::Completed => (
+            NotificationSeverity::Success,
+            "Background task completed".to_string(),
+        ),
+        MaintenanceStatus::Failed => (
+            NotificationSeverity::Error,
+            "Background task failed".to_string(),
+        ),
+        MaintenanceStatus::Cancelled => (
+            NotificationSeverity::Info,
+            "Background task cancelled".to_string(),
+        ),
+        MaintenanceStatus::Pending | MaintenanceStatus::Running => return,
+    };
+    let detail = match error {
+        Some(error) => {
+            let short: String = error.chars().take(300).collect();
+            format!("{} failed: {short}", kind.as_str())
+        }
+        None if status == MaintenanceStatus::Cancelled => {
+            format!("{} was cancelled after {batches} batch(es).", kind.as_str())
+        }
+        None => format!("{} finished after {batches} batch(es).", kind.as_str()),
+    };
+    let Ok(target) = NotificationTarget::parse("activity") else {
+        return;
+    };
+    let new = NewNotification::new(
+        NotificationCategory::Task,
+        format!("maintenance.{}", status.as_str()),
+        severity,
+        title,
+    )
+    .message(detail)
+    .source("maintenance")
+    .dedup(format!("maintenance:{task_id}:{}", status.as_str()))
+    .metadata("task", task_id)
+    .metadata("kind", kind.as_str())
+    .target(target.clone())
+    .action(NotificationAction::navigate(
+        "open-activity",
+        "Open activity",
+        target,
+    ));
+    let _ = store.notify(&new);
 }
 
 #[cfg(test)]
@@ -1023,6 +1097,15 @@ mod tests {
         assert_eq!(report.status, MaintenanceStatus::Completed);
         assert!(report.result["counters"]["fts_updated"].as_i64().unwrap() >= 1);
         assert_eq!(store.list_maintenance_tasks(None, 10).unwrap().len(), 1);
+        // The terminal state is also visible in the Notifications Hub.
+        let notifications = store
+            .list_notifications(&crate::notifications::NotificationFilter::default())
+            .unwrap();
+        assert!(notifications.iter().any(|entry| {
+            entry.category == NotificationCategory::Task
+                && entry.severity == NotificationSeverity::Success
+                && entry.related_id.is_none()
+        }));
     }
 
     #[test]

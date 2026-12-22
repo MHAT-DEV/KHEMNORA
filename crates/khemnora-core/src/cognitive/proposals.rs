@@ -15,6 +15,10 @@ use uuid::Uuid;
 use crate::db::{audit, insert_memory_row, read_memory, update_memory_row, write_tags, Store};
 use crate::error::{KhemnoraError, Result};
 use crate::models::{link_type, Memory, MemoryPatch, NewMemory};
+use crate::notifications::{
+    NewNotification, NotificationAction, NotificationCategory, NotificationSeverity,
+    NotificationTarget,
+};
 use crate::now_rfc3339;
 
 use super::MAX_COGNITIVE_PAGE;
@@ -448,8 +452,44 @@ impl Store {
             json!({ "kind": new.kind.as_str(), "target": new.target_memory_id }),
         )?;
         tx.commit()?;
-        read_proposal(&self.conn, &id)?
-            .ok_or_else(|| KhemnoraError::NotFound(format!("proposal {id} after insert")))
+        let stored = read_proposal(&self.conn, &id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("proposal {id} after insert")))?;
+        self.notify_pending_proposals();
+        Ok(stored)
+    }
+
+    /// One grouped Inbox entry for every proposal waiting on a human. The
+    /// count is refreshed on each new proposal instead of adding one row per
+    /// proposal. Best effort: the proposal itself is already committed.
+    fn notify_pending_proposals(&mut self) {
+        let pending: i64 = match self.conn.query_row(
+            "SELECT COUNT(*) FROM memory_proposals WHERE status = 'proposed'",
+            [],
+            |row| row.get(0),
+        ) {
+            Ok(count) => count,
+            Err(_) => return,
+        };
+        let Ok(target) = NotificationTarget::parse("cognitive") else {
+            return;
+        };
+        let new = NewNotification::new(
+            NotificationCategory::Agent,
+            "agent.proposal.pending",
+            NotificationSeverity::Warning,
+            "Agent proposals need review",
+        )
+        .message(format!("{pending} proposal(s) are waiting for review."))
+        .source("cognitive")
+        .dedup("agent:proposals:pending")
+        .metadata("pending", pending.to_string())
+        .target(target.clone())
+        .action(NotificationAction::navigate(
+            "open-proposals",
+            "Review proposals",
+            target,
+        ));
+        let _ = self.notify(&new);
     }
 
     pub fn get_memory_proposal(&self, id: &str) -> Result<Option<MemoryProposal>> {
@@ -1157,5 +1197,30 @@ mod tests {
             .apply_memory_proposal(&proposal.id, "agent")
             .unwrap_err();
         assert!(error.to_string().contains("expected"), "{error}");
+    }
+
+    #[test]
+    fn pending_proposals_are_grouped_into_one_notification() {
+        let mut store = store();
+        for index in 0..3 {
+            store
+                .create_memory_proposal(&NewMemoryProposal::new(
+                    MemoryProposalKind::Encode,
+                    format!("fact {index}"),
+                    "agent:test",
+                ))
+                .unwrap();
+        }
+        let notifications = store
+            .list_notifications(&crate::notifications::NotificationFilter::default())
+            .unwrap();
+        assert_eq!(notifications.len(), 1, "one grouped review entry");
+        assert_eq!(
+            notifications[0].dedup_key.as_deref(),
+            Some("agent:proposals:pending")
+        );
+        assert_eq!(notifications[0].occurrences, 3);
+        assert!(notifications[0].message.contains('3'));
+        assert_eq!(notifications[0].severity, NotificationSeverity::Warning);
     }
 }

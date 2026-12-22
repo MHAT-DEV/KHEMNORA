@@ -472,13 +472,17 @@ fn migration_8_is_additive_and_preserves_existing_rows() {
              DROP TABLE memory_events;
              DROP TABLE reflection_runs;
              DROP TABLE autonomy_policies;
-             DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11);",
+             DROP TABLE notifications;
+             DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11, 12);",
         )
         .expect("downgrade copy");
     }
     let outcome = store.migrate().expect("migrate again");
-    assert_eq!(outcome.applied, vec![8, 9, 10, 11]);
-    assert_eq!(outcome.current_version, 11);
+    assert_eq!(outcome.applied, vec![8, 9, 10, 11, 12]);
+    assert_eq!(
+        outcome.current_version,
+        khemnora_core::migrations::latest_version()
+    );
 
     let kept = store.get_memory(&memory_id).expect("get").expect("memory");
     assert_eq!(kept.content, "Written before the organization schema");

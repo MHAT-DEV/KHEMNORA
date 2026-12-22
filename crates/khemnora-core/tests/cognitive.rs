@@ -63,7 +63,10 @@ fn migrations_reapply_additively_and_preserve_memory_and_audit_head() {
     let path = dir.path().join("vault").join("khemnora.db");
     let mut store = Store::open(&path).expect("open");
     let first = store.migrate().expect("migrate");
-    assert_eq!(first.current_version, 11);
+    assert_eq!(
+        first.current_version,
+        khemnora_core::migrations::latest_version()
+    );
 
     let memory = store
         .create_memory(
@@ -79,7 +82,9 @@ fn migrations_reapply_additively_and_preserve_memory_and_audit_head() {
     {
         let conn = rusqlite::Connection::open(&path).expect("raw connection");
         conn.execute_batch(
-            "DROP TABLE retrieval_cooccurrence;
+            "DROP TABLE notifications;
+             DELETE FROM schema_migrations WHERE version = 12;
+             DROP TABLE retrieval_cooccurrence;
              DROP TABLE retrieval_context_stats;
              DROP TABLE retrieval_learning_weights;
              DROP TABLE retrieval_learning_history;
@@ -103,8 +108,11 @@ fn migrations_reapply_additively_and_preserve_memory_and_audit_head() {
     assert_eq!(store.schema_version().expect("version"), 9);
 
     let outcome = store.migrate().expect("migrate again");
-    assert_eq!(outcome.applied, vec![10, 11]);
-    assert_eq!(outcome.current_version, 11);
+    assert_eq!(outcome.applied, vec![10, 11, 12]);
+    assert_eq!(
+        outcome.current_version,
+        khemnora_core::migrations::latest_version()
+    );
 
     let kept = store.get_memory(&memory.id).expect("get").expect("memory");
     assert_eq!(kept.content, "survives the migration upgrades");

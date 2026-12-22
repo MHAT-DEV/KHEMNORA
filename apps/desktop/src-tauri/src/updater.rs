@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use khemnora_core::notifications::{
+    NewNotification, NotificationAction, NotificationCategory, NotificationSeverity,
+    NotificationTarget,
+};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -734,6 +738,7 @@ impl Drop for CheckSlot {
 pub async fn check_update(
     app: AppHandle,
     state: State<'_, UpdateState>,
+    vault: State<'_, AppState>,
     channel: String,
 ) -> Result<UpdateCheck, String> {
     let checking = Arc::clone(&state.checking);
@@ -744,9 +749,77 @@ pub async fn check_update(
     let channel = normalize_channel(&channel);
     let current = current_version()?;
     let path = cache_path(&app);
-    tauri::async_runtime::spawn_blocking(move || run_check(current, channel, path))
+    let result = tauri::async_runtime::spawn_blocking(move || run_check(current, channel, path))
         .await
-        .map_err(|error| format!("the update check task failed: {error}"))?
+        .map_err(|error| format!("the update check task failed: {error}"))??;
+    if let Some(release) = &result.available {
+        notify_update_available(&app, &vault, release);
+    }
+    Ok(result)
+}
+
+/// Record an available update in the durable inbox. Coalesced by version, and
+/// never allowed to fail the update check itself.
+fn notify_update_available(app: &AppHandle, vault: &AppState, release: &ReleaseInfo) {
+    let Ok(target) = NotificationTarget::parse("settings/updates") else {
+        return;
+    };
+    let mut new = NewNotification::new(
+        NotificationCategory::Update,
+        "update.available",
+        NotificationSeverity::Info,
+        format!("KHEMNORA {} is available", release.version),
+    )
+    .message(format!(
+        "Version {} can be downloaded and installed from Settings → Updates.",
+        release.version
+    ))
+    .source("updater")
+    .dedup(format!("update:{}", release.version))
+    .metadata("version", &release.version);
+    new = new
+        .target(target.clone())
+        .action(NotificationAction::navigate(
+            "open-updates",
+            "Open updates",
+            target,
+        ));
+    match vault.with_vault(|vault| vault.store.notify(&new)) {
+        Ok(_) => {
+            let _ = app.emit(crate::notifications::NOTIFICATIONS_CHANGED_EVENT, ());
+        }
+        Err(error) => eprintln!("KHEMNORA: update notification was not stored: {error}"),
+    }
+}
+
+fn notify_update_failure(app: &AppHandle, vault: &AppState, version: &str, error: &str) {
+    let Ok(target) = NotificationTarget::parse("settings/updates") else {
+        return;
+    };
+    let new = NewNotification::new(
+        NotificationCategory::Update,
+        "update.failed",
+        NotificationSeverity::Error,
+        "Update could not be installed",
+    )
+    .message(format!("KHEMNORA {version} was not installed: {error}"))
+    .source("updater")
+    .dedup(format!("update:failed:{version}"))
+    .metadata("version", version)
+    .target(target.clone())
+    .action(NotificationAction::navigate(
+        "open-updates",
+        "Open updates",
+        target,
+    ));
+    match vault.with_vault(|vault| vault.store.notify(&new)) {
+        Ok(_) => {
+            let _ = app.emit(crate::notifications::NOTIFICATIONS_CHANGED_EVENT, ());
+        }
+        Err(store_error) => {
+            eprintln!("KHEMNORA: update failure notification was not stored: {store_error}")
+        }
+    }
 }
 
 fn run_check(
@@ -802,10 +875,24 @@ fn run_check(
 pub async fn install_update(
     app: AppHandle,
     state: State<'_, UpdateState>,
+    vault: State<'_, AppState>,
     manifest_url: String,
     version: String,
 ) -> Result<(), String> {
-    if !allowed_manifest_url(&manifest_url) {
+    let result = install_update_inner(app.clone(), &state, &manifest_url, &version).await;
+    if let Err(error) = &result {
+        notify_update_failure(&app, &vault, &version, error);
+    }
+    result
+}
+
+async fn install_update_inner(
+    app: AppHandle,
+    state: &UpdateState,
+    manifest_url: &str,
+    version: &str,
+) -> Result<(), String> {
+    if !allowed_manifest_url(manifest_url) {
         return Err(
             "Refusing an update manifest outside the KHEMNORA GitHub release channel.".to_string(),
         );
@@ -825,7 +912,7 @@ pub async fn install_update(
     }
     let _reset = Reset(&state.installing);
 
-    let url = tauri::Url::parse(&manifest_url)
+    let url = tauri::Url::parse(manifest_url)
         .map_err(|error| format!("Invalid update manifest URL: {error}"))?;
     let updater = app
         .updater_builder()
@@ -866,7 +953,7 @@ pub async fn install_update(
     // running binaries. If rollback cannot be prepared, the update is refused.
     #[cfg(windows)]
     {
-        let session = prepare_rollback(&version)?;
+        let session = prepare_rollback(version)?;
         // On success this exits the process after launching the installer.
         if let Err(error) = update.install(&bytes) {
             let _ = session.cancel();

@@ -4,6 +4,50 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.3] - 2026-12-22
+
+Internal development milestone: durable Notifications Hub, system-event
+integration and desktop polish. Additive schema v12. Not a public release.
+
+### Added
+
+- Durable notifications stored in the vault: typed categories and severities,
+  validated navigation targets, declarative actions, bounded metadata,
+  deduplication with occurrence counts, coalesced progress, expiry, read and
+  unread state, dismissal/restoration and resolution.
+- A central notification policy that groups low-severity repeats, keeps
+  warnings and errors distinct and never hides critical entries through
+  deduplication.
+- Desktop Notifications Hub: a titlebar bell with an unread badge and a
+  filterable inbox (all, unread, important, errors; per-category), with inline
+  mark-read, resolve, dismiss/restore, mark-all-read and a confirmed retention
+  cleanup, plus loading, empty and error states.
+- Toast bridge over the same durable entries with per-category preferences,
+  repeat cooldowns, duplicate suppression and always-visible critical events.
+- Notification preferences persisted with the other desktop preferences.
+- Real event integrations: update availability and install failure from the
+  updater, terminal background-maintenance states and a grouped agent-proposal
+  review entry.
+- `khem notif` CLI: list, summary, read, read-all, dismiss, restore, resolve,
+  clear and expire.
+- Desktop notification commands and a `notifications:changed` event.
+
+### Changed
+
+- Migration 12 adds the `notifications` table with inbox, unread, severity,
+  category and deduplication indexes.
+
+### Notes
+
+- Internal milestone: no tag, installer, signature or updater manifest is
+  published for it.
+- The Notifications Hub needs an open vault. A vault that cannot be opened is
+  still reported by the recovery screen, not by a notification.
+- Model downloads and backup/restore are CLI-only paths, so they do not produce
+  desktop notifications.
+- Notification toasts follow the user's preferences; critical, security and
+  recovery entries stay visible.
+
 ## [0.4.2] - 2026-12-22
 
 Resilient GitHub update checks: bounded retries, clearer diagnostics, a safe

@@ -18,14 +18,15 @@ fn open_temp_store() -> (TempDir, Store) {
 #[test]
 fn migrations_are_idempotent() {
     let (_dir, mut store) = open_temp_store();
+    let latest = khemnora_core::migrations::latest_version();
     let first = store.migrate().expect("migrate");
-    assert_eq!(first.applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-    assert_eq!(first.current_version, 11);
-    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(first.applied, (1..=latest).collect::<Vec<_>>());
+    assert_eq!(first.current_version, latest);
+    assert_eq!(store.schema_version().unwrap(), latest);
 
     let second = store.migrate().expect("migrate again");
     assert!(second.applied.is_empty());
-    assert_eq!(second.current_version, 11);
+    assert_eq!(second.current_version, latest);
 }
 
 #[test]

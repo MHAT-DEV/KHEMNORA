@@ -68,6 +68,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "self_learning",
         sql: include_str!("../migrations/0011_self_learning.sql"),
     },
+    Migration {
+        version: 12,
+        name: "notifications",
+        sql: include_str!("../migrations/0012_notifications.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.

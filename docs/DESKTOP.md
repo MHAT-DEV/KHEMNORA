@@ -63,6 +63,10 @@ Home shows a first-run card while the vault is empty, leading to Knowledge or
 Search. The last visited page is stored in `localStorage` and restored on the
 next launch; a page that no longer exists falls back to Home.
 
+The titlebar bell opens the Notifications inbox with an unread badge; important
+entries also appear as non-blocking toasts. See
+[`NOTIFICATIONS.md`](NOTIFICATIONS.md) for the lifecycle, policy and settings.
+
 ## Live synchronization
 
 The desktop stays current without navigation or a refresh button:

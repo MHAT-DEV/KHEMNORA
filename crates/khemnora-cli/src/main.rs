@@ -9,7 +9,8 @@ use khemnora_core::{
     suggest_relationships, summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan,
     EmbeddingProvider, Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, LoadedEmbedder,
     Memory, MemoryFilter, MemoryKind, MemoryPatch, NewDocument, NewEntity, NewMemory,
-    NewRelationship, RetrievalQuery, SearchMode, Store, VerificationStatus,
+    NewRelationship, Notification, NotificationCategory, NotificationFilter, RetrievalQuery,
+    SearchMode, Store, VerificationStatus,
 };
 
 #[derive(Parser)]
@@ -218,6 +219,56 @@ enum Command {
     /// Multi-layered cognitive and agentic memory
     #[command(subcommand)]
     Cognitive(CognitiveCommand),
+    /// Durable notifications for the desktop Notifications Hub
+    #[command(subcommand)]
+    Notif(NotifCommand),
+}
+
+#[derive(Subcommand)]
+enum NotifCommand {
+    /// List notifications, newest first
+    List {
+        /// Only unread entries
+        #[arg(long)]
+        unread: bool,
+        /// Only warnings, errors and critical entries
+        #[arg(long)]
+        important: bool,
+        /// update, model, task, agent, vault, system or security
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Unread and important counts
+    Summary,
+    /// Mark one notification read, or unread with --unread
+    Read {
+        id: String,
+        #[arg(long)]
+        unread: bool,
+    },
+    /// Mark every active notification read
+    ReadAll,
+    /// Dismiss one notification
+    Dismiss { id: String },
+    /// Restore a dismissed notification
+    Restore { id: String },
+    /// Resolve one notification, or reopen it with --reopen
+    Resolve {
+        id: String,
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// Delete dismissed or resolved entries older than N days
+    Clear {
+        #[arg(long, default_value_t = 30)]
+        older_than_days: u32,
+    },
+    /// Dismiss expired notifications
+    Expire,
 }
 
 #[derive(Subcommand)]
@@ -2740,6 +2791,7 @@ fn run_cli() -> Result<()> {
         Command::Entity(cmd) => run_entity(&mut store, cmd, &actor, cli.json)?,
         Command::Rel(cmd) => run_rel(&mut store, cmd, &actor, cli.json)?,
         Command::Graph(cmd) => run_graph(&store, cmd, cli.json)?,
+        Command::Notif(cmd) => run_notif(&mut store, cmd, cli.json)?,
     }
 
     Ok(())
@@ -3865,6 +3917,140 @@ fn run_doc(store: &mut Store, cmd: DocCommand, actor: &str, json: bool) -> Resul
                 println!("deleted document {id}");
             } else {
                 println!("document {id} not found");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_notification(notification: &Notification) {
+    let state = if notification.dismissed_at.is_some() {
+        "dismissed"
+    } else if notification.resolved_at.is_some() {
+        "resolved"
+    } else if notification.read_at.is_some() {
+        "read"
+    } else {
+        "unread"
+    };
+    println!(
+        "{}  [{}] {}  {}  ({state})",
+        notification.created_at,
+        notification.severity.as_str(),
+        notification.category.as_str(),
+        notification.title
+    );
+    if !notification.message.is_empty() {
+        println!("   {}", notification.message);
+    }
+    println!("   id {}", notification.id);
+    if let Some(target) = &notification.target {
+        println!("   target {}", target.as_str());
+    }
+    if notification.occurrences > 1 {
+        println!("   occurrences {}", notification.occurrences);
+    }
+}
+
+fn run_notif(store: &mut Store, cmd: NotifCommand, json: bool) -> Result<()> {
+    match cmd {
+        NotifCommand::List {
+            unread,
+            important,
+            category,
+            limit,
+            offset,
+        } => {
+            let category =
+                match category.as_deref() {
+                    Some(value) => Some(NotificationCategory::parse(value).ok_or_else(|| {
+                        anyhow::anyhow!("unknown notification category `{value}`")
+                    })?),
+                    None => None,
+                };
+            let entries = store.list_notifications(&NotificationFilter {
+                unread_only: unread,
+                important_only: important,
+                category,
+                limit,
+                offset,
+                ..NotificationFilter::default()
+            })?;
+            if json {
+                print_json(&entries)?;
+            } else if entries.is_empty() {
+                println!("no notifications");
+            } else {
+                for entry in &entries {
+                    print_notification(entry);
+                }
+            }
+        }
+        NotifCommand::Summary => {
+            let summary = store.notification_summary()?;
+            if json {
+                print_json(&summary)?;
+            } else {
+                println!("unread:    {}", summary.unread);
+                println!("important: {}", summary.important_unread);
+                println!("critical:  {}", summary.critical_unread);
+                println!("active:    {}", summary.active);
+            }
+        }
+        NotifCommand::Read { id, unread } => {
+            let entry = store.set_notification_read(&id, !unread)?;
+            if json {
+                print_json(&entry)?;
+            } else {
+                print_notification(&entry);
+            }
+        }
+        NotifCommand::ReadAll => {
+            let count = store.mark_all_notifications_read()?;
+            if json {
+                print_json(&serde_json::json!({ "marked_read": count }))?;
+            } else {
+                println!("marked {count} notification(s) read");
+            }
+        }
+        NotifCommand::Dismiss { id } => {
+            let entry = store.dismiss_notification(&id)?;
+            if json {
+                print_json(&entry)?;
+            } else {
+                print_notification(&entry);
+            }
+        }
+        NotifCommand::Restore { id } => {
+            let entry = store.restore_notification(&id)?;
+            if json {
+                print_json(&entry)?;
+            } else {
+                print_notification(&entry);
+            }
+        }
+        NotifCommand::Resolve { id, reopen } => {
+            let entry = store.resolve_notification(&id, !reopen)?;
+            if json {
+                print_json(&entry)?;
+            } else {
+                print_notification(&entry);
+            }
+        }
+        NotifCommand::Clear { older_than_days } => {
+            let count = store.clear_notifications(older_than_days)?;
+            if json {
+                print_json(&serde_json::json!({ "removed": count }))?;
+            } else {
+                println!("removed {count} notification(s)");
+            }
+        }
+        NotifCommand::Expire => {
+            let count = store.expire_notifications()?;
+            if json {
+                print_json(&serde_json::json!({ "expired": count }))?;
+            } else {
+                println!("expired {count} notification(s)");
             }
         }
     }

@@ -24,6 +24,13 @@ export const settings = {
   "settings.language.system": "System (follow Windows)",
   "settings.language.current": "Current interface language: {language}",
 
+  "settings.notifications.title": "Notifications",
+  "settings.notifications.description": "Choose what interrupts you with a toast. Everything relevant is still kept in the Notifications inbox.",
+  "settings.notifications.toasts": "Show toast notifications",
+  "settings.notifications.toastsHint": "Critical security, integrity and recovery events are always shown.",
+  "settings.notifications.categories": "Notify me about",
+  "settings.notifications.inboxHint": "These switches affect toasts only; the inbox keeps every event.",
+
   "settings.updates.title": "Updates",
   "settings.updates.description": "Check the KHEMNORA GitHub release channel and install signed updates.",
   "settings.updates.currentVersion": "Current version",

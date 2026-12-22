@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import iconUrl from "./assets/khemnora-icon.svg";
 import { NavigationProvider } from "./components/navigation";
+import { NotificationBell } from "./components/NotificationBell";
+import { NotificationsInbox } from "./components/NotificationsInbox";
 import { RestartGuard } from "./components/RestartGuard";
 import { Titlebar } from "./components/Titlebar";
 import { ToastProvider } from "./components/Toast";
@@ -10,6 +12,7 @@ import { VaultSync } from "./components/VaultSync";
 import { appEvents, useEventVersion } from "./events";
 import { LanguageProvider, useI18n } from "./i18n";
 import { MotionProvider } from "./motion";
+import { NotificationsProvider } from "./notifications";
 import { ThemeProvider, useTheme } from "./theme";
 import { UpdateProvider, useUpdates } from "./updates";
 import type { ComponentReport, VaultInfo } from "./types";
@@ -258,13 +261,23 @@ function AppShell() {
 
   return (
     <NavigationProvider value={navigationValue}>
+      <NotificationsProvider
+        onNavigate={(page) => {
+          if (navigation.some((item) => item.id === page)) setActiveId(page);
+        }}
+      >
       <a className="skip-link" href="#main-content">
         {t("nav.skipToContent")}
       </a>
       <div className="app-frame">
         <Titlebar
           context={t(active.labelKey)}
-          statusSlot={<VaultSync />}
+          statusSlot={
+            <>
+              <VaultSync />
+              <NotificationBell />
+            </>
+          }
           onOpenSearch={() => setActiveId("search")}
           onMenu={() => setMenuOpen(true)}
           menuOpen={menuOpen}
@@ -442,7 +455,9 @@ function AppShell() {
         </main>
         </div>
         )}
+        <NotificationsInbox />
       </div>
+      </NotificationsProvider>
     </NavigationProvider>
   );
 }

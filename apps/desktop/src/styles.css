@@ -771,6 +771,111 @@ textarea {
   gap: 8px;
 }
 
+/* ------------------------------------------------------------ notifications */
+
+.notification-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.notification-toolbar select {
+  max-width: 190px;
+}
+
+.notification-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.notification-row.is-unread {
+  border-left-color: var(--accent);
+}
+
+.notification-row.severity-success {
+  border-left-color: var(--good);
+}
+
+.notification-row.severity-warning {
+  border-left-color: var(--warn);
+}
+
+.notification-row.severity-error,
+.notification-row.severity-critical {
+  border-left-color: var(--bad);
+}
+
+.notification-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notification-title {
+  flex: 1;
+  font-weight: 600;
+}
+
+.notification-message {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.notification-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.notification-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notification-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--info);
+}
+
+.notification-dot.severity-success {
+  background: var(--good);
+}
+
+.notification-dot.severity-warning {
+  background: var(--warn);
+}
+
+.notification-dot.severity-error,
+.notification-dot.severity-critical {
+  background: var(--bad);
+}
+
+.row-actions.spread {
+  justify-content: space-between;
+}
+
 .list-item {
   display: flex;
   flex-direction: column;

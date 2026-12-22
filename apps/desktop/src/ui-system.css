@@ -989,6 +989,55 @@ code,
   color: var(--text-primary);
 }
 
+.titlebar-bell {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  margin-left: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-app);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.titlebar-bell:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.titlebar-bell.is-open {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.titlebar-bell.has-critical {
+  color: var(--bad);
+}
+
+.notification-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+.titlebar-bell.has-critical .notification-badge {
+  background: var(--bad);
+  color: #ffffff;
+}
+
 .titlebar-status {
   display: flex;
   align-items: center;

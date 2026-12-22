@@ -1,7 +1,8 @@
-# KHEMNORA 0.4.2 - Known Limitations
+# KHEMNORA 0.4.3 - Known Limitations
 
-Honest limits of the 0.4.2 release (schema version 11; no schema change from
-0.4.0), observed or documented in this repository as of 2026-12-22. The desktop
+Honest limits of the 0.4.3 development milestone (schema version 12, an
+additive migration from 11), observed or documented in this repository as of
+2026-12-22. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
@@ -377,3 +378,24 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   settings are not read.
 - The update cache is per-user application data (`update-cache.json`), not part
   of the vault, and is not backed up with it.
+
+## Notifications Hub (0.4.3)
+
+- Notifications need an open, writable vault. A vault that fails to open is
+  reported by the recovery screen, not by a notification.
+- Toast preferences live in desktop `localStorage`, not in the vault; they do
+  not follow the user to another machine.
+- The desktop refreshes the inbox from the vault revision watcher (up to one
+  interval) or the in-process event. Other processes' new notifications appear
+  within that interval, not instantly.
+- Grouping is per deduplication key. A grouped entry keeps the latest message
+  and the strongest severity; it does not keep every historical message.
+- Retention deletes only dismissed or resolved entries after the window. An
+  unresolved critical entry stays until a person acts on it.
+- Only the updater, background maintenance and agent-proposal flows create
+  notifications today. Model downloads and backup/restore are CLI-only paths
+  with no desktop notification.
+- The inbox is not virtualized; it is bounded to 50 items per request and
+  paged by filters rather than infinite scroll.
+- Toasts are one-shot UI: a toast closed by the user is not shown again for the
+  same notification version, but the entry stays in the inbox.

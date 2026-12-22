@@ -28,6 +28,7 @@ import { useMotion, type MotionPreference } from "../motion";
 import { useTheme, type ThemeMode } from "../theme";
 import { pendingWork, restartRequest } from "../window";
 import { useUpdates } from "../updates";
+import { useNotifications } from "../notifications";
 import Integrations, { HealthPanel } from "./Integrations";
 import "./workspace.css";
 
@@ -56,6 +57,16 @@ const SETTINGS_TABS: SettingsTab[] = [
 
 const THEMES: ThemeMode[] = ["light", "dark", "system"];
 const MOTIONS: MotionPreference[] = ["system", "full", "reduced"];
+// Categories with their own toast switch; critical events bypass them.
+const CATEGORY_PREFERENCES = [
+  "update",
+  "model",
+  "task",
+  "agent",
+  "vault",
+  "system",
+  "security",
+] as const;
 const LANGUAGES: LanguageSetting[] = [
   "en",
   "th",
@@ -107,6 +118,10 @@ export default function Settings() {
     result: updateResult,
     check,
   } = useUpdates();
+  const {
+    preferences: notificationPreferences,
+    setPreferences: setNotificationPreferences,
+  } = useNotifications();
 
   const [tab, setTab] = useState<SettingsTab>("general");
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -338,7 +353,7 @@ export default function Settings() {
                       <div className="about-name">KHEMNORA</div>
                       <div className="muted">{t("app.brandSub")}</div>
                       <div className="muted small">
-                        v{appVersion ?? "0.4.2"} · MIT
+                        v{appVersion ?? "0.4.3"} · MIT
                       </div>
                       <p className="muted small">
                         {t("settings.about.description")}
@@ -372,6 +387,46 @@ export default function Settings() {
 
                 <Card title={t("settings.apiKeys.title")}>
                   <p className="muted">{t("settings.apiKeys.description")}</p>
+                </Card>
+
+                <Card title={t("settings.notifications.title")}>
+                  <p className="muted">{t("settings.notifications.description")}</p>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={notificationPreferences.toasts}
+                      onChange={(event) =>
+                        setNotificationPreferences({
+                          ...notificationPreferences,
+                          toasts: event.target.checked,
+                        })
+                      }
+                    />
+                    {t("settings.notifications.toasts")}
+                  </label>
+                  <p className="muted small">
+                    {t("settings.notifications.toastsHint")}
+                  </p>
+                  <div className="check-grid" role="group" aria-label={t("settings.notifications.categories")}>
+                    {CATEGORY_PREFERENCES.map((category) => (
+                      <label className="check" key={category}>
+                        <input
+                          type="checkbox"
+                          checked={notificationPreferences[category]}
+                          onChange={(event) =>
+                            setNotificationPreferences({
+                              ...notificationPreferences,
+                              [category]: event.target.checked,
+                            })
+                          }
+                        />
+                        {t(`notificationCategory.${category}`)}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="muted small">
+                    {t("settings.notifications.inboxHint")}
+                  </p>
                 </Card>
               </>
             ) : null}
@@ -764,7 +819,7 @@ export default function Settings() {
                 <dl className="kv">
                   <dt>{t("settings.updates.currentVersion")}</dt>
                   <dd>
-                    <Badge tone="neutral">v{appVersion ?? "0.4.2"}</Badge>
+                    <Badge tone="neutral">v{appVersion ?? "0.4.3"}</Badge>
                   </dd>
                 </dl>
                 <div className="filter-row">
@@ -973,7 +1028,7 @@ export default function Settings() {
                     <dt>{t("settings.vault.database")}</dt>
                     <dd className="mono">{vault.databasePath}</dd>
                     <dt>{t("health.version")}</dt>
-                    <dd>v{appVersion ?? "0.4.2"}</dd>
+                    <dd>v{appVersion ?? "0.4.3"}</dd>
                   </dl>
                 </Card>
                 <HealthPanel />

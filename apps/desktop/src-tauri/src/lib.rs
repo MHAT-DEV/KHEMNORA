@@ -10,6 +10,7 @@ pub mod cli;
 pub mod cognitive;
 pub mod diagnostics;
 pub mod mcp;
+pub mod notifications;
 pub mod snap_layout;
 pub mod updater;
 pub mod vault;
@@ -824,6 +825,15 @@ pub fn run() {
             cognitive::memory_evolution_findings,
             cognitive::runtime_components,
             cognitive::migration_status,
+            notifications::notifications_list,
+            notifications::notifications_summary,
+            notifications::notifications_mark_read,
+            notifications::notifications_mark_all_read,
+            notifications::notifications_dismiss,
+            notifications::notifications_restore,
+            notifications::notifications_resolve,
+            notifications::notifications_clear,
+            notifications::notifications_expire,
             updater::app_version,
             updater::check_update,
             updater::open_releases_page,

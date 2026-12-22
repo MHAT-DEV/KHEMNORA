@@ -32,6 +32,7 @@ pub mod migrations;
 pub mod models;
 #[cfg(feature = "neural")]
 pub mod neural;
+pub mod notifications;
 pub mod organization;
 pub mod provenance;
 pub mod provider;
@@ -142,6 +143,11 @@ pub use models::{
 };
 #[cfg(feature = "neural")]
 pub use neural::{NeuralConfig, NeuralEmbedder, Pooling};
+pub use notifications::{
+    NewNotification, Notification, NotificationAction, NotificationCategory, NotificationFilter,
+    NotificationPolicy, NotificationProgress, NotificationSeverity, NotificationSummary,
+    NotificationTarget, MAX_NOTIFICATION_PAGE,
+};
 pub use provenance::{
     ConsolidationOutcome, DocumentEvidence, EvidenceLineage, MAX_JOB_BATCHES, MAX_JOB_BATCH_SIZE,
 };

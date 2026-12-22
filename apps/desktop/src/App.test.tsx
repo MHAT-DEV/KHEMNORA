@@ -16,6 +16,9 @@ const apiMock = vi.hoisted(() => ({
   runtimeComponents: vi.fn(),
   migrationStatus: vi.fn(),
   checkUpdate: vi.fn(),
+  notificationsExpire: vi.fn(),
+  notificationsSummary: vi.fn(),
+  notificationsList: vi.fn(),
 }));
 
 vi.mock("./api", () => ({ api: apiMock }));
@@ -77,6 +80,14 @@ describe("App", () => {
       channel: "stable",
       available: null,
     });
+    apiMock.notificationsExpire.mockResolvedValue(0);
+    apiMock.notificationsSummary.mockResolvedValue({
+      unread: 0,
+      importantUnread: 0,
+      criticalUnread: 0,
+      active: 0,
+    });
+    apiMock.notificationsList.mockResolvedValue([]);
   });
 
   it("shows the active vault and switches pages via the sidebar", async () => {

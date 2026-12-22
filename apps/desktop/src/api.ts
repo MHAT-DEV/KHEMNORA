@@ -79,6 +79,9 @@ import type {
   McpStatus,
   Memory,
   MemoryDetail,
+  NotificationItem,
+  NotificationListArgs,
+  NotificationSummary,
   MemoryListFilter,
   MemoryPatchArgs,
   NewMemoryArgs,
@@ -459,6 +462,24 @@ export const api = {
     invoke<void>("install_update", { manifestUrl, version }),
   restartApp: () => invoke<void>("restart_app"),
   openReleasesPage: () => invoke<void>("open_releases_page"),
+
+  notificationsList: (args: NotificationListArgs) =>
+    invoke<NotificationItem[]>("notifications_list", { args }),
+  notificationsSummary: () =>
+    invoke<NotificationSummary>("notifications_summary"),
+  notificationsMarkRead: (id: string, read: boolean) =>
+    invoke<NotificationItem>("notifications_mark_read", { id, read }),
+  notificationsMarkAllRead: () =>
+    invoke<number>("notifications_mark_all_read"),
+  notificationsDismiss: (id: string) =>
+    invoke<NotificationItem>("notifications_dismiss", { id }),
+  notificationsRestore: (id: string) =>
+    invoke<NotificationItem>("notifications_restore", { id }),
+  notificationsResolve: (id: string, resolved: boolean) =>
+    invoke<NotificationItem>("notifications_resolve", { id, resolved }),
+  notificationsClear: (olderThanDays: number) =>
+    invoke<number>("notifications_clear", { olderThanDays }),
+  notificationsExpire: () => invoke<number>("notifications_expire"),
 };
 
 export type Api = typeof api;

@@ -389,6 +389,77 @@ export interface DownloadProgress {
   total: number | null;
 }
 
+// ------------------------------------------------------------- notifications
+
+export type NotificationSeverity =
+  | "info"
+  | "success"
+  | "warning"
+  | "error"
+  | "critical";
+
+export type NotificationCategory =
+  | "update"
+  | "model"
+  | "task"
+  | "agent"
+  | "vault"
+  | "system"
+  | "security";
+
+export interface NotificationAction {
+  id: string;
+  label: string;
+  target: string | null;
+}
+
+export interface NotificationProgress {
+  current: number;
+  total: number | null;
+  unit: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  category: NotificationCategory;
+  eventType: string;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  source: string;
+  relatedId: string | null;
+  target: string | null;
+  actions: NotificationAction[];
+  dedupKey: string | null;
+  progress: NotificationProgress | null;
+  metadata: Record<string, string>;
+  occurrences: number;
+  createdAt: string;
+  updatedAt: string;
+  readAt: string | null;
+  dismissedAt: string | null;
+  resolvedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface NotificationSummary {
+  unread: number;
+  importantUnread: number;
+  criticalUnread: number;
+  active: number;
+}
+
+export interface NotificationListArgs {
+  unreadOnly?: boolean;
+  importantOnly?: boolean;
+  category?: NotificationCategory | null;
+  severity?: NotificationSeverity | null;
+  includeDismissed?: boolean;
+  includeResolved?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
 // ------------------------------------------------------------- command args
 
 export interface MemoryListFilter {
