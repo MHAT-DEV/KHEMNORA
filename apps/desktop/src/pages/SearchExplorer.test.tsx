@@ -5,6 +5,7 @@ import SearchExplorer from "./SearchExplorer";
 
 const apiMock = vi.hoisted(() => ({
   search: vi.fn(),
+  embeddingInfo: vi.fn(),
 }));
 
 vi.mock("../api", () => ({ api: apiMock }));
@@ -49,6 +50,28 @@ describe("SearchExplorer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.search.mockResolvedValue(result);
+    apiMock.embeddingInfo.mockResolvedValue({
+      installed: false,
+      status: { provider: "hashing" },
+    });
+  });
+
+  it("offers contextual model discovery only while the lexical fallback is active", async () => {
+    const { unmount } = render(<SearchExplorer />);
+    expect(await screen.findByText(/lexical fallback/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Find models" }),
+    ).toBeInTheDocument();
+    unmount();
+
+    apiMock.embeddingInfo.mockResolvedValue({
+      installed: true,
+      status: { provider: "neural" },
+    });
+    render(<SearchExplorer />);
+    await waitFor(() =>
+      expect(screen.queryByText(/lexical fallback/)).toBeNull(),
+    );
   });
 
   it("submits the query and renders results with channels", async () => {

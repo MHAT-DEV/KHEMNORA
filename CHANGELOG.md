@@ -4,6 +4,50 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.5] - 2026-12-22
+
+Internal development milestone: contextual Hugging Face model discovery,
+user-owned identity, explicit downloads and further runtime verification.
+Schema stays v12. Not a public release.
+
+### Added
+
+- Contextual model discovery: recommendations appear only inside a feature
+  that needs a model (Search while the lexical fallback is active, Settings →
+  Knowledge storage), never at startup or during maintenance.
+- Hugging Face metadata client: defensive parsing of model id, author, task,
+  tags, downloads, likes, license, gated state and files with sizes and
+  SHA-256.
+- Compatibility assessment (verified, likely compatible, unknown,
+  unsupported) based on the actual local GGUF runtime and the requested
+  feature; reranking is reported unsupported because no cross-encoder runtime
+  exists.
+- Hardware profile (OS, architecture, CPUs, total memory on Windows) with
+  explicit estimates and no GPU claims.
+- User-owned Hugging Face identity: optional token in the OS credential store,
+  sent only to huggingface.co, never to the frontend, agents, MCP, notifications
+  or logs. Anonymous discovery and downloads work without it.
+- Explicit model downloads with confirmation, size, progress, cancellation,
+  SHA-256 verification, atomic rename and Notifications Hub integration.
+- Desktop model dialog with identity connect/disconnect, recommendations,
+  trade-offs and confirmed downloads; CLI commands `embeddings recommend`,
+  `search`, `show`, `auth` and `download`.
+- Real desktop runtime evidence for toast display and suppression, Thai
+  language switching without restart, and anonymous live model discovery.
+
+### Changed
+
+- The model download notice moved into `khemnora-core` so the CLI and desktop
+  share one coalescing implementation.
+
+### Notes
+
+- Internal milestone: no tag, GitHub Release, installer, signature or updater
+  manifest is published.
+- Hugging Face metadata is untrusted; no repository code is executed.
+- Interactive verification of every theme and dialog control remains limited to
+  what UI Automation can reach.
+
 ## [0.4.4] - 2026-12-22
 
 Internal development milestone: completed notification integrations,

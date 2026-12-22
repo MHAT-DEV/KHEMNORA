@@ -650,8 +650,8 @@ mod credential {
         format!("KHEMNORA/vault/{generation}")
     }
 
-    pub fn save(generation: &str, secret: &[u8]) -> std::io::Result<()> {
-        let target = wide(&target(generation));
+    pub fn save(target: &str, secret: &[u8]) -> std::io::Result<()> {
+        let target = wide(target);
         let mut blob = secret.to_vec();
         let credential = CREDENTIALW {
             Flags: 0,
@@ -678,8 +678,8 @@ mod credential {
         Ok(())
     }
 
-    pub fn load(generation: &str) -> std::io::Result<Option<Vec<u8>>> {
-        let target = wide(&target(generation));
+    pub fn load(target: &str) -> std::io::Result<Option<Vec<u8>>> {
+        let target = wide(target);
         let mut credential: *mut CREDENTIALW = ptr::null_mut();
         let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };
         if ok == 0 {
@@ -702,17 +702,17 @@ mod credential {
         Ok(Some(value))
     }
 
-    pub fn delete(generation: &str) -> std::io::Result<()> {
-        let target = wide(&target(generation));
+    pub fn delete(target: &str) -> std::io::Result<bool> {
+        let target = wide(target);
         let ok = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
         if ok == 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
-                return Ok(());
+                return Ok(false);
             }
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     use zeroize::Zeroize;
@@ -734,7 +734,7 @@ fn key_file_path(generation: &str) -> Result<PathBuf> {
 pub fn save_master_key(generation: &str, key: &VaultSecret) -> Result<()> {
     #[cfg(windows)]
     {
-        credential::save(generation, key.expose()).map_err(|error| {
+        credential::save(&credential::target(generation), key.expose()).map_err(|error| {
             KhemnoraError::Config(format!(
                 "cannot store master key in Credential Manager: {error}"
             ))
@@ -758,7 +758,7 @@ pub fn save_master_key(generation: &str, key: &VaultSecret) -> Result<()> {
 pub fn load_master_key(generation: &str) -> Result<Option<VaultSecret>> {
     #[cfg(windows)]
     {
-        match credential::load(generation).map_err(|error| {
+        match credential::load(&credential::target(generation)).map_err(|error| {
             KhemnoraError::Config(format!(
                 "cannot read master key from Credential Manager: {error}"
             ))
@@ -793,9 +793,11 @@ pub fn load_master_key(generation: &str) -> Result<Option<VaultSecret>> {
 pub fn delete_master_key(generation: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        credential::delete(generation).map_err(|error| {
-            KhemnoraError::Config(format!("cannot delete old master key: {error}"))
-        })
+        credential::delete(&credential::target(generation))
+            .map(|_| ())
+            .map_err(|error| {
+                KhemnoraError::Config(format!("cannot delete old master key: {error}"))
+            })
     }
     #[cfg(not(windows))]
     {
@@ -804,6 +806,133 @@ pub fn delete_master_key(generation: &str) -> Result<()> {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+}
+
+// ------------------------------------------------- user-owned service secrets
+
+/// A variable-length secret for an external service (the user's own account).
+///
+/// Zeroizing, never printed, and separate from the fixed-size vault keys.
+pub struct ServiceSecret(Zeroizing<Vec<u8>>);
+
+impl ServiceSecret {
+    pub fn from_text(text: &str) -> Self {
+        Self(Zeroizing::new(text.as_bytes().to_vec()))
+    }
+
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Text form for building an `Authorization` header. Callers must never
+    /// log or return it.
+    pub fn as_text(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for ServiceSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ServiceSecret(<redacted>)")
+    }
+}
+
+/// One credential-store entry per external service the user connected.
+///
+/// These are the user's own identities (for example their Hugging Face
+/// account), never vault keys and never agent credentials.
+fn service_target(service: &str) -> Result<String> {
+    let valid = !service.is_empty()
+        && service.len() <= 64
+        && service.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || matches!(character, '-' | '_' | '.')
+        });
+    if !valid {
+        return Err(KhemnoraError::Invalid(
+            "service name must be a short lowercase identifier".to_string(),
+        ));
+    }
+    Ok(format!("KHEMNORA/service/{service}"))
+}
+
+/// Store a user-owned external-service token in the OS credential store.
+pub fn save_service_secret(service: &str, secret: &ServiceSecret) -> Result<()> {
+    let target = service_target(service)?;
+    #[cfg(windows)]
+    {
+        credential::save(&target, secret.expose()).map_err(|error| {
+            KhemnoraError::Config(format!(
+                "cannot store the {service} credential in Credential Manager: {error}"
+            ))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let path = key_file_path(&target)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension("tmp");
+        write_private(&temporary, &hex::encode(secret.expose()))?;
+        fs::rename(&temporary, &path)?;
+        sync_parent(&path);
+        Ok(())
+    }
+}
+
+/// Load a user-owned external-service token, if one is connected.
+pub fn load_service_secret(service: &str) -> Result<Option<ServiceSecret>> {
+    let target = service_target(service)?;
+    #[cfg(windows)]
+    {
+        match credential::load(&target).map_err(|error| {
+            KhemnoraError::Config(format!(
+                "cannot read the {service} credential from Credential Manager: {error}"
+            ))
+        })? {
+            Some(bytes) => Ok(Some(ServiceSecret::from_bytes(bytes))),
+            None => Ok(None),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let path = key_file_path(&target)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&path)?;
+        let bytes = hex::decode(text.trim()).map_err(|_| {
+            KhemnoraError::Invalid(format!("{service} credential file is not valid"))
+        })?;
+        Ok(Some(ServiceSecret::from_bytes(bytes)))
+    }
+}
+
+/// Disconnect a user-owned external service. Returns whether one existed.
+pub fn delete_service_secret(service: &str) -> Result<bool> {
+    let target = service_target(service)?;
+    #[cfg(windows)]
+    {
+        credential::delete(&target).map_err(|error| {
+            KhemnoraError::Config(format!("cannot delete the {service} credential: {error}"))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let path = key_file_path(&target)?;
+        if path.exists() {
+            fs::remove_file(path)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 

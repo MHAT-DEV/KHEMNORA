@@ -76,9 +76,14 @@ import type {
   McpServiceView,
   McpSettings,
   McpSettingsView,
+  HfIdentity,
+  HfModelInfo,
   McpStatus,
   Memory,
   MemoryDetail,
+  ModelDownloadOutcome,
+  ModelFeature,
+  ModelRecommendation,
   NotificationItem,
   NotificationListArgs,
   NotificationSummary,
@@ -480,6 +485,32 @@ export const api = {
   notificationsClear: (olderThanDays: number) =>
     invoke<number>("notifications_clear", { olderThanDays }),
   notificationsExpire: () => invoke<number>("notifications_expire"),
+
+  modelRecommendations: (feature: ModelFeature) =>
+    invoke<ModelRecommendation>("model_recommendations", { feature }),
+  modelSearch: (query: string, limit = 10) =>
+    invoke<HfModelInfo[]>("model_search", { query, limit }),
+  modelDetails: (repo: string) =>
+    invoke<HfModelInfo>("model_details", { repo }),
+  modelIdentityStatus: () => invoke<HfIdentity>("model_identity_status"),
+  modelConnectIdentity: (token: string) =>
+    invoke<HfIdentity>("model_connect_identity", { token }),
+  modelDisconnectIdentity: () =>
+    invoke<HfIdentity>("model_disconnect_identity"),
+  modelInstalled: () => invoke<string[]>("model_installed"),
+  modelDownload: (
+    repo: string,
+    file: string,
+    expectedSha256: string | null,
+    confirm: boolean,
+  ) =>
+    invoke<ModelDownloadOutcome>("model_download", {
+      repo,
+      file,
+      expectedSha256,
+      confirm,
+    }),
+  modelCancelDownload: () => invoke<void>("model_cancel_download"),
 };
 
 export type Api = typeof api;

@@ -449,6 +449,76 @@ export interface NotificationSummary {
   active: number;
 }
 
+// ------------------------------------------------------------ model discovery
+
+export type ModelFeature = "embedding" | "text_generation" | "reranking";
+export type ModelCompatibility =
+  | "verified"
+  | "potential"
+  | "unknown"
+  | "unsupported";
+
+export interface ModelFile {
+  name: string;
+  size: number | null;
+  sha256: string | null;
+}
+
+export interface HfModelInfo {
+  id: string;
+  author: string | null;
+  description: string | null;
+  pipelineTag: string | null;
+  tags: string[];
+  downloads: number;
+  likes: number;
+  lastModified: string | null;
+  license: string | null;
+  gated: boolean;
+  private: boolean;
+  files: ModelFile[];
+}
+
+export interface ModelAssessment {
+  model: HfModelInfo;
+  compatibility: ModelCompatibility;
+  reason: string;
+  estimatedMemoryBytes: number | null;
+  fitsMemory: boolean | null;
+}
+
+export interface HardwareProfile {
+  os: string;
+  arch: string;
+  cpus: number;
+  totalMemoryBytes: number | null;
+}
+
+export interface HfIdentity {
+  connected: boolean;
+  source: string;
+}
+
+export interface ModelRecommendation {
+  feature: ModelFeature;
+  models: ModelAssessment[];
+  hardware: HardwareProfile;
+  installed: string[];
+  explanation: string;
+  identity: HfIdentity;
+}
+
+export interface ModelDownloadOutcome {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface ModelProgress {
+  downloaded: number;
+  total: number | null;
+}
+
 export interface NotificationListArgs {
   unreadOnly?: boolean;
   importantOnly?: boolean;

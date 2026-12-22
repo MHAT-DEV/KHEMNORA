@@ -29,6 +29,7 @@ pub mod knowledge_integrity;
 pub mod lifecycle;
 pub mod mcp;
 pub mod migrations;
+pub mod model_hub;
 pub mod models;
 #[cfg(feature = "neural")]
 pub mod neural;
@@ -135,6 +136,11 @@ pub use mcp::{
     tools_without_capability, McpServer, McpToolInfo,
 };
 pub use migrations::{MigrationOutcome, MigrationStatus, PendingMigration};
+pub use model_hub::{
+    assess, hardware_profile, hf_connect_user, hf_disconnect_user, hf_identity_status,
+    Compatibility, HardwareProfile, HfClient, HfIdentity, HfModelInfo, ModelAssessment,
+    ModelDownloadOutcome, ModelFeature, ModelFile, ModelRecommendation,
+};
 pub use models::{
     AuditEntry, ContradictionCandidate, Document, DuplicateGroup, Entity, GraphIssue,
     GraphNeighborhood, Memory, MemoryFilter, MemoryKind, MemoryLink, MemoryPatch, MemoryRevision,

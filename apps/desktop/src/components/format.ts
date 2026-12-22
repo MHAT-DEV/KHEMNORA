@@ -6,6 +6,12 @@ export function formatDate(value: string | null | undefined): string {
   return value.replace("T", " ").replace(/Z$/, "").slice(0, 19);
 }
 
+export function formatBytes(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const mib = value / (1024 * 1024);
+  return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${mib.toFixed(1)} MiB`;
+}
+
 export function shortId(value: string): string {
   return value.length > 12 ? `${value.slice(0, 8)}…` : value;
 }

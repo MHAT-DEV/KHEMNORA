@@ -1,6 +1,6 @@
-# KHEMNORA 0.4.4 - Known Limitations
+# KHEMNORA 0.4.5 - Known Limitations
 
-Honest limits of the 0.4.4 development milestone (schema version 12, an
+Honest limits of the 0.4.5 development milestone (schema version 12, an
 additive migration from 11), observed or documented in this repository as of
 2026-12-22. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
@@ -401,3 +401,20 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   scroll performance on very long histories relies on that paging.
 - Toasts are one-shot UI: a toast closed by the user is not shown again for the
   same notification version, but the entry stays in the inbox.
+
+## Model discovery and downloads (0.4.5)
+
+- Recommendations need network access to Hugging Face; when it is unreachable
+  the dialog shows the error instead of a list.
+- Compatibility is metadata-based. A model can still fail to load (for example
+  an unsupported architecture), and that is reported at load time.
+- Only the smallest GGUF file of a repository is offered by default.
+- Gated repositories require the user's own accepted access on Hugging Face.
+- Downloads can be cancelled but not paused; a cancelled transfer removes its
+  partial file.
+- GPU and VRAM are not detected, so no GPU recommendations are made.
+- The Hugging Face identity is per installation in the OS credential store, not
+  part of the vault, and does not follow a backup.
+- The user-owned token flow is covered by automated tests and token-isolation
+  checks, not by a real Hugging Face account: this repository's tests never use
+  private credentials.

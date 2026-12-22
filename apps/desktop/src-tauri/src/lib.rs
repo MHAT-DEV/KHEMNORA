@@ -10,6 +10,7 @@ pub mod cli;
 pub mod cognitive;
 pub mod diagnostics;
 pub mod mcp;
+pub mod models;
 pub mod notifications;
 pub mod snap_layout;
 pub mod updater;
@@ -678,6 +679,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
         .manage(McpService::default())
+        .manage(models::ModelDownloadState::default())
         .manage(updater::UpdateState::default())
         .setup(move |app| {
             updater::record_startup_health(vault_open);
@@ -834,6 +836,15 @@ pub fn run() {
             notifications::notifications_resolve,
             notifications::notifications_clear,
             notifications::notifications_expire,
+            models::model_recommendations,
+            models::model_search,
+            models::model_details,
+            models::model_identity_status,
+            models::model_connect_identity,
+            models::model_disconnect_identity,
+            models::model_installed,
+            models::model_download,
+            models::model_cancel_download,
             updater::app_version,
             updater::check_update,
             updater::open_releases_page,

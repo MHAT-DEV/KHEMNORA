@@ -552,6 +552,9 @@ critical entries ([`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md)).
 0.4.4 completes it with model-download, backup and restore notifications,
 cross-process and multi-vault verification, inbox pagination and runtime GUI
 checks.
+0.4.5 adds contextual Hugging Face model discovery: feature-specific
+recommendations, compatibility assessment, user-owned identity and explicitly
+confirmed downloads ([`docs/MODEL_HUB.md`](docs/MODEL_HUB.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

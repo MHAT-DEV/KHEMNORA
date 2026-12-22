@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useEventVersion } from "../events";
 import type {
@@ -19,6 +19,7 @@ import {
   PageHeader,
 } from "../components/ui";
 import { shortId } from "../components/format";
+import { ModelRecommendations } from "../components/ModelRecommendations";
 import { ScoreBar } from "../components/ScoreBar";
 import { TagList } from "../components/TagInput";
 import { kindTone, verificationTone } from "../components/tone";
@@ -60,6 +61,22 @@ export default function SearchExplorer() {
   const [result, setResult] = useState<RetrievalResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Contextual model hint: only on this feature, never at startup.
+  const [modelReady, setModelReady] = useState<boolean | null>(null);
+  const [modelDialogOpen, setModelDialogOpen] = useState(false);
+
+  const checkModel = useCallback(async () => {
+    try {
+      const info = await api.embeddingInfo();
+      setModelReady(info.installed || info.status.provider !== "hashing");
+    } catch {
+      setModelReady(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkModel();
+  }, [checkModel]);
   const [lastArgs, setLastArgs] = useState<SearchArgs | null>(null);
   const [resultVersion, setResultVersion] = useState(0);
   const version = useEventVersion({
@@ -134,6 +151,15 @@ export default function SearchExplorer() {
           </Button>
         }
       />
+
+      {modelReady === false ? (
+        <div className="notice">
+          <span>{t("models.searchNotice")}</span>
+          <Button variant="ghost" onClick={() => setModelDialogOpen(true)}>
+            {t("models.find")}
+          </Button>
+        </div>
+      ) : null}
 
       <Card title={t("search.queryTitle")}>
         <form className="form-grid" onSubmit={handleSearch}>
@@ -376,6 +402,15 @@ export default function SearchExplorer() {
           )}
         </>
       ) : null}
+
+      <ModelRecommendations
+        open={modelDialogOpen}
+        feature="embedding"
+        onClose={() => {
+          setModelDialogOpen(false);
+          void checkModel();
+        }}
+      />
     </>
   );
 }

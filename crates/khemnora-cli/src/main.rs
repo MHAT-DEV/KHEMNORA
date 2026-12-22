@@ -4,14 +4,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use khemnora_core::model_hub::ModelDownloadNotice;
 use khemnora_core::{
-    analyze_contradictions, consolidate_memories, extract_memories, provider_from_config,
-    suggest_relationships, summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan,
-    EmbeddingProvider, Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, LoadedEmbedder,
-    Memory, MemoryFilter, MemoryKind, MemoryPatch, NewDocument, NewEntity, NewMemory,
-    NewNotification, NewRelationship, Notification, NotificationAction, NotificationCategory,
-    NotificationFilter, NotificationProgress, NotificationSeverity, NotificationTarget,
-    RetrievalQuery, SearchMode, Store, VerificationStatus,
+    analyze_contradictions, consolidate_memories, extract_memories, hf_connect_user,
+    hf_disconnect_user, hf_identity_status, provider_from_config, suggest_relationships,
+    summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan, EmbeddingProvider,
+    Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, HfClient, LoadedEmbedder, Memory,
+    MemoryFilter, MemoryKind, MemoryPatch, ModelFeature, NewDocument, NewEntity, NewMemory,
+    NewNotification, NewRelationship, Notification, NotificationCategory, NotificationFilter,
+    NotificationSeverity, RetrievalQuery, SearchMode, Store, VerificationStatus,
 };
 
 #[derive(Parser)]
@@ -1351,6 +1352,52 @@ enum EmbeddingsCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Find Hugging Face models for a feature (nothing is downloaded)
+    Recommend {
+        /// embedding, text_generation or reranking
+        #[arg(long, default_value = "embedding")]
+        feature: String,
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+    },
+    /// Search Hugging Face model repositories (anonymous unless connected)
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Show one Hugging Face model repository and its files
+    Show { repo: String },
+    /// Inspect, connect or disconnect your own Hugging Face identity
+    Auth {
+        #[command(subcommand)]
+        action: HfAuthCommand,
+    },
+    /// Download one GGUF file from Hugging Face after explicit confirmation
+    Download {
+        /// Repository id, for example owner/model
+        repo: String,
+        /// File inside the repository; defaults to its smallest GGUF
+        #[arg(long)]
+        file: Option<String>,
+        /// Confirm the download
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum HfAuthCommand {
+    /// Show whether your own Hugging Face identity is connected
+    Status,
+    /// Store your own token in the OS credential store
+    Connect {
+        /// File containing the token (never pass it on the command line)
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+    },
+    /// Remove your stored Hugging Face identity
+    Disconnect,
 }
 
 #[derive(Subcommand)]
@@ -3565,46 +3612,10 @@ fn download_with_progress(
         .and_then(|name| name.to_str())
         .unwrap_or("model")
         .to_string();
-    let dedup_key = format!("model:download:{file_name}");
-    let target = NotificationTarget::parse("settings/storage").ok();
-    let build = |severity: NotificationSeverity,
-                 title: &str,
-                 message: String,
-                 progress: Option<NotificationProgress>| {
-        let mut new = NewNotification::new(
-            NotificationCategory::Model,
-            "model.download",
-            severity,
-            title,
-        )
-        .message(message)
-        .source("embeddings")
-        .dedup(dedup_key.clone())
-        .metadata("file", &file_name);
-        if let Some(target) = target.clone() {
-            new = new
-                .target(target.clone())
-                .action(NotificationAction::navigate(
-                    "open-models",
-                    "Open model settings",
-                    target,
-                ));
-        }
-        if let Some(progress) = progress {
-            new = new.progress(progress);
-        }
-        new
-    };
-    let _ = store.notify(&build(
-        NotificationSeverity::Info,
-        "Model download started",
-        format!("Downloading {file_name}."),
-        Some(NotificationProgress::new(0, None, "bytes")),
-    ));
+    let mut notice = ModelDownloadNotice::new(&file_name);
+    notice.start(store);
 
     let mut last_reported = 0u64;
-    let mut last_notified = 0u64;
-    let mut last_percent = u64::MAX;
     let mut reporter = |done: u64, total: Option<u64>| {
         if !quiet && done.saturating_sub(last_reported) >= 16 * 1024 * 1024 {
             last_reported = done;
@@ -3617,54 +3628,39 @@ fn download_with_progress(
                 _ => eprint!("\r  downloaded {:.1} MiB", done as f64 / 1e6),
             }
         }
-        // Coalesce: one durable update per 5% (or per 4 MiB if the size is
-        // unknown), so a progress callback never becomes a write storm.
-        let worth_writing = match total {
-            Some(total) if total > 0 => {
-                let percent = done.saturating_mul(100) / total;
-                let changed = percent / 5 != last_percent / 5 || done == total;
-                last_percent = percent;
-                changed
-            }
-            _ => done.saturating_sub(last_notified) >= 4 * 1024 * 1024,
-        };
-        if !worth_writing {
-            return;
-        }
-        last_notified = done;
-        let _ = store.notify(&build(
-            NotificationSeverity::Info,
-            "Model download in progress",
-            format!("Downloading {file_name}: {:.1} MiB.", done as f64 / 1e6),
-            Some(NotificationProgress::new(done, total, "bytes")),
-        ));
+        notice.report(store, done, total);
     };
     let result = download_model(url, destination, &mut reporter);
     if !quiet {
         eprintln!();
     }
-    // Close the progress entry so the terminal entry with the same key starts
-    // fresh: a retry after a failure must not inherit the old severity.
-    let _ = store.dismiss_notifications_by_dedup(&dedup_key);
+    notice.close(store);
     match result {
         Ok(path) => {
-            let _ = store.notify(&build(
-                NotificationSeverity::Success,
-                "Model downloaded",
+            notice.succeeded(
+                store,
                 format!("{file_name} is ready. Activate it with `khem embeddings init`."),
-                None,
-            ));
+            );
             Ok(path)
         }
         Err(error) => {
-            let _ = store.notify(&build(
-                NotificationSeverity::Error,
-                "Model download failed",
-                format!("{file_name} was not downloaded: {error}"),
-                None,
-            ));
+            notice.failed(store, format!("{file_name} was not downloaded: {error}"));
             Err(error.into())
         }
+    }
+}
+
+fn human_size(bytes: Option<u64>) -> String {
+    match bytes {
+        Some(bytes) => {
+            let mib = bytes as f64 / (1024.0 * 1024.0);
+            if mib >= 1024.0 {
+                format!("{:.1} GiB", mib / 1024.0)
+            } else {
+                format!("{mib:.1} MiB")
+            }
+        }
+        None => "size unknown".to_string(),
     }
 }
 
@@ -3932,6 +3928,258 @@ fn run_embeddings(
                 print_json(&serde_json::json!({ "removed": removed }))?;
             } else {
                 println!("pruned {removed} vector rows from inactive models");
+            }
+        }
+        EmbeddingsCommand::Recommend { feature, limit } => {
+            let feature = ModelFeature::parse(&feature).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown feature `{feature}`; use embedding, text_generation or reranking"
+                )
+            })?;
+            let client = HfClient::from_user_identity()?;
+            let recommendation = client.recommend(feature, limit)?;
+            if json {
+                print_json(&recommendation)?;
+            } else {
+                println!("feature:   {}", recommendation.feature.as_str());
+                println!("identity:  {}", recommendation.identity.source);
+                println!(
+                    "hardware:  {} {} / {} CPUs{}",
+                    recommendation.hardware.os,
+                    recommendation.hardware.arch,
+                    recommendation.hardware.cpus,
+                    recommendation
+                        .hardware
+                        .total_memory_bytes
+                        .map(|bytes| format!(
+                            " / {:.1} GiB RAM",
+                            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                        ))
+                        .unwrap_or_default()
+                );
+                if !recommendation.installed.is_empty() {
+                    println!("installed: {}", recommendation.installed.join(", "));
+                }
+                println!("{}", recommendation.explanation);
+                for (index, assessment) in recommendation.models.iter().enumerate() {
+                    println!();
+                    println!(
+                        "{}. {}  [{}]",
+                        index + 1,
+                        assessment.model.id,
+                        assessment.compatibility.as_str()
+                    );
+                    if let Some(description) = &assessment.model.description {
+                        println!("   {description}");
+                    }
+                    println!("   {}", assessment.reason);
+                    if let Some(file) = assessment.model.primary_gguf() {
+                        println!("   file: {} ({})", file.name, human_size(file.size));
+                        println!(
+                            "   download: khem embeddings download {} --file {} --yes",
+                            assessment.model.id, file.name
+                        );
+                    }
+                    if let Some(memory) = assessment.estimated_memory_bytes {
+                        println!(
+                            "   estimated memory: {} (estimate)",
+                            human_size(Some(memory))
+                        );
+                    }
+                    if assessment.fits_memory == Some(false) {
+                        println!("   note: may not fit comfortably in this machine's memory");
+                    }
+                    if let Some(license) = &assessment.model.license {
+                        println!("   license: {license}");
+                    }
+                }
+            }
+        }
+        EmbeddingsCommand::Search { query, limit } => {
+            let client = HfClient::from_user_identity()?;
+            let models = client.search(&query, limit)?;
+            if json {
+                print_json(&models)?;
+            } else if models.is_empty() {
+                println!("no models found");
+            } else {
+                for model in &models {
+                    println!(
+                        "{}  downloads {}  likes {}",
+                        model.id, model.downloads, model.likes
+                    );
+                    if let Some(task) = &model.pipeline_tag {
+                        println!("   task: {task}");
+                    }
+                    if model.gated || model.private {
+                        println!("   access: requires your own Hugging Face account");
+                    }
+                }
+            }
+        }
+        EmbeddingsCommand::Show { repo } => {
+            let client = HfClient::from_user_identity()?;
+            let model = client.details(&repo)?;
+            if json {
+                print_json(&model)?;
+            } else {
+                println!("model:     {}", model.id);
+                println!("author:    {}", model.author.clone().unwrap_or_default());
+                println!(
+                    "task:      {}",
+                    model
+                        .pipeline_tag
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string())
+                );
+                println!(
+                    "license:   {}",
+                    model
+                        .license
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string())
+                );
+                println!("downloads: {}", model.downloads);
+                if let Some(description) = &model.description {
+                    println!("about:     {description}");
+                }
+                if model.gated || model.private {
+                    println!("access:    requires your own Hugging Face account");
+                }
+                println!("files:");
+                for file in &model.files {
+                    if file.name.to_ascii_lowercase().ends_with(".gguf") {
+                        println!("  {}  {}", file.name, human_size(file.size));
+                    }
+                }
+            }
+        }
+        EmbeddingsCommand::Auth { action } => match action {
+            HfAuthCommand::Status => {
+                let identity = hf_identity_status()?;
+                if json {
+                    print_json(&identity)?;
+                } else {
+                    println!(
+                        "Hugging Face identity: {}",
+                        if identity.connected {
+                            "your connected account"
+                        } else {
+                            "anonymous (public models only)"
+                        }
+                    );
+                }
+            }
+            HfAuthCommand::Connect { token_file } => {
+                let token = match token_file {
+                    Some(path) => fs::read_to_string(&path)
+                        .with_context(|| format!("cannot read {}", path.display()))?,
+                    None => {
+                        if std::io::stdin().is_terminal() {
+                            rpassword::prompt_password("Paste your Hugging Face token (hidden): ")?
+                        } else {
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line)?;
+                            line
+                        }
+                    }
+                };
+                let identity = hf_connect_user(&token)?;
+                if json {
+                    print_json(&identity)?;
+                } else {
+                    println!(
+                        "connected: your Hugging Face identity is stored in the OS credential store"
+                    );
+                }
+            }
+            HfAuthCommand::Disconnect => {
+                let identity = hf_disconnect_user()?;
+                if json {
+                    print_json(&identity)?;
+                } else {
+                    println!("disconnected: downloads use anonymous access again");
+                }
+            }
+        },
+        EmbeddingsCommand::Download { repo, file, yes } => {
+            let client = HfClient::from_user_identity()?;
+            let details = client.details(&repo)?;
+            let chosen = match file.as_deref() {
+                Some(name) => details
+                    .files
+                    .iter()
+                    .find(|candidate| candidate.name == name)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("`{name}` is not a file in {repo}"))?,
+                None => details
+                    .primary_gguf()
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("{repo} publishes no GGUF file"))?,
+            };
+            let identity = hf_identity_status()?;
+            println!("model:    {}", details.id);
+            println!("file:     {}", chosen.name);
+            println!("size:     {}", human_size(chosen.size));
+            println!(
+                "identity: {}",
+                if identity.connected {
+                    "your Hugging Face account"
+                } else {
+                    "anonymous (public access)"
+                }
+            );
+            if details.gated || details.private {
+                println!(
+                    "access:   gated or private; connect your own account if the download is refused"
+                );
+            }
+            if !yes {
+                bail!(
+                    "nothing was downloaded.\nRe-run with `--yes` to download {}.",
+                    chosen.name
+                );
+            }
+            let file_name = chosen.name.rsplit('/').next().unwrap_or("model.gguf");
+            let mut notice = ModelDownloadNotice::new(file_name);
+            notice.start(store);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut reporter = |done: u64, total: Option<u64>| {
+                notice.report(store, done, total);
+            };
+            let result = client.download(
+                config,
+                &repo,
+                &chosen.name,
+                chosen.sha256.as_deref(),
+                &cancel,
+                &mut reporter,
+            );
+            notice.close(store);
+            match result {
+                Ok(outcome) => {
+                    notice.succeeded(
+                        store,
+                        format!(
+                            "{file_name} downloaded and verified ({}).",
+                            human_size(Some(outcome.bytes))
+                        ),
+                    );
+                    if json {
+                        print_json(&outcome)?;
+                    } else {
+                        println!("downloaded: {}", outcome.path.display());
+                        println!("sha256:     {}", outcome.sha256);
+                        println!(
+                            "next:       khem embeddings init --path {}",
+                            outcome.path.display()
+                        );
+                    }
+                }
+                Err(error) => {
+                    notice.failed(store, format!("{file_name} was not downloaded: {error}"));
+                    return Err(error.into());
+                }
             }
         }
     }

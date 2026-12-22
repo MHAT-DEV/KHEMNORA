@@ -1199,6 +1199,53 @@ fn restore_reports_completion_in_the_restored_vault() {
 }
 
 #[test]
+fn restore_carries_unresolved_critical_notifications() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+    run(&vault, &["mem", "add", "semantic", "before the backup"]);
+    let backup = dir.path().join("snapshot.db");
+    let output = run(&vault, &["backup", "--to", backup.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    // A critical entry written after the snapshot exists only in the current
+    // vault; the restore must carry it into the restored database.
+    {
+        let config = khemnora_core::Config::load(Some(vault.clone())).unwrap();
+        let (mut store, _) = khemnora_core::vault::open_session(&config).unwrap();
+        store
+            .notify(
+                &khemnora_core::NewNotification::new(
+                    khemnora_core::NotificationCategory::Security,
+                    "security.violation",
+                    khemnora_core::NotificationSeverity::Critical,
+                    "Permission violation before restore",
+                )
+                .message("An agent exceeded its capabilities.")
+                .source("mcp"),
+            )
+            .unwrap();
+    }
+
+    let output = run(
+        &vault,
+        &["restore", "--from", backup.to_str().unwrap(), "--yes"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let entries = notifications(&vault);
+    assert!(
+        entries.iter().any(|entry| {
+            entry["title"] == "Permission violation before restore"
+                && entry["severity"] == "critical"
+        }),
+        "critical entry was not carried: {entries:?}"
+    );
+    assert!(has_notification(&vault, "Vault restored"));
+}
+
+#[test]
 fn failed_restore_is_notified_and_the_vault_stays_usable() {
     let _guard = vault_lock();
     let dir = TempDir::new().expect("tempdir");
@@ -1247,6 +1294,108 @@ fn model_download_notifies_completion_without_progress_spam() {
         .map(str::to_string)
         .collect();
     assert_eq!(titles, vec!["Model downloaded".to_string()], "{titles:?}");
+}
+
+fn run_with_env(vault: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = khem();
+    command.arg("--vault").arg(vault).args(args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.output().expect("run khem")
+}
+
+#[test]
+fn hugging_face_discovery_and_confirmed_download_work_through_the_cli() {
+    use std::io::{Read, Write};
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+
+    let model_bytes: &[u8] = b"GGUF cli model payload";
+    let details = serde_json::json!({
+        "id": "acme/embed",
+        "author": "acme",
+        "pipeline_tag": "feature-extraction",
+        "tags": ["gguf", "license:mit"],
+        "downloads": 7,
+        "siblings": [{"rfilename": "model.gguf", "size": model_bytes.len()}]
+    });
+    let search = serde_json::json!([details]).to_string();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let path = request.lines().next().unwrap_or_default();
+            let body: Vec<u8> = if path.contains("/resolve/main/") {
+                model_bytes.to_vec()
+            } else if path.contains("/api/models/acme/embed") {
+                details.to_string().into_bytes()
+            } else {
+                search.clone().into_bytes()
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    let endpoint = format!("http://{address}");
+    let env = [("KHEMNORA_HF_ENDPOINT", endpoint.as_str())];
+
+    let search_output = run_with_env(
+        &vault,
+        &["--json", "embeddings", "search", "embedding"],
+        &env,
+    );
+    assert!(search_output.status.success(), "{}", stderr(&search_output));
+    let found = json(&search_output);
+    assert_eq!(found[0]["id"], "acme/embed");
+
+    let show_output = run_with_env(
+        &vault,
+        &["--json", "embeddings", "show", "acme/embed"],
+        &env,
+    );
+    assert!(show_output.status.success(), "{}", stderr(&show_output));
+    assert_eq!(json(&show_output)["files"][0]["name"], "model.gguf");
+
+    // Without --yes nothing is downloaded.
+    let refused = run_with_env(&vault, &["embeddings", "download", "acme/embed"], &env);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("nothing was downloaded"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!vault.join("models").join("model.gguf").exists());
+
+    // Explicit consent downloads and verifies the file.
+    let downloaded = run_with_env(
+        &vault,
+        &[
+            "embeddings",
+            "download",
+            "acme/embed",
+            "--file",
+            "model.gguf",
+            "--yes",
+        ],
+        &env,
+    );
+    assert!(downloaded.status.success(), "{}", stderr(&downloaded));
+    let model = vault.join("models").join("model.gguf");
+    assert_eq!(std::fs::read(&model).unwrap(), model_bytes);
+    assert!(has_notification(&vault, "Model downloaded"));
 }
 
 #[test]

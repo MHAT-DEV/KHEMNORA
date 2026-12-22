@@ -29,6 +29,7 @@ import { useTheme, type ThemeMode } from "../theme";
 import { pendingWork, restartRequest } from "../window";
 import { useUpdates } from "../updates";
 import { useNotifications } from "../notifications";
+import { ModelRecommendations } from "../components/ModelRecommendations";
 import Integrations, { HealthPanel } from "./Integrations";
 import "./workspace.css";
 
@@ -136,6 +137,7 @@ export default function Settings() {
 
   const [embedding, setEmbedding] = useState<EmbeddingInfo | null>(null);
   const [modelPath, setModelPath] = useState("");
+  const [modelDialogOpen, setModelDialogOpen] = useState(false);
   const [configuringModel, setConfiguringModel] = useState(false);
   const [embeddingError, setEmbeddingError] = useState<string | null>(null);
   const [embeddingNotice, setEmbeddingNotice] = useState<string | null>(null);
@@ -353,7 +355,7 @@ export default function Settings() {
                       <div className="about-name">KHEMNORA</div>
                       <div className="muted">{t("app.brandSub")}</div>
                       <div className="muted small">
-                        v{appVersion ?? "0.4.4"} · MIT
+                        v{appVersion ?? "0.4.5"} · MIT
                       </div>
                       <p className="muted small">
                         {t("settings.about.description")}
@@ -720,6 +722,12 @@ export default function Settings() {
                             ? t("settings.embedding.installing")
                             : t("settings.embedding.install")}
                         </Button>
+                        <Button
+                          variant="ghost"
+                          onClick={() => setModelDialogOpen(true)}
+                        >
+                          {t("models.find")}
+                        </Button>
                       </div>
                     </>
                   ) : (
@@ -819,7 +827,7 @@ export default function Settings() {
                 <dl className="kv">
                   <dt>{t("settings.updates.currentVersion")}</dt>
                   <dd>
-                    <Badge tone="neutral">v{appVersion ?? "0.4.4"}</Badge>
+                    <Badge tone="neutral">v{appVersion ?? "0.4.5"}</Badge>
                   </dd>
                 </dl>
                 <div className="filter-row">
@@ -1028,7 +1036,7 @@ export default function Settings() {
                     <dt>{t("settings.vault.database")}</dt>
                     <dd className="mono">{vault.databasePath}</dd>
                     <dt>{t("health.version")}</dt>
-                    <dd>v{appVersion ?? "0.4.4"}</dd>
+                    <dd>v{appVersion ?? "0.4.5"}</dd>
                   </dl>
                 </Card>
                 <HealthPanel />
@@ -1044,6 +1052,12 @@ export default function Settings() {
           description={t("settings.noVault.description")}
         />
       ) : null}
+
+      <ModelRecommendations
+        open={modelDialogOpen}
+        feature="embedding"
+        onClose={() => setModelDialogOpen(false)}
+      />
     </>
   );
 }
