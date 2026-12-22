@@ -481,3 +481,36 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   embedding model.
 - Desktop AI commands are covered by core tests and frontend component tests;
   no manual packaged-GUI click-through was recorded for 0.4.8.
+
+## Knowledge quality and capability evaluation (0.4.9)
+
+- Capability levels come from eight fixed probes. `quality_evaluated` means
+  every probe for that task passed; it is not a general model benchmark.
+- Only the 135M SmolLM2 instruct model and nomic-embed-text were available
+  locally. Larger instruct models were not tested.
+- The built-in retrieval corpus labels cases, not documents, by language.
+  Cross-language groups have three queries each and binary relevance, so the
+  numbers are indicative, not a full multilingual benchmark.
+- No multilingual GGUF embedding model is installed. The
+  `multilingual-e5-small` registry entry has no download source. Cross-language
+  numbers with the hashing embedder are lexical artifacts and are not semantic
+  evidence. The available real embedder (nomic-embed-text-v1.5) is
+  English-first and measured no cross-language gain.
+- Embedding identity now includes pooling, prefixes and the token limit.
+  Existing vectors from the previous identity are kept beside the new model but
+  must be re-embedded; a one-time reindex is expected after upgrading.
+- Quality detection is deterministic and lexical/claim-based. Paraphrased
+  duplicates can be missed; the labelled synthetic evaluation reports the false
+  negatives. No model-assisted quality detection is claimed.
+- Quality scans are bounded (5000 memories, 200 pairs, 500 issues by default
+  caps in the core detectors). Results can differ at page boundaries because
+  near-duplicate pairs are computed over the full vault and then filtered.
+- Dismiss/resolve decisions are stored in the additive v13 table; they never
+  merge, rewrite or delete a memory. A v12 binary refuses a v13 vault, so
+  rollback requires the pre-migration backup.
+- Packaged desktop verification covered launch, existing-vault open, memory
+  search without AI, the Knowledge Quality scan, the capability panel surface,
+  and clean close/reopen through UI Automation. Theme/language switching, AI
+  accept/reject, Stop, live network capture, installer/upgrade isolation,
+  multi-DPI and screen-reader behavior remain unverified. The machine has no
+  admin session, one monitor and no disposable Windows VM.

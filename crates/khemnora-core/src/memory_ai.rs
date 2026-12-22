@@ -211,7 +211,7 @@ const PLACEHOLDER_FRAGMENTS: &[&str] = &[
     "from source",
 ];
 
-fn is_placeholder(text: &str) -> bool {
+pub(crate) fn is_placeholder(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     if lower.is_empty() {
         return true;
@@ -243,7 +243,7 @@ fn shingles(text: &str, width: usize) -> HashSet<String> {
 
 /// A small model may echo the prompt instead of summarizing. Reject it so an
 /// echo is never shown or stored as a summary.
-fn looks_like_echo(summary: &str, source: &str) -> bool {
+pub(crate) fn looks_like_echo(summary: &str, source: &str) -> bool {
     let summary_chars = summary.chars().count();
     let source_chars = source.chars().count();
     if summary_chars == 0 || source_chars == 0 {

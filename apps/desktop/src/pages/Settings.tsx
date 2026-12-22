@@ -31,6 +31,8 @@ import { useUpdates } from "../updates";
 import { useNotifications } from "../notifications";
 import { ModelRecommendations } from "../components/ModelRecommendations";
 import { GenerationPanel } from "../components/GenerationPanel";
+import { ModelCapabilityPanel } from "../components/ModelCapabilityPanel";
+import { RetrievalBenchmarkPanel } from "../components/RetrievalBenchmarkPanel";
 import Integrations, { HealthPanel } from "./Integrations";
 import "./workspace.css";
 
@@ -388,6 +390,8 @@ export default function Settings() {
                   </dl>
                 </Card>
 
+                <ModelCapabilityPanel />
+
                 <Card title={t("settings.apiKeys.title")}>
                   <p className="muted">{t("settings.apiKeys.description")}</p>
                 </Card>
@@ -742,6 +746,8 @@ export default function Settings() {
                   ) : null}
                   <p className="muted small">{t("settings.embedding.hint")}</p>
                 </Card>
+
+                <RetrievalBenchmarkPanel />
 
                 <GenerationPanel />
               </>

@@ -620,15 +620,21 @@ fn v12_migration_is_additive_and_preserves_v11_data() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
-            "DROP TABLE notifications; DELETE FROM schema_migrations WHERE version = 12;",
+            "DROP TABLE memory_quality_decisions;
+             DELETE FROM schema_migrations WHERE version = 13;
+             DROP TABLE notifications;
+             DELETE FROM schema_migrations WHERE version = 12;",
         )
         .unwrap();
     }
     assert_eq!(store.schema_version().unwrap(), 11);
 
     let outcome = store.migrate().unwrap();
-    assert_eq!(outcome.applied, vec![12]);
-    assert_eq!(outcome.current_version, 12);
+    assert_eq!(outcome.applied, vec![12, 13]);
+    assert_eq!(
+        outcome.current_version,
+        khemnora_core::migrations::latest_version()
+    );
     assert_eq!(
         store.get_memory(&memory.id).unwrap().unwrap().content,
         "survives the notifications migration"

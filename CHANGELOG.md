@@ -4,6 +4,67 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.9] - 2026-12-22
+
+Internal development milestone: knowledge quality, multilingual retrieval
+evidence and AI workflow reliability. Schema v13 (additive). Not a public
+release.
+
+### Added
+
+- Model capability evaluation with a fixed, reproducible probe set covering
+  English and Thai instructions, summarization, JSON extraction, mixed-language
+  extraction, source-grounded quoting and memory enrichment. Each task reports
+  one evidence level: `unsupported`, `unknown`, `runtime_compatible`,
+  `task_compatible`, `inference_verified` or `quality_evaluated`, plus per-probe
+  failures. Loading a model is never treated as task quality.
+- `khem ai capability [--task]` and a Settings panel that run the evaluation
+  explicitly, with cancellation.
+- Cross-language retrieval cases (`th->en`, `en->th`) in the built-in
+  benchmark, grouped metrics, embedder identity/dimensions, a semantic-evidence
+  flag, indexing latency and vector storage size. Hashing embeddings are marked
+  as lexical evidence, never multilingual semantic evidence.
+- `EmbeddingPlan` identity now includes pooling, query/document prefixes and the
+  token limit, so changing the embedding recipe re-embeds instead of silently
+  reusing incompatible vectors.
+- Memory quality review over the existing deterministic detectors: exact and
+  normalized duplicates, near duplicates, claim contradictions, superseded or
+  temporally distinct claims, uncertain relations and model-derived memories
+  without a source. Each issue carries certainty, confidence, affected ids and
+  evidence.
+- Additive schema v13 `memory_quality_decisions`: dismiss, resolve and reopen
+  decisions are persisted and audited while memories are never merged,
+  rewritten or deleted by a decision.
+- `khem knowledge quality scan|decisions|dismiss|resolve|reopen` and a Quality
+  tab in the Knowledge area with an "open memory" handoff.
+- Detection metrics (precision, recall, F1, false positives and negatives) over
+  a labelled synthetic vault for duplicate and contradiction detection.
+
+### Changed
+
+- The retrieval benchmark report records which embedder produced it; the CLI
+  prints a caveat when that embedder is lexical-only.
+- The ANN embedding revision now references the shared index format constant
+  instead of a duplicated literal.
+
+### Fixed
+
+- A late AI reply can no longer overwrite a newer request or a different
+  selected memory: each run has an id, and switching memory invalidates the
+  previous run.
+- `khem ai summarize-collection` reports an explicit error when every selected
+  memory is empty instead of returning an empty summary.
+
+### Verified
+
+- Rust workspace: 704 passed, 0 failed, 25 ignored across 60 suites.
+- Real local-model suites: 11 generation, 3 embedding and 1 CLI inference test.
+- Frontend: 174 passed in 37 files; TypeScript, the production build,
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Packaged `khemnora-desktop.exe` launched, opened the vault, searched a memory
+  without AI, ran the Knowledge Quality scan, showed the capability panel and
+  closed cleanly through UI Automation.
+
 ## [0.4.8] - 2026-12-22
 
 Internal development milestone: local AI workflows for memory and knowledge.

@@ -76,13 +76,15 @@ fn migrations_reapply_additively_and_preserve_memory_and_audit_head() {
         .expect("memory");
     let audit_head = store.audit_head().expect("audit head");
 
-    // Simulate the v9 shape on this disposable vault: remove the v10 and v11
-    // objects and their migration records, keeping every knowledge and audit
-    // row. Re-running migrate must recreate everything additively.
+    // Simulate the v9 shape on this disposable vault: remove later objects and
+    // their migration records, keeping every knowledge and audit row.
+    // Re-running migrate must recreate everything additively.
     {
         let conn = rusqlite::Connection::open(&path).expect("raw connection");
         conn.execute_batch(
-            "DROP TABLE notifications;
+            "DROP TABLE memory_quality_decisions;
+             DELETE FROM schema_migrations WHERE version = 13;
+             DROP TABLE notifications;
              DELETE FROM schema_migrations WHERE version = 12;
              DROP TABLE retrieval_cooccurrence;
              DROP TABLE retrieval_context_stats;
@@ -108,7 +110,7 @@ fn migrations_reapply_additively_and_preserve_memory_and_audit_head() {
     assert_eq!(store.schema_version().expect("version"), 9);
 
     let outcome = store.migrate().expect("migrate again");
-    assert_eq!(outcome.applied, vec![10, 11, 12]);
+    assert_eq!(outcome.applied, vec![10, 11, 12, 13]);
     assert_eq!(
         outcome.current_version,
         khemnora_core::migrations::latest_version()

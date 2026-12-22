@@ -90,6 +90,15 @@ const extraction: StructuredExtraction = {
   model: "test-model",
 };
 
+const collectionSummary = {
+  summary: "Fresh summary.",
+  includedIds: [memory.id],
+  omittedIds: [],
+  truncatedIds: [],
+  batches: 1,
+  model: "test-model",
+};
+
 function renderAssist() {
   return render(
     <LanguageProvider>
@@ -110,6 +119,27 @@ beforeEach(() => {
 });
 
 describe("MemoryAiAssist", () => {
+  it("discards a late reply from an older request", async () => {
+    let resolveEnrich: (value: MemoryEnrichment) => void = () => {};
+    apiMock.memoryAiEnrich.mockReturnValue(
+      new Promise((resolve) => {
+        resolveEnrich = resolve;
+      }),
+    );
+    apiMock.memoryAiSummarize.mockResolvedValue(collectionSummary);
+    renderAssist();
+
+    fireEvent.click(screen.getByRole("button", { name: "Improve" }));
+    await waitFor(() => expect(apiMock.memoryAiEnrich).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Summarize" }));
+    await screen.findByText("Fresh summary.");
+
+    resolveEnrich(enrichment);
+    await waitFor(() => expect(apiMock.memoryAiEnrich).toHaveBeenCalled());
+    expect(screen.queryByLabelText("Improved content")).not.toBeInTheDocument();
+    expect(screen.getByText("Fresh summary.")).toBeInTheDocument();
+  });
+
   it("applies an enrichment only after review", async () => {
     apiMock.memoryAiEnrich.mockResolvedValue(enrichment);
     apiMock.updateMemory.mockResolvedValue({ ...memory, revision: 4 });

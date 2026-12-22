@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
@@ -38,6 +38,8 @@ export function MemoryAiAssist({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const cancelRequested = useRef(false);
+  // Every run gets an id; a late reply from an older run is discarded.
+  const requestId = useRef(0);
   const [enrichment, setEnrichment] = useState<MemoryEnrichment | null>(null);
   const [editedContent, setEditedContent] = useState("");
   const [includeTags, setIncludeTags] = useState(true);
@@ -59,12 +61,24 @@ export function MemoryAiAssist({
     setCreated(0);
   }
 
+  // Switching memory invalidates any in-flight proposal for the old one.
+  useEffect(() => {
+    requestId.current++;
+    setOpen(false);
+    setLoading(false);
+    reset();
+    // Only memory identity matters; reset is recreated every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memory.id]);
+
   async function start(next: Mode): Promise<void> {
+    const id = ++requestId.current;
     setOpen(true);
     reset();
     setLoading(true);
     try {
       const current = await api.memoryAiStatus();
+      if (requestId.current !== id) return;
       setStatus(current);
       if (!current.available) {
         setError(current.reason ?? t("memories.ai.noProvider"));
@@ -72,24 +86,34 @@ export function MemoryAiAssist({
       }
       if (next === "enrich") {
         const result = await api.memoryAiEnrich(memory.id);
+        if (requestId.current !== id) return;
         setEnrichment(result);
         setEditedContent(result.improvedContent ?? memory.content);
       } else if (next === "summarize") {
-        setSummary(await api.memoryAiSummarize([memory.id]));
+        const result = await api.memoryAiSummarize([memory.id]);
+        if (requestId.current !== id) return;
+        setSummary(result);
       } else {
         const result = await api.memoryAiExtract(memory.content);
+        if (requestId.current !== id) return;
         setExtraction(result);
         setSelectedSuggestions(new Set(result.suggestedMemories.map((_, index) => index)));
       }
     } catch (cause) {
-      setError(cancelRequested.current ? t("memories.ai.cancelled") : String(cause));
+      if (requestId.current === id) {
+        setError(cancelRequested.current ? t("memories.ai.cancelled") : String(cause));
+      }
     } finally {
-      setLoading(false);
+      if (requestId.current === id) setLoading(false);
     }
   }
 
   async function cancel(): Promise<void> {
+    // Invalidate the running request before asking the backend to stop, so a
+    // reply that arrives anyway cannot repopulate the panel.
+    requestId.current++;
     cancelRequested.current = true;
+    setLoading(false);
     try {
       await api.memoryAiCancel();
     } catch (cause) {

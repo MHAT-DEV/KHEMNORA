@@ -5,10 +5,12 @@
 //! process and guarded by a mutex, because a llama.cpp context is `Send` but
 //! not `Sync`.
 //!
-//! Model identity is derived from the file name, output width and a content
-//! fingerprint (size plus hashes of the first and last 64 KiB). Vectors from
-//! different identities are never mixed: the index stores `model_id` beside
-//! every vector.
+//! Model identity is derived from the file name, output width, a content
+//! fingerprint (size plus hashes of the first and last 64 KiB) and the
+//! embedding recipe (pooling, prefixes, token limit). Vectors from different
+//! identities are never mixed: the index stores `model_id` beside every
+//! vector, so changing the recipe re-embeds instead of silently reusing old
+//! vectors.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -76,6 +78,39 @@ impl Pooling {
             _ => None,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pooling::Mean => "mean",
+            Pooling::Cls => "cls",
+            Pooling::Last => "last",
+        }
+    }
+}
+
+/// Stable short hash of everything that changes the vector space besides the
+/// model file: pooling, query/document prefixes and the token limit.
+fn recipe_id(
+    pooling: Option<Pooling>,
+    query_prefix: &str,
+    document_prefix: &str,
+    max_tokens: u32,
+) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |text: &str| {
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+        // Separator so ("ab","c") and ("a","bc") differ.
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    };
+    feed(pooling.map(Pooling::as_str).unwrap_or("auto"));
+    feed(query_prefix);
+    feed(document_prefix);
+    feed(&max_tokens.to_string());
+    format!("{hash:016x}")
 }
 
 impl Default for NeuralConfig {
@@ -180,8 +215,9 @@ impl NeuralEmbedder {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model.gguf".to_string());
+        let recipe = recipe_id(config.pooling, query_prefix, document_prefix, max_tokens);
         Ok(Self {
-            model_id: format!("neural:{file_name}:{dimensions}:{fingerprint}"),
+            model_id: format!("neural:{file_name}:{dimensions}:{fingerprint}:recipe={recipe}"),
             dimensions,
             path: path.to_path_buf(),
             query_prefix: query_prefix.to_string(),

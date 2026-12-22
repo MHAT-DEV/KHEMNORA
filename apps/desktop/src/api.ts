@@ -73,6 +73,11 @@ import type {
   MemoryEnrichment,
   StructuredExtraction,
   CollectionSummary,
+  CapabilityReport,
+  RetrievalBenchmarkReport,
+  QualityScanReport,
+  QualityDecision,
+  QualityDecisionStatus,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
@@ -148,6 +153,40 @@ export const api = {
   memoryAiExtract: (text: string) =>
     invoke<StructuredExtraction>("memory_ai_extract", { text }),
   memoryAiCancel: () => invoke<void>("memory_ai_cancel"),
+  memoryAiCapability: () => invoke<CapabilityReport>("memory_ai_capability"),
+  retrievalBenchmark: (
+    mode?: "hybrid" | "lexical" | "semantic",
+    deduplicate?: boolean,
+    diversify?: boolean,
+  ) =>
+    invoke<RetrievalBenchmarkReport>("retrieval_benchmark", {
+      mode: mode ?? null,
+      deduplicate: deduplicate ?? null,
+      diversify: diversify ?? null,
+    }),
+  qualityScan: (
+    nearThreshold?: number,
+    limit?: number,
+    includeDecided?: boolean,
+  ) =>
+    invoke<QualityScanReport>("quality_scan", {
+      nearThreshold: nearThreshold ?? null,
+      limit: limit ?? null,
+      includeDecided: includeDecided ?? null,
+    }),
+  qualityDecisions: () => invoke<QualityDecision[]>("quality_decisions"),
+  qualityDecide: (
+    issueId: string,
+    status: QualityDecisionStatus,
+    note?: string,
+  ) =>
+    invoke<QualityDecision>("quality_decide", {
+      issueId,
+      status,
+      note: note ?? null,
+    }),
+  qualityReopen: (issueId: string) =>
+    invoke<boolean>("quality_reopen", { issueId }),
   createMemory: (input: NewMemoryArgs) =>
     invoke<Memory>("create_memory", { input }),
   updateMemory: (id: string, patch: MemoryPatchArgs) =>

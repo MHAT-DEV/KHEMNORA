@@ -245,7 +245,14 @@ function MemoryFields({
   );
 }
 
-export default function MemoryExplorer() {
+export default function MemoryExplorer({
+  initialMemoryId,
+  onInitialMemoryOpened,
+}: {
+  /** Open this memory once, for example from a quality issue. */
+  initialMemoryId?: string | null;
+  onInitialMemoryOpened?: () => void;
+} = {}) {
   const { t, date } = useI18n();
   const toast = useToast();
 
@@ -357,6 +364,14 @@ export default function MemoryExplorer() {
       if (detailRequest.current === request) setDetailLoading(false);
     }
   }, []);
+
+  // A quality issue can ask this page to open one memory. Consume the request
+  // once so later renders do not reopen it.
+  useEffect(() => {
+    if (!initialMemoryId) return;
+    void openMemory(initialMemoryId);
+    onInitialMemoryOpened?.();
+  }, [initialMemoryId, onInitialMemoryOpened, openMemory]);
 
   // Refresh the open detail silently after a live change. An edit in progress
   // is never overwritten: it is flagged as stale instead.

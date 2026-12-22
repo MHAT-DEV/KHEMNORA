@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useI18n } from "../i18n";
+import { MemoryQualityPanel } from "../components/MemoryQualityPanel";
 import KnowledgeBrowser from "./KnowledgeBrowser";
 import KnowledgeSpaces from "./KnowledgeSpaces";
 import MemoryExplorer from "./MemoryExplorer";
 import ProjectWorkspace from "./ProjectWorkspace";
 
-type KnowledgeTab = "memories" | "spaces" | "documents" | "projects";
+type KnowledgeTab = "memories" | "spaces" | "documents" | "projects" | "quality";
 
 /**
  * One Knowledge area instead of three competing navigation entries.
@@ -14,7 +15,16 @@ type KnowledgeTab = "memories" | "spaces" | "documents" | "projects";
 export default function KnowledgeHub() {
   const { t } = useI18n();
   const [tab, setTab] = useState<KnowledgeTab>("memories");
-  const tabs: KnowledgeTab[] = ["memories", "spaces", "documents", "projects"];
+  // Set when a quality issue asks to open one memory in the explorer.
+  const [pendingMemory, setPendingMemory] = useState<string | null>(null);
+  const tabs: KnowledgeTab[] = [
+    "memories",
+    "spaces",
+    "documents",
+    "projects",
+    "quality",
+  ];
+  const clearPending = useCallback(() => setPendingMemory(null), []);
 
   return (
     <>
@@ -44,10 +54,23 @@ export default function KnowledgeHub() {
         aria-labelledby={`knowledge-tab-${tab}`}
         className="stack"
       >
-        {tab === "memories" ? <MemoryExplorer /> : null}
+        {tab === "memories" ? (
+          <MemoryExplorer
+            initialMemoryId={pendingMemory}
+            onInitialMemoryOpened={clearPending}
+          />
+        ) : null}
         {tab === "spaces" ? <KnowledgeSpaces /> : null}
         {tab === "documents" ? <KnowledgeBrowser /> : null}
         {tab === "projects" ? <ProjectWorkspace /> : null}
+        {tab === "quality" ? (
+          <MemoryQualityPanel
+            onOpenMemory={(id) => {
+              setPendingMemory(id);
+              setTab("memories");
+            }}
+          />
+        ) : null}
       </div>
     </>
   );

@@ -671,6 +671,138 @@ export interface CollectionSummary {
   model: string;
 }
 
+// ------------------------------------------------------ capability and quality
+
+export type CapabilityLevel =
+  | "unsupported"
+  | "unknown"
+  | "runtime_compatible"
+  | "task_compatible"
+  | "inference_verified"
+  | "quality_evaluated";
+
+export type ModelTask =
+  | "text_generation"
+  | "instruction_following"
+  | "memory_enrichment"
+  | "structured_extraction"
+  | "summarization"
+  | "embedding"
+  | "semantic_retrieval";
+
+export interface RuntimeCompatibility {
+  compatible: boolean | null;
+  detail: string;
+}
+
+export interface ProbeOutcome {
+  id: string;
+  task: ModelTask;
+  language: "english" | "thai" | "mixed";
+  completed: boolean;
+  passed: boolean;
+  placeholderOrEcho: boolean;
+  languagePreserved: boolean | null;
+  detail: string;
+}
+
+export interface TaskCapability {
+  task: ModelTask;
+  level: CapabilityLevel;
+  probes: number;
+  passed: number;
+  notes: string[];
+}
+
+export interface CapabilityReport {
+  model: string;
+  runtime: RuntimeCompatibility;
+  cancelled: boolean;
+  probesRun: number;
+  outcomes: ProbeOutcome[];
+  tasks: TaskCapability[];
+}
+
+export interface BenchmarkEmbedding {
+  model_id: string;
+  dimensions: number;
+  semantic: boolean;
+}
+
+export interface RetrievalBenchmarkMetrics {
+  queries: number;
+  recall_at_5: number;
+  recall_at_10: number;
+  mrr: number;
+  context_relevance: number;
+  precision_at_5: number;
+  ndcg_at_10: number;
+  duplicate_retrieval_rate: number;
+  mean_latency_ms: number;
+  misses: Array<{
+    text: string;
+    relevant_ranks: Record<string, number | null>;
+    top_keys: string[];
+  }>;
+}
+
+export interface RetrievalBenchmarkReport {
+  benchmark: string;
+  mode: string;
+  options: { limit: number; deduplicate: boolean; diversify: boolean };
+  embedding: BenchmarkEmbedding | null;
+  indexing_latency_ms: number;
+  embedding_storage_bytes: number;
+  overall: RetrievalBenchmarkMetrics;
+  by_language: Record<string, RetrievalBenchmarkMetrics>;
+}
+
+
+export type QualityIssueKind =
+  | "duplicate"
+  | "near_duplicate"
+  | "contradiction"
+  | "outdated"
+  | "uncertain"
+  | "weak_provenance";
+
+export type QualityCertainty = "definite" | "candidate";
+export type QualityDecisionStatus = "dismissed" | "resolved";
+
+export interface QualityDecision {
+  issueId: string;
+  kind: string;
+  memoryIds: string[];
+  status: QualityDecisionStatus;
+  note: string | null;
+  actor: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QualityIssue {
+  id: string;
+  kind: QualityIssueKind;
+  certainty: QualityCertainty;
+  confidence: number;
+  memoryIds: string[];
+  claimIds: string[];
+  title: string;
+  explanation: string;
+  evidence: string[];
+  decision: QualityDecision | null;
+}
+
+export interface QualityScanReport {
+  issues: QualityIssue[];
+  duplicateGroups: number;
+  nearPairs: number;
+  claimPairs: number;
+  provenanceMemories: number;
+  bounded: boolean;
+  byKind: Record<string, number>;
+}
+
 export interface NotificationListArgs {
   unreadOnly?: boolean;
   importantOnly?: boolean;

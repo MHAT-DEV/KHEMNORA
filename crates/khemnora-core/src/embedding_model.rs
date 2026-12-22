@@ -79,6 +79,32 @@ pub const KNOWN_MODELS: &[ModelSpec] = &[
     },
 ];
 
+/// Pick an embedding model from the shared models directory.
+///
+/// Only curated embedding models are eligible. The directory also holds
+/// generation models, and loading a decoder-only instruct model as an embedder
+/// can crash inside llama.cpp; an unknown GGUF is therefore never selected
+/// automatically. An explicit `model` or `model_path` still uses any file.
+fn auto_embedding_model(installed: Vec<PathBuf>) -> Option<PathBuf> {
+    let mut eligible: Vec<PathBuf> = installed
+        .into_iter()
+        .filter(|path| {
+            path.file_stem()
+                .map(|stem| known_model(&stem.to_string_lossy()).is_some())
+                .unwrap_or(false)
+        })
+        .collect();
+    eligible.sort_by_key(|path| {
+        let name = path.to_string_lossy().to_ascii_lowercase();
+        if name.contains("multilingual") || name.contains("e5") {
+            0
+        } else {
+            1
+        }
+    });
+    eligible.into_iter().next()
+}
+
 /// Look up a model by registry name or conventional file name.
 pub fn known_model(name: &str) -> Option<&'static ModelSpec> {
     let name = name.trim();
@@ -281,17 +307,7 @@ impl EmbeddingPlan {
                     model_path = Some(candidate);
                 }
             } else if provider != EmbeddingProvider::Hashing {
-                // Auto: first installed model, preferring a multilingual one.
-                let mut installed = installed_models(config);
-                installed.sort_by_key(|path| {
-                    let name = path.to_string_lossy().to_ascii_lowercase();
-                    if name.contains("multilingual") || name.contains("e5") {
-                        0
-                    } else {
-                        1
-                    }
-                });
-                model_path = installed.into_iter().next();
+                model_path = auto_embedding_model(installed_models(config));
             }
         }
 
@@ -688,6 +704,25 @@ mod tests {
         for spec in KNOWN_MODELS {
             assert_eq!(known_model(spec.name), Some(spec));
         }
+    }
+
+    #[test]
+    fn auto_selection_ignores_non_embedding_models() {
+        // A generation model in the shared models directory must never be
+        // auto-selected as an embedder.
+        let installed = vec![
+            PathBuf::from("models/SmolLM2-135M-Instruct-Q4_K_M.gguf"),
+            PathBuf::from("models/nomic-embed-text-v1.5.Q4_K_M.gguf"),
+            PathBuf::from("models/multilingual-e5-small.gguf"),
+        ];
+        let picked = auto_embedding_model(installed).expect("one embedding model");
+        assert_eq!(picked, PathBuf::from("models/multilingual-e5-small.gguf"));
+        assert_eq!(
+            auto_embedding_model(vec![PathBuf::from(
+                "models/SmolLM2-135M-Instruct-Q4_K_M.gguf"
+            )]),
+            None
+        );
     }
 
     #[test]

@@ -504,6 +504,29 @@ impl VaultState {
         self.store.rebuild_index(self.embeddings.embedder())
     }
 
+    /// Run the built-in Thai/English benchmark with the active embedder.
+    ///
+    /// The benchmark uses a disposable in-memory vault, so the user's index is
+    /// untouched and the result records which embedder produced it.
+    pub fn retrieval_benchmark(
+        &self,
+        mode: khemnora_core::retrieval::SearchMode,
+        deduplicate: bool,
+        diversify: bool,
+    ) -> Result<khemnora_core::retrieval_evaluation::RetrievalBenchmarkReport, KhemnoraError> {
+        let options = khemnora_core::retrieval_evaluation::RetrievalBenchmarkOptions {
+            deduplicate,
+            diversify,
+            ..Default::default()
+        };
+        khemnora_core::retrieval_evaluation::evaluate_retrieval_benchmark_with(
+            &khemnora_core::retrieval_evaluation::builtin_thai_english_benchmark(),
+            self.embeddings.embedder(),
+            mode,
+            &options,
+        )
+    }
+
     // ------------------------------------------------------------- memories
 
     pub fn stats(&self) -> Result<Stats, KhemnoraError> {

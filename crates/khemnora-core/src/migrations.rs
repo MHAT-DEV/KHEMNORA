@@ -73,6 +73,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "notifications",
         sql: include_str!("../migrations/0012_notifications.sql"),
     },
+    Migration {
+        version: 13,
+        name: "memory_quality",
+        sql: include_str!("../migrations/0013_memory_quality.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.

@@ -21,6 +21,7 @@ export const redesign = {
   "knowledge.tab.spaces": "Spaces",
   "knowledge.tab.documents": "Documents",
   "knowledge.tab.projects": "Projects",
+  "knowledge.tab.quality": "Quality",
   "search.tab.search": "Search",
   "search.tab.context": "Context builder",
   "activity.tab.recent": "Recent changes",

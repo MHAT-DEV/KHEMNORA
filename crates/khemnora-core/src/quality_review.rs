@@ -1,0 +1,628 @@
+//! Reviewable memory-quality issues.
+//!
+//! This module turns the deterministic detectors that already exist
+//! ([`crate::knowledge_integrity`]) into one stable issue list with a review
+//! decision per issue. It never merges, rewrites or deletes a memory: a
+//! decision only records that the user dismissed or resolved the issue, and
+//! every decision is audited. Resolving means "I handled this", not "the
+//! system changed the vault".
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::db::{audit, memory_sources_for, Store};
+use crate::error::{KhemnoraError, Result};
+use crate::knowledge::KnowledgeRelationKind;
+use crate::models::{MemoryFilter, VerificationStatus};
+use crate::now_rfc3339;
+
+/// Upper bound on issues returned by one scan.
+pub const MAX_QUALITY_ISSUES: usize = 500;
+/// Upper bound on memories inspected for provenance issues.
+pub const MAX_PROVENANCE_MEMORIES: usize = 1_000;
+
+/// What kind of quality problem an issue represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityIssueKind {
+    Duplicate,
+    NearDuplicate,
+    Contradiction,
+    Outdated,
+    Uncertain,
+    WeakProvenance,
+}
+
+impl QualityIssueKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            QualityIssueKind::Duplicate => "duplicate",
+            QualityIssueKind::NearDuplicate => "near_duplicate",
+            QualityIssueKind::Contradiction => "contradiction",
+            QualityIssueKind::Outdated => "outdated",
+            QualityIssueKind::Uncertain => "uncertain",
+            QualityIssueKind::WeakProvenance => "weak_provenance",
+        }
+    }
+}
+
+/// How strong the evidence is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityCertainty {
+    /// Deterministic match (byte-identical or normalized-identical).
+    Definite,
+    /// Heuristic or model-assisted; needs a human decision.
+    Candidate,
+}
+
+impl QualityCertainty {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            QualityCertainty::Definite => "definite",
+            QualityCertainty::Candidate => "candidate",
+        }
+    }
+}
+
+/// A user decision about one issue. Decisions never change memories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityDecisionStatus {
+    /// Reviewed and judged a false positive.
+    Dismissed,
+    /// Reviewed and handled (edited, merged or accepted).
+    Resolved,
+}
+
+impl QualityDecisionStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            QualityDecisionStatus::Dismissed => "dismissed",
+            QualityDecisionStatus::Resolved => "resolved",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "dismissed" => Ok(QualityDecisionStatus::Dismissed),
+            "resolved" => Ok(QualityDecisionStatus::Resolved),
+            other => Err(KhemnoraError::Invalid(format!(
+                "unknown quality decision status: {other}"
+            ))),
+        }
+    }
+}
+
+/// One persisted review decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityDecision {
+    pub issue_id: String,
+    pub kind: String,
+    pub memory_ids: Vec<String>,
+    pub status: QualityDecisionStatus,
+    pub note: Option<String>,
+    pub actor: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// One detected issue, with its decision when one exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityIssue {
+    /// Stable across scans while the underlying memories keep the same ids.
+    pub id: String,
+    pub kind: QualityIssueKind,
+    pub certainty: QualityCertainty,
+    /// 0..1; 1.0 for deterministic matches.
+    pub confidence: f64,
+    pub memory_ids: Vec<String>,
+    pub claim_ids: Vec<String>,
+    pub title: String,
+    pub explanation: String,
+    /// Human-readable evidence: reasons, shared terms, source references.
+    pub evidence: Vec<String>,
+    pub decision: Option<QualityDecision>,
+}
+
+impl QualityIssue {
+    pub fn is_open(&self) -> bool {
+        self.decision.is_none()
+    }
+}
+
+/// Bounds for one quality scan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QualityScanOptions {
+    pub near_duplicate_threshold: f64,
+    /// Per-detector and total issue bound.
+    pub limit: usize,
+    pub include_claims: bool,
+    pub include_provenance: bool,
+    /// Include issues already dismissed or resolved.
+    pub include_decided: bool,
+}
+
+impl Default for QualityScanOptions {
+    fn default() -> Self {
+        Self {
+            near_duplicate_threshold: 0.6,
+            limit: 200,
+            include_claims: true,
+            include_provenance: true,
+            include_decided: false,
+        }
+    }
+}
+
+/// Counts and bounds for one scan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityScanReport {
+    pub issues: Vec<QualityIssue>,
+    pub duplicate_groups: usize,
+    pub near_pairs: usize,
+    pub claim_pairs: usize,
+    pub provenance_memories: usize,
+    /// True when `limit` cut the issue list.
+    pub bounded: bool,
+    pub by_kind: BTreeMap<String, usize>,
+}
+
+impl QualityScanReport {
+    pub fn open_count(&self) -> usize {
+        self.issues.iter().filter(|issue| issue.is_open()).count()
+    }
+}
+
+impl Store {
+    /// Detect quality issues without changing anything.
+    ///
+    /// The scan is bounded and deterministic for a fixed vault. Stored review
+    /// decisions are attached to matching issues; decided issues are omitted
+    /// unless `options.include_decided`.
+    pub fn scan_quality_issues(&self, options: &QualityScanOptions) -> Result<QualityScanReport> {
+        if !(0.0..=1.0).contains(&options.near_duplicate_threshold) {
+            return Err(KhemnoraError::Invalid(
+                "near-duplicate threshold must be between 0 and 1".to_string(),
+            ));
+        }
+        let limit = options.limit.clamp(1, MAX_QUALITY_ISSUES);
+        let decisions: HashMap<String, QualityDecision> = self
+            .quality_decisions()?
+            .into_iter()
+            .map(|decision| (decision.issue_id.clone(), decision))
+            .collect();
+
+        let mut issues: Vec<QualityIssue> = Vec::new();
+        let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+
+        let exact = self.find_exact_duplicate_groups(limit)?;
+        let duplicate_groups = exact.len();
+        for group in &exact {
+            let ids = pair_ids(&group.memories);
+            remember_pairs(&ids, &mut seen_pairs);
+            issues.push(QualityIssue {
+                id: format!("duplicate:{}", ids.join(",")),
+                kind: QualityIssueKind::Duplicate,
+                certainty: QualityCertainty::Definite,
+                confidence: 1.0,
+                memory_ids: ids.clone(),
+                claim_ids: Vec::new(),
+                title: format!("{} identical memories", ids.len()),
+                explanation: "These memories have byte-identical content.".to_string(),
+                evidence: vec![format!("normalized key: {}", group.normalized)],
+                decision: None,
+            });
+        }
+
+        let normalized = self.find_normalized_duplicate_groups(limit)?;
+        for group in &normalized {
+            let ids = pair_ids(&group.memories);
+            remember_pairs(&ids, &mut seen_pairs);
+            issues.push(QualityIssue {
+                id: format!("normalized:{}", ids.join(",")),
+                kind: QualityIssueKind::Duplicate,
+                certainty: QualityCertainty::Definite,
+                confidence: 0.95,
+                memory_ids: ids.clone(),
+                claim_ids: Vec::new(),
+                title: format!("{} memories differ only in formatting", ids.len()),
+                explanation: "Content is identical after Unicode and punctuation \
+                              normalization."
+                    .to_string(),
+                evidence: vec![format!("normalized key: {}", group.normalized)],
+                decision: None,
+            });
+        }
+
+        let near = self.find_near_duplicate_candidates(options.near_duplicate_threshold, limit)?;
+        let near_pairs = near.len();
+        for pair in &near {
+            let key = ordered_pair(&pair.memory_a.id, &pair.memory_b.id);
+            if seen_pairs.contains(&key) {
+                continue;
+            }
+            seen_pairs.insert(key);
+            let ids = vec![pair.memory_a.id.clone(), pair.memory_b.id.clone()];
+            let mut evidence = pair.reasons.clone();
+            if !pair.shared_terms.is_empty() {
+                evidence.push(format!("shared terms: {}", pair.shared_terms.join(", ")));
+            }
+            issues.push(QualityIssue {
+                id: format!("near_duplicate:{}", ids.join(",")),
+                kind: QualityIssueKind::NearDuplicate,
+                certainty: QualityCertainty::Candidate,
+                confidence: pair.similarity,
+                memory_ids: ids,
+                claim_ids: Vec::new(),
+                title: "Similar memories".to_string(),
+                explanation: format!(
+                    "Content similarity {:.2}; review before merging.",
+                    pair.similarity
+                ),
+                evidence,
+                decision: None,
+            });
+        }
+
+        let mut claim_pairs = 0;
+        if options.include_claims {
+            let claims = self.analyze_claim_relations(limit)?;
+            claim_pairs = claims.len();
+            for candidate in &claims {
+                let Some(issue) = claim_issue(candidate) else {
+                    continue;
+                };
+                issues.push(issue);
+            }
+        }
+
+        let mut provenance_memories = 0;
+        if options.include_provenance {
+            let memories = self.list_memories(&MemoryFilter {
+                limit: MAX_PROVENANCE_MEMORIES,
+                ..Default::default()
+            })?;
+            provenance_memories = memories.len();
+            let ids: Vec<String> = memories.iter().map(|memory| memory.id.clone()).collect();
+            let sources = memory_sources_for(&self.conn, &ids)?;
+            for memory in &memories {
+                let model_derived = matches!(
+                    memory.verification,
+                    VerificationStatus::AiGenerated | VerificationStatus::Inference
+                );
+                let has_source = sources
+                    .get(&memory.id)
+                    .map(|entries| !entries.is_empty())
+                    .unwrap_or(false);
+                if model_derived && !has_source {
+                    issues.push(QualityIssue {
+                        id: format!("weak_provenance:{}", memory.id),
+                        kind: QualityIssueKind::WeakProvenance,
+                        certainty: QualityCertainty::Candidate,
+                        confidence: 0.5,
+                        memory_ids: vec![memory.id.clone()],
+                        claim_ids: Vec::new(),
+                        title: "Model-derived memory without a source".to_string(),
+                        explanation: "This memory was produced by a model but has no \
+                                      attached source document. Confirm or dismiss it."
+                            .to_string(),
+                        evidence: vec![format!("verification: {}", memory.verification.as_str())],
+                        decision: None,
+                    });
+                }
+            }
+        }
+
+        // Stable order: kind, then id.
+        issues.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        let mut kept = Vec::new();
+        for mut issue in issues {
+            issue.decision = decisions.get(&issue.id).cloned();
+            if issue.decision.is_some() && !options.include_decided {
+                continue;
+            }
+            *by_kind.entry(issue.kind.as_str().to_string()).or_insert(0) += 1;
+            kept.push(issue);
+        }
+        let bounded = kept.len() > limit;
+        kept.truncate(limit);
+
+        Ok(QualityScanReport {
+            issues: kept,
+            duplicate_groups,
+            near_pairs,
+            claim_pairs,
+            provenance_memories,
+            bounded,
+            by_kind,
+        })
+    }
+
+    /// All persisted quality decisions, newest first.
+    pub fn quality_decisions(&self) -> Result<Vec<QualityDecision>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT issue_id, kind, memory_ids, status, note, actor, created_at, updated_at \
+             FROM memory_quality_decisions ORDER BY updated_at DESC, issue_id",
+        )?;
+        let rows = stmt.query_map([], read_decision_row)?;
+        let mut decisions = Vec::new();
+        for row in rows {
+            decisions.push(row?.into_decision()?);
+        }
+        Ok(decisions)
+    }
+
+    /// One decision, if recorded.
+    pub fn quality_decision(&self, issue_id: &str) -> Result<Option<QualityDecision>> {
+        let row: Option<RawDecision> = self
+            .conn
+            .query_row(
+                "SELECT issue_id, kind, memory_ids, status, note, actor, created_at, updated_at \
+                 FROM memory_quality_decisions WHERE issue_id = ?1",
+                params![issue_id],
+                read_decision_row,
+            )
+            .optional()?;
+        row.map(|row| row.into_decision()).transpose()
+    }
+
+    /// Record or replace a review decision. The vault's memories are untouched.
+    pub fn record_quality_decision(
+        &mut self,
+        issue_id: &str,
+        kind: QualityIssueKind,
+        memory_ids: &[String],
+        status: QualityDecisionStatus,
+        note: Option<&str>,
+        actor: &str,
+    ) -> Result<QualityDecision> {
+        if issue_id.trim().is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "quality issue id cannot be empty".to_string(),
+            ));
+        }
+        let memory_ids = serde_json::to_string(memory_ids)
+            .map_err(|error| KhemnoraError::Invalid(format!("memory ids: {error}")))?;
+        let now = now_rfc3339();
+        let tx = self.transaction()?;
+        tx.execute(
+            "INSERT INTO memory_quality_decisions \
+                 (issue_id, kind, memory_ids, status, note, actor, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) \
+             ON CONFLICT(issue_id) DO UPDATE SET \
+                 status = excluded.status, note = excluded.note, actor = excluded.actor, \
+                 updated_at = excluded.updated_at",
+            params![
+                issue_id,
+                kind.as_str(),
+                memory_ids,
+                status.as_str(),
+                note,
+                actor,
+                now
+            ],
+        )?;
+        audit(
+            &tx,
+            actor,
+            "memory.quality.decision",
+            "memory_quality_issue",
+            Some(issue_id),
+            serde_json::json!({ "kind": kind.as_str(), "status": status.as_str() }),
+        )?;
+        tx.commit()?;
+        self.quality_decision(issue_id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("quality decision {issue_id}")))
+    }
+
+    /// Remove a decision so the issue is open again.
+    pub fn clear_quality_decision(&mut self, issue_id: &str, actor: &str) -> Result<bool> {
+        let tx = self.transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM memory_quality_decisions WHERE issue_id = ?1",
+            params![issue_id],
+        )?;
+        if removed > 0 {
+            audit(
+                &tx,
+                actor,
+                "memory.quality.decision.clear",
+                "memory_quality_issue",
+                Some(issue_id),
+                serde_json::json!({}),
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+}
+
+/// Row read in two steps so JSON parsing can return a typed error.
+struct RawDecision {
+    issue_id: String,
+    kind: String,
+    memory_ids: String,
+    status: String,
+    note: Option<String>,
+    actor: String,
+    created_at: String,
+    updated_at: String,
+}
+
+impl RawDecision {
+    fn into_decision(self) -> Result<QualityDecision> {
+        let memory_ids: Vec<String> = serde_json::from_str(&self.memory_ids).map_err(|error| {
+            KhemnoraError::Invalid(format!("stored quality memory ids: {error}"))
+        })?;
+        Ok(QualityDecision {
+            issue_id: self.issue_id,
+            kind: self.kind,
+            memory_ids,
+            status: QualityDecisionStatus::parse(&self.status)?,
+            note: self.note,
+            actor: self.actor,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+fn read_decision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDecision> {
+    Ok(RawDecision {
+        issue_id: row.get(0)?,
+        kind: row.get(1)?,
+        memory_ids: row.get(2)?,
+        status: row.get(3)?,
+        note: row.get(4)?,
+        actor: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn pair_ids(memories: &[crate::models::Memory]) -> Vec<String> {
+    let mut ids: Vec<String> = memories.iter().map(|memory| memory.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Record every pair inside one duplicate group so the near-duplicate pass
+/// does not report the same relationship again.
+fn remember_pairs(ids: &[String], seen: &mut HashSet<(String, String)>) {
+    for (index, left) in ids.iter().enumerate() {
+        for right in &ids[index + 1..] {
+            seen.insert((left.clone(), right.clone()));
+        }
+    }
+}
+
+fn ordered_pair(left: &str, right: &str) -> (String, String) {
+    if left <= right {
+        (left.to_string(), right.to_string())
+    } else {
+        (right.to_string(), left.to_string())
+    }
+}
+
+/// Map one classified claim pair to a reviewable issue, or `None` when the
+/// relation is merely informational.
+fn claim_issue(
+    candidate: &crate::knowledge_integrity::ClaimRelationCandidate,
+) -> Option<QualityIssue> {
+    let (kind, certainty, title) = match candidate.relation {
+        KnowledgeRelationKind::Duplicate | KnowledgeRelationKind::NormalizedDuplicate => (
+            QualityIssueKind::Duplicate,
+            QualityCertainty::Definite,
+            "Claims say the same thing",
+        ),
+        KnowledgeRelationKind::NearDuplicate => (
+            QualityIssueKind::NearDuplicate,
+            QualityCertainty::Candidate,
+            "Claims are similar",
+        ),
+        KnowledgeRelationKind::Contradicts => (
+            QualityIssueKind::Contradiction,
+            QualityCertainty::Candidate,
+            "Claims may contradict each other",
+        ),
+        KnowledgeRelationKind::Supersedes => (
+            QualityIssueKind::Outdated,
+            QualityCertainty::Candidate,
+            "One claim supersedes another",
+        ),
+        KnowledgeRelationKind::TemporallyDistinct => (
+            QualityIssueKind::Outdated,
+            QualityCertainty::Candidate,
+            "Claims are valid at different times",
+        ),
+        KnowledgeRelationKind::Uncertain => (
+            QualityIssueKind::Uncertain,
+            QualityCertainty::Candidate,
+            "Claims cannot be compared confidently",
+        ),
+        KnowledgeRelationKind::Related => return None,
+    };
+
+    let mut memory_ids = Vec::new();
+    for memory in [&candidate.left.memory_id, &candidate.right.memory_id]
+        .into_iter()
+        .flatten()
+    {
+        if !memory_ids.contains(memory) {
+            memory_ids.push(memory.clone());
+        }
+    }
+    memory_ids.sort();
+    let mut claim_ids = vec![candidate.left.id.clone(), candidate.right.id.clone()];
+    claim_ids.sort();
+
+    Some(QualityIssue {
+        id: format!(
+            "claim:{}:{}",
+            candidate.relation.as_str(),
+            claim_ids.join(",")
+        ),
+        kind,
+        certainty,
+        confidence: candidate.score,
+        memory_ids,
+        claim_ids,
+        title: title.to_string(),
+        explanation: format!(
+            "{} vs {}: {}",
+            candidate.left.subject_text,
+            candidate.right.subject_text,
+            candidate.relation.as_str()
+        ),
+        evidence: candidate.reasons.clone(),
+        decision: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decision_status_round_trips_and_rejects_unknown_values() {
+        for status in [
+            QualityDecisionStatus::Dismissed,
+            QualityDecisionStatus::Resolved,
+        ] {
+            assert_eq!(
+                QualityDecisionStatus::parse(status.as_str()).unwrap(),
+                status
+            );
+        }
+        assert!(QualityDecisionStatus::parse("maybe").is_err());
+    }
+
+    #[test]
+    fn issue_ids_are_stable_and_order_independent() {
+        assert_eq!(
+            ordered_pair("mem_b", "mem_a"),
+            ordered_pair("mem_a", "mem_b")
+        );
+        assert_eq!(
+            ordered_pair("mem_a", "mem_b"),
+            ("mem_a".into(), "mem_b".into())
+        );
+    }
+
+    #[test]
+    fn default_scan_is_bounded_and_user_facing() {
+        let options = QualityScanOptions::default();
+        assert!(options.limit <= MAX_QUALITY_ISSUES);
+        assert!(options.include_claims);
+        assert!(options.include_provenance);
+        assert!(!options.include_decided);
+    }
+}

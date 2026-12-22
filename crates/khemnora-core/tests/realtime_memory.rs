@@ -117,8 +117,9 @@ fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
              ALTER TABLE memory_usage DROP COLUMN caution_marks;
              ALTER TABLE memory_usage DROP COLUMN last_context_key;
              ALTER TABLE memory_usage DROP COLUMN utility_samples;
+             DROP TABLE memory_quality_decisions;
              DROP TABLE notifications;
-             DELETE FROM schema_migrations WHERE version IN (11, 12);
+             DELETE FROM schema_migrations WHERE version IN (11, 12, 13);
              DROP TABLE feedback_adjustments;
              DROP TABLE task_feedback;
              DROP TABLE memory_decisions;
@@ -144,7 +145,7 @@ fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
     let mut store = Store::open(&path).expect("reopen");
     assert_eq!(store.schema_version().expect("version"), 9);
     let reapplied = store.migrate().expect("migrate again");
-    assert_eq!(reapplied.applied, vec![10, 11, 12]);
+    assert_eq!(reapplied.applied, vec![10, 11, 12, 13]);
     assert_eq!(
         reapplied.current_version,
         khemnora_core::migrations::latest_version()

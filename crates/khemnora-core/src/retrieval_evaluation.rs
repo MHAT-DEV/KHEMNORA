@@ -107,6 +107,17 @@ pub struct RetrievalBenchmarkMetrics {
     pub misses: Vec<RetrievalBenchmarkMiss>,
 }
 
+/// Which embedder produced a benchmark, so runs cannot be compared silently
+/// across models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkEmbedding {
+    pub model_id: String,
+    pub dimensions: usize,
+    /// False for the lexical hashing embedder: its vectors are not evidence of
+    /// multilingual semantic quality.
+    pub semantic: bool,
+}
+
 /// Metrics for the whole benchmark and for each labelled language.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RetrievalBenchmarkReport {
@@ -114,7 +125,17 @@ pub struct RetrievalBenchmarkReport {
     pub mode: String,
     #[serde(default)]
     pub options: RetrievalBenchmarkOptions,
+    #[serde(default)]
+    pub embedding: Option<BenchmarkEmbedding>,
+    /// Time to index the whole corpus once, in milliseconds.
+    #[serde(default)]
+    pub indexing_latency_ms: f64,
+    /// Bytes of vectors stored for the benchmark embedder.
+    #[serde(default)]
+    pub embedding_storage_bytes: usize,
     pub overall: RetrievalBenchmarkMetrics,
+    /// Grouped by the case's `language` label. Cross-language labels use
+    /// `source->target`, for example `th->en`.
     pub by_language: BTreeMap<String, RetrievalBenchmarkMetrics>,
 }
 
@@ -313,7 +334,14 @@ pub fn evaluate_retrieval_benchmark_with(
         )?;
         ids.insert(document.key.clone(), memory.id);
     }
+    let indexing_started = Instant::now();
     store.reindex(embedder)?;
+    let indexing_latency_ms = indexing_started.elapsed().as_secs_f64() * 1_000.0;
+    let embedding_storage_bytes: i64 = store.conn.query_row(
+        "SELECT COALESCE(SUM(LENGTH(vector)), 0) FROM memory_embeddings WHERE model = ?1",
+        rusqlite::params![embedder.model_id()],
+        |row| row.get(0),
+    )?;
     let overall = measure(&store, benchmark, &ids, mode, None, embedder, options)?;
     let mut by_language = BTreeMap::new();
     for language in benchmark
@@ -339,6 +367,13 @@ pub fn evaluate_retrieval_benchmark_with(
         benchmark: benchmark.name.clone(),
         mode: mode.as_str().to_string(),
         options: options.clone(),
+        embedding: Some(BenchmarkEmbedding {
+            model_id: embedder.model_id().to_string(),
+            dimensions: embedder.dimensions(),
+            semantic: !embedder.model_id().starts_with("khemnora-hash"),
+        }),
+        indexing_latency_ms,
+        embedding_storage_bytes: embedding_storage_bytes.max(0) as usize,
         overall,
         by_language,
     })
@@ -377,6 +412,16 @@ pub fn builtin_thai_english_benchmark() -> RetrievalBenchmark {
             document("checksum", "ตรวจสอบ checksum หลังดาวน์โหลด"),
             document("embedding-en", "embedding model helps semantic search"),
             document("embedding-th", "โมเดล embedding ช่วยค้นหาตามความหมาย"),
+            // Parallel English/Thai documents used by cross-language cases.
+            document("bangkok-en", "Bangkok is the capital of Thailand."),
+            document(
+                "backup-en",
+                "Back up important data before upgrading the database.",
+            ),
+            document(
+                "long-memory-en",
+                "Long-term memory keeps frequently used knowledge.",
+            ),
         ],
         cases: vec![
             case("เมืองหลวงประเทศไทย", &["bangkok", "bangkok-duplicate"], "th"),
@@ -402,6 +447,15 @@ pub fn builtin_thai_english_benchmark() -> RetrievalBenchmark {
                 &["sqlite", "long-memory", "short-memory"],
                 "mixed",
             ),
+            // Cross-language pairs: the query language differs from the
+            // relevant document's language. Lexical search is expected to
+            // miss these; only a real multilingual embedder can help.
+            case("เมืองหลวงประเทศไทย", &["bangkok-en"], "th->en"),
+            case("capital of Thailand", &["bangkok"], "en->th"),
+            case("สำรองข้อมูลก่อนอัปเกรด", &["backup-en"], "th->en"),
+            case("backup data before upgrade", &["backup"], "en->th"),
+            case("ความจำระยะยาว", &["long-memory-en"], "th->en"),
+            case("long term memory knowledge", &["long-memory"], "en->th"),
         ],
     }
 }

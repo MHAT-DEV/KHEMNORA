@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod memory_ai;
 pub mod models;
 pub mod notifications;
+pub mod quality;
 pub mod snap_layout;
 pub mod updater;
 pub mod vault;
@@ -270,6 +271,27 @@ fn embedding_configure(state: State<'_, AppState>, path: String) -> Result<Index
 #[tauri::command]
 fn embedding_rebuild(state: State<'_, AppState>) -> Result<IndexReport, String> {
     state.with_vault(|vault| vault.embedding_rebuild())
+}
+
+#[tauri::command]
+fn retrieval_benchmark(
+    state: State<'_, AppState>,
+    mode: Option<String>,
+    deduplicate: Option<bool>,
+    diversify: Option<bool>,
+) -> Result<khemnora_core::retrieval_evaluation::RetrievalBenchmarkReport, String> {
+    let mode = match mode.as_deref() {
+        Some(value) => khemnora_core::retrieval::SearchMode::parse(value)
+            .ok_or_else(|| format!("unknown search mode `{value}`"))?,
+        None => khemnora_core::retrieval::SearchMode::Hybrid,
+    };
+    state.with_vault(|vault| {
+        vault.retrieval_benchmark(
+            mode,
+            deduplicate.unwrap_or(false),
+            diversify.unwrap_or(false),
+        )
+    })
 }
 
 // --------------------------------------------------------------- organization
@@ -859,7 +881,13 @@ pub fn run() {
             memory_ai::memory_ai_summarize,
             memory_ai::memory_ai_summarize_text,
             memory_ai::memory_ai_extract,
+            memory_ai::memory_ai_capability,
             memory_ai::memory_ai_cancel,
+            quality::quality_scan,
+            quality::quality_decide,
+            quality::quality_decisions,
+            quality::quality_reopen,
+            retrieval_benchmark,
             updater::app_version,
             updater::check_update,
             updater::open_releases_page,

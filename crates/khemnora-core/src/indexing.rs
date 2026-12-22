@@ -18,7 +18,7 @@ use crate::models::Memory;
 use crate::now_rfc3339;
 
 /// Bump when the indexed text layout changes so stale hashes invalidate.
-const INDEX_FORMAT_VERSION: &str = "khemnora-index-v2";
+pub(crate) const INDEX_FORMAT_VERSION: &str = "khemnora-index-v2";
 const META_MODEL: &str = "active_model";
 const META_FORMAT: &str = "index_format";
 /// Documents embedded per inference call. Neural runtimes amortize better

@@ -234,18 +234,19 @@ fn v10_vault_migrates_with_a_verified_snapshot_and_keeps_data() {
              ALTER TABLE task_feedback DROP COLUMN learning_applied;
              ALTER TABLE task_feedback DROP COLUMN learning_context_key;
              DELETE FROM cognitive_settings WHERE key = 'adaptive_retrieval';
+             DROP TABLE memory_quality_decisions;
              DROP TABLE notifications;
-             DELETE FROM schema_migrations WHERE version IN (11, 12);",
+             DELETE FROM schema_migrations WHERE version IN (11, 12, 13);",
         )
         .unwrap();
     }
     let mut reopened = Store::open(&path).expect("reopen");
     assert_eq!(reopened.schema_version().unwrap(), 10);
     let status = reopened.migration_status().unwrap();
-    assert_eq!(status.pending.len(), 2);
+    assert_eq!(status.pending.len(), 3);
     assert!(!status.up_to_date());
     let outcome = reopened.migrate().expect("migrate v10 -> v11");
-    assert_eq!(outcome.applied, vec![11, 12]);
+    assert_eq!(outcome.applied, vec![11, 12, 13]);
     assert_eq!(
         outcome.current_version,
         khemnora_core::migrations::latest_version()

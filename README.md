@@ -67,7 +67,9 @@ Entities with aliases and typed relationships, memory-entity links,
 breadth-first traversal, duplicate detection, contradiction candidates and
 consistency validation. Phase 11 adds explained entity resolution, multilingual
 alias metadata, merge proposals with previews, and reversible merges that keep
-the source entity as a redirect.
+the source entity as a redirect. The Knowledge Quality view groups duplicate,
+conflict, outdated and weak-provenance candidates with their evidence; dismiss
+and resolve decisions are stored separately and never modify a memory.
 
 ### Hybrid retrieval
 
@@ -95,7 +97,10 @@ refused. See [`docs/EMBEDDINGS.md`](docs/EMBEDDINGS.md) for model choices,
 licenses, installation and measured retrieval quality,
 [`docs/GENERATION.md`](docs/GENERATION.md) for generation, and
 [`docs/MEMORY_AI.md`](docs/MEMORY_AI.md) for AI-assisted memory enrichment,
-knowledge extraction and bounded summarization.
+knowledge extraction, bounded summarization and explicit model capability
+evaluation. The Thai/English benchmark reports cross-language groups and the
+embedder identity, so a lexical hashing run is never presented as semantic
+multilingual evidence.
 
 ### Context and handoff
 
@@ -562,6 +567,10 @@ recommendations, compatibility assessment, user-owned identity and explicitly
 confirmed downloads ([`docs/MODEL_HUB.md`](docs/MODEL_HUB.md)).
 0.4.6 adds real runtime verification of GGUF models, hardware awareness and
 resumable downloads with explicit integrity levels.
+0.4.9 adds explicit model capability evaluation, cross-language retrieval
+benchmark reporting, reviewable memory-quality issues with persisted decisions,
+and desktop review surfaces. It is an internal milestone: no tag, installer or
+public release is produced ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

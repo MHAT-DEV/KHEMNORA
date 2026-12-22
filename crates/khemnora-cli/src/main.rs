@@ -335,6 +335,39 @@ enum KnowledgeCommand {
         #[arg(long)]
         reject: bool,
     },
+    /// Review duplicate, conflict, outdated and provenance issues
+    #[command(subcommand)]
+    Quality(KnowledgeQualityCommand),
+}
+
+#[derive(Subcommand)]
+enum KnowledgeQualityCommand {
+    /// Detect quality issues (read-only)
+    Scan {
+        #[arg(long, default_value_t = 0.5)]
+        near_threshold: f64,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        /// Also show issues that were dismissed or resolved
+        #[arg(long)]
+        include_decided: bool,
+    },
+    /// List stored review decisions
+    Decisions,
+    /// Dismiss one issue as a false positive
+    Dismiss {
+        issue: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Mark one issue resolved after handling it
+    Resolve {
+        issue: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Remove a decision and reopen the issue
+    Reopen { issue: String },
 }
 
 #[derive(Subcommand)]
@@ -1816,6 +1849,12 @@ enum AiCommand {
     },
     /// Show which language provider and model the vault resolves to
     Provider,
+    /// Evaluate the configured model on fixed quality probes
+    Capability {
+        /// Only show one task (for example summarization or structured_extraction)
+        #[arg(long)]
+        task: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3004,6 +3043,22 @@ fn run_cli() -> Result<()> {
                 print_json(&report)?;
             } else {
                 println!("benchmark: {}  mode: {}", report.benchmark, report.mode);
+                if let Some(embedding) = &report.embedding {
+                    println!(
+                        "embedder: {}  dims: {}  semantic evidence: {}",
+                        embedding.model_id, embedding.dimensions, embedding.semantic
+                    );
+                    if !embedding.semantic {
+                        println!(
+                            "note: the hashing embedder is lexical; cross-language rows are not \
+                             semantic evidence"
+                        );
+                    }
+                }
+                println!(
+                    "indexing: {:.2} ms  vector storage: {} bytes",
+                    report.indexing_latency_ms, report.embedding_storage_bytes
+                );
                 for (language, metrics) in
                     std::iter::once(("all".to_string(), report.overall)).chain(report.by_language)
                 {
@@ -5761,6 +5816,72 @@ fn run_ai(store: &mut Store, cmd: AiCommand, config: &Config, json: bool) -> Res
                 println!("{summary}");
             }
         }
+        AiCommand::Capability { task } => {
+            use khemnora_core::model_capability::{
+                evaluate_model, ModelTask, RuntimeCompatibility,
+            };
+            let wanted = match task.as_deref() {
+                Some(name) => Some(
+                    *ModelTask::ALL
+                        .iter()
+                        .find(|candidate| candidate.as_str() == name)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "unknown task `{name}`; use one of: {}",
+                                ModelTask::ALL
+                                    .iter()
+                                    .map(|task| task.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        })?,
+                ),
+                None => None,
+            };
+            let mut report = evaluate_model(
+                provider.as_ref(),
+                provider.model(),
+                RuntimeCompatibility::supported("provider resolved"),
+                &khemnora_core::generation::CancelToken::new(),
+            );
+            if let Some(wanted) = wanted {
+                report.tasks.retain(|entry| entry.task == wanted);
+                report.outcomes.retain(|entry| entry.task == wanted);
+            }
+            if json {
+                print_json(&report)?;
+            } else {
+                println!("model: {}", report.model);
+                let runtime = match report.runtime.compatible {
+                    Some(true) => "compatible",
+                    Some(false) => "unsupported",
+                    None => "unknown",
+                };
+                println!("runtime: {runtime} ({})", report.runtime.detail);
+                for entry in &report.tasks {
+                    println!(
+                        "{:<22} {:<19} {}/{} probes",
+                        entry.task.as_str(),
+                        entry.level.as_str(),
+                        entry.passed,
+                        entry.probes
+                    );
+                }
+                if !report.outcomes.is_empty() {
+                    println!();
+                }
+                for outcome in &report.outcomes {
+                    println!(
+                        "{:<20} {:<4} {}",
+                        outcome.id,
+                        if outcome.passed { "pass" } else { "fail" },
+                        outcome.detail
+                    );
+                }
+                println!();
+                println!("Fixed probe evidence only; not a general quality guarantee.");
+            }
+        }
         AiCommand::Provider => {
             unreachable!("provider status is handled before provider resolution")
         }
@@ -5784,6 +5905,7 @@ fn run_knowledge(
         KnowledgeCommand::Consolidate(cmd) => run_knowledge_consolidate(store, cmd, actor, json),
         KnowledgeCommand::Proposal(cmd) => run_knowledge_proposal(store, cmd, actor, json),
         KnowledgeCommand::Job(cmd) => run_knowledge_job(store, cmd, actor, json),
+        KnowledgeCommand::Quality(cmd) => run_knowledge_quality(store, cmd, actor, json),
         KnowledgeCommand::Scan {
             near_threshold,
             limit,
@@ -5874,6 +5996,156 @@ fn run_knowledge(
             print_value(&relation, json)
         }
     }
+}
+
+fn run_knowledge_quality(
+    store: &mut Store,
+    command: KnowledgeQualityCommand,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::quality_review::{QualityDecisionStatus, QualityScanOptions};
+
+    match command {
+        KnowledgeQualityCommand::Scan {
+            near_threshold,
+            limit,
+            include_decided,
+        } => {
+            let report = store.scan_quality_issues(&QualityScanOptions {
+                near_duplicate_threshold: near_threshold,
+                limit,
+                include_decided,
+                ..Default::default()
+            })?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!("open issues: {}", report.open_count());
+                for (kind, count) in &report.by_kind {
+                    println!("  {kind:<16} {count}");
+                }
+                for issue in &report.issues {
+                    println!(
+                        "{} [{} {}] {}",
+                        issue.id,
+                        issue.kind.as_str(),
+                        issue.certainty.as_str(),
+                        issue.title
+                    );
+                    println!("    {}", issue.explanation);
+                    if !issue.memory_ids.is_empty() {
+                        println!("    memories: {}", issue.memory_ids.join(", "));
+                    }
+                    if let Some(decision) = &issue.decision {
+                        println!(
+                            "    decided: {} by {}",
+                            decision.status.as_str(),
+                            decision.actor
+                        );
+                    }
+                }
+                if report.bounded {
+                    println!("bounded: raise --limit to see more");
+                }
+            }
+        }
+        KnowledgeQualityCommand::Decisions => {
+            let decisions = store.quality_decisions()?;
+            if json {
+                print_json(&decisions)?;
+            } else if decisions.is_empty() {
+                println!("no quality decisions");
+            } else {
+                for decision in decisions {
+                    println!(
+                        "{} [{}] {}  {}",
+                        decision.issue_id,
+                        decision.kind,
+                        decision.status.as_str(),
+                        decision.note.unwrap_or_default()
+                    );
+                }
+            }
+        }
+        KnowledgeQualityCommand::Dismiss { issue, note } => {
+            record_quality_decision(
+                store,
+                &issue,
+                QualityDecisionStatus::Dismissed,
+                note.as_deref(),
+                actor,
+                json,
+            )?;
+        }
+        KnowledgeQualityCommand::Resolve { issue, note } => {
+            record_quality_decision(
+                store,
+                &issue,
+                QualityDecisionStatus::Resolved,
+                note.as_deref(),
+                actor,
+                json,
+            )?;
+        }
+        KnowledgeQualityCommand::Reopen { issue } => {
+            let removed = store.clear_quality_decision(&issue, actor)?;
+            if json {
+                print_json(&serde_json::json!({ "issue": issue, "reopened": removed }))?;
+            } else if removed {
+                println!("reopened {issue}");
+            } else {
+                println!("no decision stored for {issue}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Look the issue up in a fresh scan so the decision stores its current kind
+/// and memory ids instead of trusting the caller.
+fn record_quality_decision(
+    store: &mut Store,
+    issue_id: &str,
+    status: khemnora_core::quality_review::QualityDecisionStatus,
+    note: Option<&str>,
+    actor: &str,
+    json: bool,
+) -> Result<()> {
+    use khemnora_core::quality_review::QualityScanOptions;
+    let report = store.scan_quality_issues(&QualityScanOptions {
+        include_decided: true,
+        ..Default::default()
+    })?;
+    let issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.id == issue_id)
+        .with_context(|| {
+            format!(
+                "quality issue `{issue_id}` not found in this vault; \
+                 run `khem quality scan --include-decided` to list current ids"
+            )
+        })?;
+    let decision = store.record_quality_decision(
+        &issue.id,
+        issue.kind,
+        &issue.memory_ids,
+        status,
+        note,
+        actor,
+    )?;
+    if json {
+        print_json(&decision)?;
+    } else {
+        println!(
+            "{} {} ({} memories)",
+            decision.status.as_str(),
+            decision.issue_id,
+            decision.memory_ids.len()
+        );
+    }
+    Ok(())
 }
 
 fn run_knowledge_claim(

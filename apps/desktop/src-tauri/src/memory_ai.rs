@@ -176,6 +176,26 @@ pub fn memory_ai_extract(
     })
 }
 
+/// Run the fixed capability probes against the configured model.
+///
+/// This is explicit user action, not startup work. It never downloads a model
+/// and never falls back to a remote provider.
+#[tauri::command]
+pub fn memory_ai_capability(
+    vault: State<'_, AppState>,
+    ai: State<'_, MemoryAiState>,
+) -> Result<khemnora_core::model_capability::CapabilityReport, String> {
+    ai.run(|cancel| {
+        let provider = provider_for(&vault, cancel.clone())?;
+        Ok(khemnora_core::model_capability::evaluate_model(
+            provider.as_ref(),
+            provider.model(),
+            khemnora_core::model_capability::RuntimeCompatibility::supported("provider resolved"),
+            &cancel,
+        ))
+    })
+}
+
 /// Ask the running request to stop. It stops between tokens and batches.
 #[tauri::command]
 pub fn memory_ai_cancel(ai: State<'_, MemoryAiState>) {

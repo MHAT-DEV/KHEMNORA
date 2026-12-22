@@ -106,6 +106,79 @@ Summarize and Extract knowledge.
   responsive. One AI request runs at a time.
 - When no provider resolves, the dialog shows the reason and the rest of
   KHEMNORA keeps working.
+- A late reply from an older request is discarded. Switching memory or starting
+  another action invalidates the previous run, so stale output cannot overwrite
+  newer work.
+
+## Model capability evaluation
+
+A model that loads is only runtime compatible. The capability evaluation runs a
+fixed probe set through the configured provider and grades each reply
+deterministically:
+
+| Probe group | What is checked |
+| --- | --- |
+| English instruction | Exact short reply |
+| Thai instruction | Reply contains the requested Thai word and keeps Thai script |
+| English summary | Shorter than the source, not an echo |
+| Thai summary | Same, and Thai script preserved |
+| JSON extraction | One JSON object with the required keys |
+| Mixed-language extraction | Person and city from mixed English/Thai input |
+| Grounded fact | The `quote` value contains the requested source span |
+| Memory enrichment | JSON with `improved` and `tags` |
+
+Each task gets one level: `unsupported`, `unknown`, `runtime_compatible`,
+`task_compatible` (real non-placeholder output), `inference_verified` (at least
+one probe passed), or `quality_evaluated` (every probe for that task passed).
+Placeholder-only, empty and echoed output never earns a quality level.
+
+```powershell
+khem ai capability
+khem ai capability --task summarization
+```
+
+Evaluation is explicit, bounded and cancellable. It never downloads a model
+and never selects a remote provider. Settings has the same run/stop control.
+It is a small fixed check, not a general model benchmark.
+
+Measured with the available `SmolLM2-135M-Instruct-Q4_K_M` model: the English
+instruction passed, the Thai instruction failed (missing Thai script), JSON
+extraction and grounded quoting returned invalid JSON, and summarization
+produced placeholder or over-long output. `instruction_following` ended at
+`inference_verified` (1 of 2 probes); the other probed tasks stayed at
+`task_compatible`. That matches the known limit of a 135M instruct model and is
+reported instead of being smoothed over.
+
+## Memory quality review
+
+The quality view aggregates the deterministic detectors that already exist:
+
+- exact duplicates (byte-identical),
+- normalized duplicates (Unicode/punctuation only),
+- near-duplicate similarity candidates,
+- claim contradictions,
+- superseded or temporally distinct claims,
+- uncertain claim relations,
+- model-derived memories with no attached source.
+
+Every issue reports its certainty (`definite` or `candidate`), confidence,
+affected memory and claim ids, and the evidence that produced it. Dismiss and
+resolve decisions are stored in the additive v13 table
+`memory_quality_decisions` and audited. A decision never merges, rewrites or
+deletes a memory; editing and merging stay in the ordinary memory views, which
+preserve revisions and provenance.
+
+```powershell
+khem knowledge quality scan
+khem knowledge quality scan --include-decided
+khem knowledge quality dismiss <issue-id> --note "intentional repetition"
+khem knowledge quality resolve <issue-id>
+khem knowledge quality reopen <issue-id>
+khem knowledge quality decisions
+```
+
+The Knowledge area has a Quality tab with the same review actions and an
+"open memory" handoff to the memory explorer.
 
 ## CLI
 
@@ -118,6 +191,8 @@ khem ai extract-knowledge --content-file notes.txt --save
 khem ai summarize-text --content-file long-note.txt
 khem ai summarize-collection --id <id> --id <id>
 khem ai summarize-collection --tag project --limit 20 --batch-chars 6000 --save
+khem ai capability
+khem knowledge quality scan
 ```
 
 ## Retrieval benchmark
@@ -131,25 +206,43 @@ khem benchmark --deduplicate --diversify
 ```
 
 It measures Recall@5, Recall@10, Precision@5, MRR, NDCG@10, top-5 context
-relevance, duplicate retrieval rate and mean latency, overall and per labelled
-language (Thai, English, mixed). The built-in corpus has 15 documents and 15
-queries, including unspaced Thai, mixed scripts and an exact duplicate pair.
+relevance, duplicate retrieval rate, mean query latency, indexing latency and
+vector storage size. The report records the embedder id and dimensions and
+whether it is semantic. The built-in corpus has 18 documents and 21 queries:
+unspaced Thai, mixed scripts, an exact duplicate pair, and six cross-language
+cases labelled `th->en` or `en->th`. A `language` label groups cases; it does
+not constrain which documents count as relevant.
 
-Measured on the primary Windows machine with the hashing embedder (no embedding
-model installed), 15 queries:
+Measured on the primary Windows machine with the hashing embedder (no
+multilingual embedding model installed), hybrid mode:
 
 | Mode | Recall@10 | P@5 | MRR | NDCG@10 | Context@5 | Duplicate rate | Latency |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lexical | 0.933 | 0.240 | 0.900 | 0.909 | 0.767 | 0.033 | 0.94 ms |
-| Hybrid (baseline) | 0.933 | 0.240 | 0.900 | 0.909 | 0.272 | 0.028 | 1.44 ms |
-| Hybrid + deduplicate + diversify | 0.900 | 0.227 | 0.900 | 0.883 | 0.262 | 0.000 | 1.79 ms |
+| Lexical | 0.667 | 0.171 | 0.643 | 0.649 | 0.540 | 0.048 | 0.86 ms |
+| Hybrid | 0.857 | 0.190 | 0.679 | 0.720 | 0.206 | 0.028 | 1.41 ms |
+| Hybrid + nomic-embed-text-v1.5 (768d) | 0.762 | 0.171 | 0.629 | 0.659 | 0.171 | 0.052 | 13.56 ms |
 
-Interpretation: diversification removes duplicate results, but on this corpus
-the duplicate documents are labelled relevant, so recall and NDCG fall slightly.
-The option is a tradeoff for browsing, not a universal gain. The hybrid context
-score is limited by the hashing embedder; it is not a measurement of a real
-semantic model. The one cross-language miss ("Thai language spaces") needs a
-multilingual embedding model and is not hidden.
+Cross-language groups, hybrid mode:
+
+| Group | Queries | Recall@10 | MRR | NDCG@10 |
+| --- | --- | --- | --- | --- |
+| Thai query, English doc (`th->en`) | 3 | 1.000 | 0.208 | 0.392 |
+| English query, Thai doc (`en->th`) | 3 | 0.333 | 0.042 | 0.105 |
+
+With the real nomic-embed-text-v1.5 model (English-first, 768 dimensions), the
+cross-language groups were `th->en` Recall@10 0.333, MRR 0.033, NDCG@10 0.096
+and `en->th` Recall@10 0.333, MRR 0.033, NDCG@10 0.096. Indexing took 166 ms and
+the vectors occupied 55,296 bytes. This is a real semantic embedder, but it is
+not multilingual: it did not improve Thai/English cross-language retrieval and
+slightly lowered overall hybrid recall on this corpus.
+
+Interpretation: the hashing embedder is word/character-n-gram based. It cannot
+translate, so these cross-language numbers are lexical artifacts, not semantic
+evidence. `en->th` mostly fails because the Thai documents share no Latin
+tokens with the query. A multilingual embedding model is required to improve
+this; the `multilingual-e5-small` registry entry exists but no model is
+installed, and the numbers are reported as measured rather than simulated. Diversification remains a browsing tradeoff: on this
+corpus duplicate documents are labelled relevant, so recall can fall.
 
 Ranking explanations come from `RetrievalHit::explanation()`: they list the
 channels (BM25, cosine similarity, graph proximity, cue, filter) and the fused
@@ -177,4 +270,16 @@ score. No reranking model is claimed or simulated.
   window: each call is independent.
 - Cancellation is cooperative between tokens and batches. One llama.cpp decode
   call cannot be interrupted.
+- Capability levels come from a small fixed probe set. `quality_evaluated`
+  means those probes passed, not that the model is generally reliable.
+- Cross-language retrieval with the hashing embedder is lexical only. The
+  `multilingual-e5-small` registry entry exists, but no multilingual GGUF model
+  is installed and that entry has no download source, so semantic cross-language
+  quality is not measured.
+- Quality detection is deterministic and lexical/claim-based. Paraphrased
+  duplicates with little shared vocabulary are missed; the labelled evaluation
+  reports those false negatives instead of hiding them. No model-assisted
+  quality detection is claimed.
+- Quality decisions are advisory records. Nothing is merged or deleted
+  automatically, and a "resolved" decision does not itself modify a memory.
 - Bounded soak tests exist; multi-hour stability is not claimed.

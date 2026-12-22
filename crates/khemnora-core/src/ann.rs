@@ -29,7 +29,7 @@ pub const ANN_METRIC: &str = "cosine";
 /// Normalization contract of stored vectors.
 pub const ANN_NORMALIZATION: &str = "l2";
 /// Embedding layout revision this index was built against.
-pub const ANN_EMBEDDING_REVISION: &str = "khemnora-index-v2";
+pub const ANN_EMBEDDING_REVISION: &str = crate::indexing::INDEX_FORMAT_VERSION;
 /// Upper bound on the number of centroid lists.
 pub const MAX_NLIST: usize = 256;
 /// Below this many vectors ANN costs more than the exact scan it replaces.

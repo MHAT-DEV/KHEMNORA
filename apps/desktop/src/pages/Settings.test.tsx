@@ -15,6 +15,10 @@ vi.mock("../api", () => ({
     embeddingInfo: vi.fn(),
     embeddingConfigure: vi.fn(),
     embeddingRebuild: vi.fn(),
+    memoryAiStatus: vi.fn(),
+    memoryAiCapability: vi.fn(),
+    memoryAiCancel: vi.fn(),
+    retrievalBenchmark: vi.fn(),
     appVersion: vi.fn(),
     runtimeComponents: vi.fn(),
     migrationStatus: vi.fn(),
@@ -104,6 +108,13 @@ beforeEach(() => {
         },
       ],
     },
+  });
+  apiMock.memoryAiStatus.mockResolvedValue({
+    available: false,
+    provider: "none",
+    model: "",
+    modelPath: null,
+    reason: "select a local GGUF generation model",
   });
   apiMock.vaultInfo.mockResolvedValue({
     vaultDir: "G:/vaults/khemnora",
