@@ -1,6 +1,6 @@
-# KHEMNORA 0.3.1 - Known Limitations
+# KHEMNORA 0.3.2 - Known Limitations
 
-Honest limits of the 0.3.1 release (schema version 10; the real-time memory
+Honest limits of the 0.3.2 release (schema version 11; the self-learning
 migration is additive), observed or documented in this repository as of
 2026-12-22. The desktop application is release-verified on Windows x64 only;
 Linux x64 ships the CLI.
@@ -145,7 +145,7 @@ Linux x64 ships the CLI.
   possible on minimal systems.
 - A Windows display-language change may require a restart; theme changes are
   detected live.
-- The GUI is verified by the production build and **131 component tests**.
+- The GUI is verified by the production build and **141 component tests**.
   Create, edit, live CLI updates and the Settings sections were also driven in
   the packaged Windows application. Screen-reader behavior has not been
   audited with NVDA or Narrator.
@@ -219,6 +219,25 @@ Linux x64 ships the CLI.
   verification or claims knowledge as verified.
 - Score weights are global cognitive settings, not per-agent weights; autonomy
   policy and protection limits remain the per-agent controls.
+
+## Self-learning retrieval and memory evolution (0.3.2)
+
+- Learned multipliers adapt ranking over fixed signals. They do not train or
+  change the embedding model, and they cannot make a memory verified.
+- Evidence is aggregated per context. A context with few retrievals learns
+  slowly, and a brand-new project starts neutral rather than borrowing another
+  project's weights.
+- Utility history revert is exact only while no newer labels changed the same
+  estimate; otherwise it refuses.
+- Decay is applied by an explicit command or maintenance task. There is no
+  background daemon, so weights do not decay while nothing runs.
+- Evolution runs are bounded and produce reviewable proposals. Entity alias
+  findings are informational because there is no entity proposal kind.
+- The Thai/English evaluation corpus is small and runs with the local embedder.
+  Its measured deltas demonstrate behavior, not statistical significance.
+- Feedback is capped at 64 memory targets per row, 16 learned updates per row
+  and 120 rows per agent per hour. These caps are deliberate protection, not
+  full Byzantine-feedback resistance.
 
 ## Organization (KHEMNORA Evolution)
 

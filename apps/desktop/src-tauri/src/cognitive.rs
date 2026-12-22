@@ -11,16 +11,18 @@ use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 
 use khemnora_core::cognitive::{
-    assemble_context_package, inspect_memory_cognition, observe, reflect, AutonomyLevel,
-    AutonomyPolicy, AutonomyPolicyInput, CandidateSource, CognitiveInspection, CognitiveOverview,
-    CognitiveProposalStatus, ContextPackage, ContextPackageRequest, FeedbackOutcome, LimitScope,
-    LimitScopeKind, MaintenanceKind, MaintenanceRunReport, MaintenanceStatus, MaintenanceTask,
-    MemoryLayer, MemoryLimits, MemoryLimitsInput, MemoryOperation, MemoryProposal,
-    MemoryProposalHistoryEntry, MemoryProposalKind, MemoryScoreWeights, NewMaintenanceTask,
+    assemble_context_package, inspect_memory_cognition, observe, reflect,
+    AdaptiveRetrievalSettings, AutonomyLevel, AutonomyPolicy, AutonomyPolicyInput, CandidateSource,
+    CognitiveInspection, CognitiveOverview, CognitiveProposalStatus, ContextPackage,
+    ContextPackageRequest, EvolutionFinding, EvolutionRequest, FeedbackOutcome,
+    LearnedRetrievalWeights, LimitScope, LimitScopeKind, MaintenanceKind, MaintenanceRunReport,
+    MaintenanceStatus, MaintenanceTask, MemoryEvolutionRun, MemoryIntelligenceReport, MemoryLayer,
+    MemoryLimits, MemoryLimitsInput, MemoryOperation, MemoryProposal, MemoryProposalHistoryEntry,
+    MemoryProposalKind, MemoryScoreWeights, MemoryUtilityHistoryEntry, NewMaintenanceTask,
     NewMemoryDecision, NewWorkingItem, NewWorkingSession, ObserveOutcome, ObserveRequest,
-    PolicyScope, PolicyScopeKind, ReflectionReport, TaskFeedback, TaskFeedbackInput,
-    WorkingContext, WorkingItem, WorkingItemRole, WorkingSession, WorkingSessionStatus,
-    MAX_COGNITIVE_PAGE, MAX_WORKING_ITEMS,
+    PolicyScope, PolicyScopeKind, ReflectionReport, RetrievalLearningHistoryEntry, TaskFeedback,
+    TaskFeedbackInput, WorkingContext, WorkingItem, WorkingItemRole, WorkingSession,
+    WorkingSessionStatus, MAX_COGNITIVE_PAGE, MAX_WORKING_ITEMS,
 };
 use khemnora_core::{
     AgentIdentity, Embedder, EmbeddingPlan, HeuristicTokenizer, KhemnoraError, LoadedEmbedder,
@@ -454,10 +456,14 @@ pub struct FeedbackRecordArgs {
     pub irrelevant_memory_ids: Vec<String>,
     pub missing_information: Vec<String>,
     pub outdated_memory_ids: Vec<String>,
+    pub corrected_memory_ids: Vec<String>,
+    pub expanded_memory_ids: Vec<String>,
     pub successful_procedure_ids: Vec<String>,
     pub failed_procedure_ids: Vec<String>,
     pub new_knowledge: Vec<String>,
     pub self_evaluation: Option<String>,
+    pub session_id: Option<String>,
+    pub task_outcome: Option<String>,
     /// Apply the utility adjustments now (default true) so they can be reverted.
     pub apply: Option<bool>,
 }
@@ -474,10 +480,14 @@ pub fn cognitive_feedback_record(
     feedback.irrelevant_memory_ids = input.irrelevant_memory_ids;
     feedback.missing_information = input.missing_information;
     feedback.outdated_memory_ids = input.outdated_memory_ids;
+    feedback.corrected_memory_ids = input.corrected_memory_ids;
+    feedback.expanded_memory_ids = input.expanded_memory_ids;
     feedback.successful_procedure_ids = input.successful_procedure_ids;
     feedback.failed_procedure_ids = input.failed_procedure_ids;
     feedback.new_knowledge = input.new_knowledge;
     feedback.self_evaluation = non_empty(input.self_evaluation.as_deref()).map(str::to_string);
+    feedback.session_id = non_empty(input.session_id.as_deref()).map(str::to_string);
+    feedback.task_outcome = parse_optional(input.task_outcome.as_deref())?;
     let apply = input.apply.unwrap_or(true);
     state.with_vault(|vault| {
         vault
@@ -608,4 +618,129 @@ pub fn cognitive_context_package(
             assemble_context_package(store, &request, embedder)
         })
     })
+}
+
+// ----------------------------------------------------- memory intelligence
+
+#[tauri::command]
+pub fn memory_intelligence(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<MemoryIntelligenceReport, String> {
+    state.with_vault(|vault| vault.store.memory_intelligence(limit))
+}
+
+#[tauri::command]
+pub fn retrieval_learning_settings(
+    state: State<'_, AppState>,
+) -> Result<AdaptiveRetrievalSettings, String> {
+    state.with_vault(|vault| vault.store.adaptive_retrieval_settings())
+}
+
+#[tauri::command]
+pub fn retrieval_learning_set_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<AdaptiveRetrievalSettings, String> {
+    state.with_vault(|vault| {
+        vault
+            .store
+            .set_adaptive_retrieval_enabled(enabled, DESKTOP_ACTOR)?;
+        vault.store.adaptive_retrieval_settings()
+    })
+}
+
+#[tauri::command]
+pub fn retrieval_learning_weights(
+    state: State<'_, AppState>,
+    context: Option<String>,
+    limit: usize,
+) -> Result<Vec<LearnedRetrievalWeights>, String> {
+    state.with_vault(|vault| match non_empty(context.as_deref()) {
+        Some(context) => Ok(vec![vault.store.learned_retrieval_weights(context)?]),
+        None => vault.store.list_learned_retrieval_weights(limit),
+    })
+}
+
+#[tauri::command]
+pub fn retrieval_learning_history(
+    state: State<'_, AppState>,
+    context: Option<String>,
+    limit: usize,
+) -> Result<Vec<RetrievalLearningHistoryEntry>, String> {
+    state.with_vault(|vault| {
+        vault
+            .store
+            .retrieval_learning_history(non_empty(context.as_deref()), limit)
+    })
+}
+
+#[tauri::command]
+pub fn retrieval_learning_revert(
+    state: State<'_, AppState>,
+    history_id: i64,
+) -> Result<LearnedRetrievalWeights, String> {
+    state.with_vault(|vault| {
+        vault
+            .store
+            .revert_retrieval_learning(history_id, DESKTOP_ACTOR)
+    })
+}
+
+#[tauri::command]
+pub fn retrieval_learning_reset(
+    state: State<'_, AppState>,
+    context: Option<String>,
+) -> Result<usize, String> {
+    state.with_vault(|vault| {
+        vault
+            .store
+            .reset_retrieval_learning(non_empty(context.as_deref()), DESKTOP_ACTOR)
+    })
+}
+
+#[tauri::command]
+pub fn memory_utility_history(
+    state: State<'_, AppState>,
+    memory_id: Option<String>,
+    limit: usize,
+) -> Result<Vec<MemoryUtilityHistoryEntry>, String> {
+    state.with_vault(|vault| {
+        vault
+            .store
+            .memory_utility_history(non_empty(memory_id.as_deref()), limit)
+    })
+}
+
+#[tauri::command]
+pub fn memory_evolution_run(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    limit: usize,
+    create_proposals: bool,
+) -> Result<MemoryEvolutionRun, String> {
+    let mut request = EvolutionRequest::new(DESKTOP_ACTOR).with_limit(limit);
+    if let Some(project) = non_empty(project_id.as_deref()) {
+        request = request.in_project(project);
+    }
+    if !create_proposals {
+        request = request.without_proposals();
+    }
+    state.with_vault(|vault| vault.store.run_memory_evolution(&request))
+}
+
+#[tauri::command]
+pub fn memory_evolution_list(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<MemoryEvolutionRun>, String> {
+    state.with_vault(|vault| vault.store.list_memory_evolution_runs(limit))
+}
+
+#[tauri::command]
+pub fn memory_evolution_findings(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<EvolutionFinding>, String> {
+    state.with_vault(|vault| vault.store.recent_evolution_findings(limit))
 }

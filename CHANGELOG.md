@@ -4,6 +4,55 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.3.2] - 2026-12-22
+
+Self-learning retrieval and memory evolution. Additive schema v11 on top of the
+0.3.1 real-time engine.
+
+### Added
+
+- Bounded adaptive retrieval: per-context multipliers over the retrieval
+  signals, learned from pairwise positive/negative evidence in `global`,
+  `project:<id>` and `task:<terms>` contexts. Repeated retrieval alone never
+  moves a multiplier.
+- Reversible learning history with before/after snapshots, revert, reset,
+  enable/disable, decay and configurable thresholds.
+- Memory utility evolution: long-term and context-specific utility,
+  confidence-aware shrinkage, temporal decay with recovery, redundancy
+  penalty, source reliability and separate knowledge confidence.
+- Project-context personalization in cognitive retrieval, with strict
+  per-context isolation.
+- Task-outcome learning from feedback, corrections, expansions and working
+  session outcomes. Agent self-evaluation is still an opinion, never ground
+  truth.
+- Memory evolution runs covering outdated knowledge, recurring facts,
+  generalization candidates, fragmented associations, redundant procedures,
+  entity alias issues, categorization, hard-to-retrieve knowledge, new links
+  and knowledge gaps. Every change is an ordinary reviewable proposal.
+- Local Thai/English evaluation harness with Recall@5, Recall@10, MRR, context
+  relevance, duplicate and stale retrieval rates, latency and a
+  baseline-versus-adaptive comparison with an overfitting guard.
+- New maintenance kinds: `retrieval_learning`, `utility_recalculation` and
+  `memory_evolution`.
+- CLI and MCP surfaces for learned signals, utility history, evaluation,
+  evolution findings, revert/reset and incremental maintenance.
+- Desktop Memory Intelligence panel with inspect, revert, disable/reset and
+  evolution controls.
+
+### Changed
+
+- Cognitive retrieval adds a project-context signal while adaptive ranking is
+  enabled; disabling learning restores neutral project behavior.
+- Task feedback accepts a working session, task outcome, corrected memories
+  and expanded memories. One feedback row is bounded to 64 memory targets and
+  at most 120 rows per agent per hour.
+
+### Verified
+
+- Workspace tests, desktop tests and the production desktop build pass.
+- No fabricated benchmark gain: the built-in evaluation reports measured
+  deltas, including zero deltas.
+
 ## [0.3.1] - 2026-12-22
 
 Real-time agentic memory engine. Additive schema v10 on top of the 0.3.0

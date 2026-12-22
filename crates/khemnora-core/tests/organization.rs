@@ -447,7 +447,14 @@ fn migration_8_is_additive_and_preserves_existing_rows() {
         let conn = rusqlite::Connection::open(dir.path().join("vault").join("khemnora.db"))
             .expect("raw connection");
         conn.execute_batch(
-            "DROP TABLE collection_members;
+            "DROP TABLE retrieval_cooccurrence;
+             DROP TABLE retrieval_context_stats;
+             DROP TABLE retrieval_learning_weights;
+             DROP TABLE retrieval_learning_history;
+             DROP TABLE memory_utility_estimates;
+             DROP TABLE memory_utility_history;
+             DROP TABLE memory_evolution_runs;
+             DROP TABLE collection_members;
              DROP TABLE collections;
              DROP TABLE saved_views;
              DROP TABLE spaces;
@@ -465,13 +472,13 @@ fn migration_8_is_additive_and_preserves_existing_rows() {
              DROP TABLE memory_events;
              DROP TABLE reflection_runs;
              DROP TABLE autonomy_policies;
-             DELETE FROM schema_migrations WHERE version IN (8, 9, 10);",
+             DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11);",
         )
         .expect("downgrade copy");
     }
     let outcome = store.migrate().expect("migrate again");
-    assert_eq!(outcome.applied, vec![8, 9, 10]);
-    assert_eq!(outcome.current_version, 10);
+    assert_eq!(outcome.applied, vec![8, 9, 10, 11]);
+    assert_eq!(outcome.current_version, 11);
 
     let kept = store.get_memory(&memory_id).expect("get").expect("memory");
     assert_eq!(kept.content, "Written before the organization schema");

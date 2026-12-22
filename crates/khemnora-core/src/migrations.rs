@@ -62,6 +62,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "realtime_memory",
         sql: include_str!("../migrations/0010_realtime_memory.sql"),
     },
+    Migration {
+        version: 11,
+        name: "self_learning",
+        sql: include_str!("../migrations/0011_self_learning.sql"),
+    },
 ];
 
 /// Latest schema version known to this build.

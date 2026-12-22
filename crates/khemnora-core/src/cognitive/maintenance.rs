@@ -37,10 +37,13 @@ pub enum MaintenanceKind {
     ContradictionScan,
     ImportanceRecalculation,
     ArchiveRecommendations,
+    RetrievalLearning,
+    UtilityRecalculation,
+    MemoryEvolution,
 }
 
 impl MaintenanceKind {
-    pub const ALL: [MaintenanceKind; 8] = [
+    pub const ALL: [MaintenanceKind; 11] = [
         MaintenanceKind::Embedding,
         MaintenanceKind::GraphAssociations,
         MaintenanceKind::DuplicateScan,
@@ -49,6 +52,9 @@ impl MaintenanceKind {
         MaintenanceKind::ContradictionScan,
         MaintenanceKind::ImportanceRecalculation,
         MaintenanceKind::ArchiveRecommendations,
+        MaintenanceKind::RetrievalLearning,
+        MaintenanceKind::UtilityRecalculation,
+        MaintenanceKind::MemoryEvolution,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -61,6 +67,9 @@ impl MaintenanceKind {
             MaintenanceKind::ContradictionScan => "contradiction_scan",
             MaintenanceKind::ImportanceRecalculation => "importance_recalculation",
             MaintenanceKind::ArchiveRecommendations => "archive_recommendations",
+            MaintenanceKind::RetrievalLearning => "retrieval_learning",
+            MaintenanceKind::UtilityRecalculation => "utility_recalculation",
+            MaintenanceKind::MemoryEvolution => "memory_evolution",
         }
     }
 }
@@ -86,6 +95,9 @@ impl FromStr for MaintenanceKind {
                 Ok(MaintenanceKind::ImportanceRecalculation)
             }
             "archive_recommendations" | "archive" => Ok(MaintenanceKind::ArchiveRecommendations),
+            "retrieval_learning" | "learning" => Ok(MaintenanceKind::RetrievalLearning),
+            "utility_recalculation" | "utility" => Ok(MaintenanceKind::UtilityRecalculation),
+            "memory_evolution" | "evolution" => Ok(MaintenanceKind::MemoryEvolution),
             other => Err(KhemnoraError::Invalid(format!(
                 "unknown maintenance kind `{other}`"
             ))),
@@ -495,6 +507,35 @@ fn run_archive_recommendations(store: &mut Store) -> Result<BatchOutcome> {
     Ok(BatchOutcome::done(0, counters, Vec::new()))
 }
 
+fn run_utility_batch(
+    store: &mut Store,
+    cursor: Option<&str>,
+    batch_size: usize,
+    actor: &str,
+) -> Result<BatchOutcome> {
+    let size = batch_size.min(100);
+    let ids: Vec<String> = {
+        let mut stmt = store.conn.prepare(
+            "SELECT id FROM memories WHERE archived_at IS NULL AND id > ?1 \
+             ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cursor.unwrap_or(""), size as i64], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut counters = BTreeMap::new();
+    for id in &ids {
+        store.refresh_memory_utility(id, "maintenance recalculation", "maintenance", actor)?;
+        counter(&mut counters, "memories_recalculated", 1);
+    }
+    Ok(BatchOutcome {
+        processed: ids.len() as i64,
+        cursor: ids.last().cloned(),
+        done: ids.len() < size,
+        counters,
+        notes: Vec::new(),
+    })
+}
+
 fn run_batch(
     store: &mut Store,
     kind: MaintenanceKind,
@@ -627,6 +668,45 @@ fn run_batch(
             run_importance_batch(store, cursor, batch_size, &weights)
         }
         MaintenanceKind::ArchiveRecommendations => run_archive_recommendations(store),
+        MaintenanceKind::RetrievalLearning => {
+            let actor = payload
+                .get("actor")
+                .and_then(Value::as_str)
+                .unwrap_or("maintenance");
+            let decayed = store.decay_retrieval_learning(actor)?;
+            let mut counters = BTreeMap::new();
+            counter(&mut counters, "contexts_decayed", decayed as i64);
+            Ok(BatchOutcome::done(decayed as i64, counters, Vec::new()))
+        }
+        MaintenanceKind::UtilityRecalculation => {
+            let actor = payload
+                .get("actor")
+                .and_then(Value::as_str)
+                .unwrap_or("maintenance");
+            run_utility_batch(store, cursor, batch_size, actor)
+        }
+        MaintenanceKind::MemoryEvolution => {
+            let actor = payload
+                .get("actor")
+                .and_then(Value::as_str)
+                .unwrap_or("maintenance");
+            let mut request = super::EvolutionRequest::new(actor).with_limit(batch_size.min(500));
+            if let Some(project) = payload.get("project_id").and_then(Value::as_str) {
+                request = request.in_project(project);
+            }
+            if payload.get("create_proposals").and_then(Value::as_bool) == Some(false) {
+                request = request.without_proposals();
+            }
+            let run = store.run_memory_evolution(&request)?;
+            let mut counters = BTreeMap::new();
+            counter(&mut counters, "findings", run.findings.len() as i64);
+            counter(&mut counters, "proposals", run.proposal_count);
+            Ok(BatchOutcome::done(
+                0,
+                counters,
+                vec![format!("evolution run {}", run.id)],
+            ))
+        }
     }
 }
 

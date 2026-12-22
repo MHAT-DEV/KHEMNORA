@@ -15,12 +15,13 @@ use crate::agent::AgentIdentity;
 use crate::audit::AuditAttribution;
 use crate::auth::{revalidate, McpPrincipal};
 use crate::cognitive::{
-    assemble_context_package, cognitive_retrieve, inspect_memory_cognition, observe, reflect,
+    assemble_context_package, builtin_evaluation_dataset, cognitive_retrieve,
+    evaluate_retrieval_learning, inspect_memory_cognition, observe, reflect, retrieval_context_key,
     AutonomyLevel, AutonomyPolicyInput, CandidateSource, CognitiveProposalStatus,
-    CognitiveRetrievalRequest, ContextPackageRequest, LimitScope, LimitScopeKind, MaintenanceKind,
-    MaintenanceStatus, MemoryLayer, MemoryLimitsInput, MemoryOperation, MemoryProposalKind,
-    MemoryScoreWeights, NewMaintenanceTask, ObserveRequest, PolicyScope, PolicyScopeKind,
-    TaskFeedbackInput,
+    CognitiveRetrievalRequest, ContextPackageRequest, EvolutionRequest, LearningSignal, LimitScope,
+    LimitScopeKind, MaintenanceKind, MaintenanceStatus, MemoryLayer, MemoryLimitsInput,
+    MemoryOperation, MemoryProposalKind, MemoryScoreWeights, NewMaintenanceTask, ObserveRequest,
+    PolicyScope, PolicyScopeKind, RetrievalEvaluationDataset, TaskFeedbackInput,
 };
 use crate::context::{ContextProfile, ContextRequest};
 use crate::db::{audit_attributed, Store};
@@ -413,6 +414,10 @@ impl McpServer {
             tool_name::MEMORY_DECISION => self.tool_memory_decision(args),
             tool_name::MEMORY_FEEDBACK => self.tool_memory_feedback(args),
             tool_name::MEMORY_MAINTENANCE => self.tool_memory_maintenance(args),
+            tool_name::MEMORY_LEARNING => self.tool_memory_learning(args),
+            tool_name::MEMORY_UTILITY => self.tool_memory_utility(args),
+            tool_name::MEMORY_EVOLUTION => self.tool_memory_evolution(args),
+            tool_name::MEMORY_INSIGHTS => self.tool_memory_insights(args),
             other => Err(format!("unknown tool `{other}`")),
         };
         if let Err(error) = self.record_audit(
@@ -1253,6 +1258,9 @@ impl McpServer {
         if let Some(session_id) = optional_str(args, "session_id")? {
             request = request.in_working_session(session_id);
         }
+        if let Some(project_id) = optional_str(args, "project_id")? {
+            request = request.in_project(project_id);
+        }
         if let Some(goal) = optional_str(args, "goal")? {
             request = request.with_goal(goal);
         }
@@ -1674,6 +1682,15 @@ impl McpServer {
                 input.self_evaluation = optional_str(args, "self_evaluation")?;
                 input.agent_id = optional_str(args, "agent_id")?;
                 input.project_id = optional_str(args, "project_id")?;
+                input.session_id = optional_str(args, "session_id")?;
+                input.task_outcome = optional_str(args, "task_outcome")?
+                    .map(|value| value.parse())
+                    .transpose()
+                    .map_err(tool_error)?;
+                input.corrected_memory_ids =
+                    optional_string_array(args, "corrected")?.unwrap_or_default();
+                input.expanded_memory_ids =
+                    optional_string_array(args, "expanded")?.unwrap_or_default();
                 let apply = optional_bool(args, "apply")?.unwrap_or(true);
                 let actor = self.actor();
                 as_json(
@@ -1718,6 +1735,237 @@ impl McpServer {
                 "unknown memory_feedback action `{other}` (expected record, list, show or revert)"
             )),
         }
+    }
+
+    fn tool_memory_learning(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        let actor = self.actor();
+        match action.as_str() {
+            "status" => {
+                let context = optional_str(args, "context")?;
+                let settings = self
+                    .store
+                    .adaptive_retrieval_settings()
+                    .map_err(tool_error)?;
+                let weights = match &context {
+                    Some(context) => vec![self
+                        .store
+                        .learned_retrieval_weights(context)
+                        .map_err(tool_error)?],
+                    None => self
+                        .store
+                        .list_learned_retrieval_weights(page_limit(args)?)
+                        .map_err(tool_error)?,
+                };
+                let history = self
+                    .store
+                    .retrieval_learning_history(context.as_deref(), 5)
+                    .map_err(tool_error)?;
+                Ok(json!({
+                    "settings": settings,
+                    "context": context,
+                    "weights": weights,
+                    "recent_history": history,
+                }))
+            }
+            "weights" => {
+                let weights = match optional_str(args, "context")? {
+                    Some(context) => {
+                        vec![self
+                            .store
+                            .learned_retrieval_weights(&context)
+                            .map_err(tool_error)?]
+                    }
+                    None => self
+                        .store
+                        .list_learned_retrieval_weights(page_limit(args)?)
+                        .map_err(tool_error)?,
+                };
+                Ok(json!({ "count": weights.len(), "weights": weights }))
+            }
+            "history" => {
+                let context = optional_str(args, "context")?;
+                let history = self
+                    .store
+                    .retrieval_learning_history(context.as_deref(), page_limit(args)?)
+                    .map_err(tool_error)?;
+                Ok(json!({ "context": context, "count": history.len(), "history": history }))
+            }
+            "revert" => {
+                let history_id = args
+                    .get("history_id")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "`history_id` is required".to_string())?;
+                as_json(
+                    self.store
+                        .revert_retrieval_learning(history_id, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "reset" => {
+                let context = optional_str(args, "context")?;
+                let reset = self
+                    .store
+                    .reset_retrieval_learning(context.as_deref(), &actor)
+                    .map_err(tool_error)?;
+                Ok(json!({ "context": context, "contexts_reset": reset }))
+            }
+            "enable" | "disable" => {
+                let enabled = action == "enable";
+                self.store
+                    .set_adaptive_retrieval_enabled(enabled, &actor)
+                    .map_err(tool_error)?;
+                as_json(
+                    self.store
+                        .adaptive_retrieval_settings()
+                        .map_err(tool_error)?,
+                )
+            }
+            "label" => {
+                let memory_id = required_str(args, "memory_id")?;
+                let signal: LearningSignal =
+                    required_str(args, "signal")?.parse().map_err(tool_error)?;
+                let project = optional_str(args, "project_id")?;
+                let task = optional_str(args, "task")?;
+                let context = optional_str(args, "context")?
+                    .unwrap_or_else(|| retrieval_context_key(project.as_deref(), task.as_deref()));
+                as_json(
+                    self.store
+                        .record_learning_label(&memory_id, signal, &context, &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            "decay" => {
+                let decayed = self
+                    .store
+                    .decay_retrieval_learning(&actor)
+                    .map_err(tool_error)?;
+                Ok(json!({ "contexts_decayed": decayed }))
+            }
+            "evaluate" => {
+                let dataset = match args.get("dataset") {
+                    Some(value) => {
+                        RetrievalEvaluationDataset::from_json(value).map_err(tool_error)?
+                    }
+                    None => builtin_evaluation_dataset(),
+                };
+                as_json(
+                    evaluate_retrieval_learning(&dataset, self.embedder.as_ref())
+                        .map_err(tool_error)?,
+                )
+            }
+            other => Err(format!(
+                "unknown memory_learning action `{other}` (expected status, weights, history, \
+                 revert, reset, enable, disable, label, decay or evaluate)"
+            )),
+        }
+    }
+
+    fn tool_memory_utility(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        match action.as_str() {
+            "show" => {
+                let memory_id = required_str(args, "memory_id")?;
+                let estimate = self
+                    .store
+                    .memory_utility_estimate(&memory_id)
+                    .map_err(tool_error)?
+                    .ok_or_else(|| format!("memory {memory_id} not found"))?;
+                as_json(estimate)
+            }
+            "list" => {
+                let estimates = self
+                    .store
+                    .list_memory_utility_estimates(page_limit(args)?)
+                    .map_err(tool_error)?;
+                Ok(json!({ "count": estimates.len(), "estimates": estimates }))
+            }
+            "history" => {
+                let memory_id = optional_str(args, "memory_id")?;
+                let history = self
+                    .store
+                    .memory_utility_history(memory_id.as_deref(), page_limit(args)?)
+                    .map_err(tool_error)?;
+                Ok(json!({ "memory_id": memory_id, "count": history.len(), "history": history }))
+            }
+            "revert" => {
+                let history_id = args
+                    .get("history_id")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "`history_id` is required".to_string())?;
+                as_json(
+                    self.store
+                        .revert_memory_utility(history_id, &self.actor())
+                        .map_err(tool_error)?,
+                )
+            }
+            "refresh" => {
+                let memory_id = required_str(args, "memory_id")?;
+                let actor = self.actor();
+                as_json(
+                    self.store
+                        .refresh_memory_utility(&memory_id, "mcp refresh", "mcp", &actor)
+                        .map_err(tool_error)?,
+                )
+            }
+            other => Err(format!(
+                "unknown memory_utility action `{other}` (expected show, list, history, revert or refresh)"
+            )),
+        }
+    }
+
+    fn tool_memory_evolution(&mut self, args: &Value) -> ToolResult {
+        let action = required_str(args, "action")?;
+        match action.as_str() {
+            "run" => {
+                let mut request = EvolutionRequest::new(self.actor()).with_limit(page_limit(args)?);
+                if let Some(project) = optional_str(args, "project_id")? {
+                    request = request.in_project(project);
+                }
+                if optional_bool(args, "create_proposals")? == Some(false) {
+                    request = request.without_proposals();
+                }
+                as_json(
+                    self.store
+                        .run_memory_evolution(&request)
+                        .map_err(tool_error)?,
+                )
+            }
+            "list" => {
+                let runs = self
+                    .store
+                    .list_memory_evolution_runs(page_limit(args)?)
+                    .map_err(tool_error)?;
+                Ok(json!({ "count": runs.len(), "runs": runs }))
+            }
+            "show" => {
+                let run_id = required_str(args, "run_id")?;
+                let run = self
+                    .store
+                    .get_memory_evolution_run(&run_id)
+                    .map_err(tool_error)?
+                    .ok_or_else(|| format!("evolution run {run_id} not found"))?;
+                as_json(run)
+            }
+            "findings" => {
+                let findings = self
+                    .store
+                    .recent_evolution_findings(page_limit(args)?)
+                    .map_err(tool_error)?;
+                Ok(json!({ "count": findings.len(), "findings": findings }))
+            }
+            other => Err(format!(
+                "unknown memory_evolution action `{other}` (expected run, list, show or findings)"
+            )),
+        }
+    }
+
+    fn tool_memory_insights(&mut self, args: &Value) -> ToolResult {
+        as_json(
+            self.store
+                .memory_intelligence(page_limit(args)?)
+                .map_err(tool_error)?,
+        )
     }
 
     fn tool_memory_maintenance(&mut self, args: &Value) -> ToolResult {
@@ -2008,6 +2256,10 @@ mod tool_name {
     pub const MEMORY_DECISION: &str = "memory_decision";
     pub const MEMORY_FEEDBACK: &str = "memory_feedback";
     pub const MEMORY_MAINTENANCE: &str = "memory_maintenance";
+    pub const MEMORY_LEARNING: &str = "memory_learning";
+    pub const MEMORY_UTILITY: &str = "memory_utility";
+    pub const MEMORY_EVOLUTION: &str = "memory_evolution";
+    pub const MEMORY_INSIGHTS: &str = "memory_insights";
 }
 
 /// Capability required by a tool, or `None` for an unknown tool (which is
@@ -2029,6 +2281,8 @@ fn required_capability(name: &str) -> Option<Capability> {
         | tool_name::KNOWLEDGE_INTEGRITY
         | tool_name::MEMORY_INSPECT
         | tool_name::MEMORY_DECISION
+        | tool_name::MEMORY_UTILITY
+        | tool_name::MEMORY_INSIGHTS
         | tool_name::VAULT_STATS => Some(Capability::Read),
         tool_name::MEMORY_CREATE | tool_name::KNOWLEDGE_CLAIM | tool_name::MEMORY_OBSERVE => {
             Some(Capability::Create)
@@ -2042,7 +2296,9 @@ fn required_capability(name: &str) -> Option<Capability> {
         | tool_name::MEMORY_CONSOLIDATE
         | tool_name::MEMORY_REFLECT
         | tool_name::MEMORY_PROPOSAL
-        | tool_name::MEMORY_FEEDBACK => Some(Capability::Update),
+        | tool_name::MEMORY_FEEDBACK
+        | tool_name::MEMORY_LEARNING
+        | tool_name::MEMORY_EVOLUTION => Some(Capability::Update),
         tool_name::MEMORY_DELETE => Some(Capability::Delete),
         tool_name::INDEX_MAINTAIN
         | tool_name::MEMORY_AUDIT
@@ -2457,6 +2713,7 @@ fn tool_definitions() -> Value {
                     "query": { "type": "string", "description": "Free-text query; `text` is accepted as an alias." },
                     "text": { "type": "string" },
                     "session_id": { "type": "string", "description": "Working session providing active context." },
+                    "project_id": { "type": "string", "description": "Project context for per-project learning." },
                     "goal": { "type": "string" },
                     "as_of": { "type": "string", "description": "RFC 3339 instant for temporal validity." },
                     "mode": { "type": "string", "enum": ["hybrid", "lexical", "semantic"], "default": "hybrid" },
@@ -2583,12 +2840,16 @@ fn tool_definitions() -> Value {
                     "irrelevant": { "type": "array", "items": { "type": "string" } },
                     "missing": { "type": "array", "items": { "type": "string" } },
                     "outdated": { "type": "array", "items": { "type": "string" } },
+                    "corrected": { "type": "array", "items": { "type": "string" } },
+                    "expanded": { "type": "array", "items": { "type": "string" } },
                     "procedure_ok": { "type": "array", "items": { "type": "string" } },
                     "procedure_failed": { "type": "array", "items": { "type": "string" } },
                     "new_knowledge": { "type": "array", "items": { "type": "string" } },
                     "self_evaluation": { "type": "string" },
                     "agent_id": { "type": "string" },
                     "project_id": { "type": "string" },
+                    "session_id": { "type": "string" },
+                    "task_outcome": { "type": "string", "enum": ["success", "partial", "failure"] },
                     "apply": { "type": "boolean", "default": true },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
                 },
@@ -2603,7 +2864,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "run", "list", "show", "cancel"] },
                     "id": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["embedding", "graph_associations", "duplicate_scan", "episode_consolidation", "stale_knowledge", "contradiction_scan", "importance_recalculation", "archive_recommendations"] },
+                    "kind": { "type": "string", "enum": ["embedding", "graph_associations", "duplicate_scan", "episode_consolidation", "stale_knowledge", "contradiction_scan", "importance_recalculation", "archive_recommendations", "retrieval_learning", "utility_recalculation", "memory_evolution"] },
                     "batch_size": { "type": "integer", "minimum": 1, "maximum": 1000 },
                     "max_batches": { "type": "integer", "minimum": 1, "maximum": 1000 },
                     "payload": { "type": "object" },
@@ -2613,6 +2874,68 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
                 },
                 "required": ["action"]
+            }
+        }
+    ]);
+    // Learning surfaces are their own array to stay under the json! recursion
+    // limit, like the policy and operational groups above.
+    let cognitive_learning = json!([
+        {
+            "name": tool_name::MEMORY_LEARNING,
+            "description": "Inspect bounded retrieval learning, record a label, decay, enable/disable, reset or revert learned multipliers, or evaluate baseline versus adaptive retrieval. Learned weights never change knowledge confidence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "weights", "history", "revert", "reset", "enable", "disable", "label", "decay", "evaluate"] },
+                    "context": { "type": "string", "description": "Context key such as global, project:<id> or task:<terms>." },
+                    "history_id": { "type": "integer" },
+                    "memory_id": { "type": "string" },
+                    "signal": { "type": "string", "enum": ["useful", "irrelevant", "outdated", "procedure_success", "procedure_failure", "corrected", "expanded", "task_success", "task_failure", "caution"] },
+                    "project_id": { "type": "string" },
+                    "task": { "type": "string" },
+                    "dataset": { "type": "object", "description": "Optional evaluation dataset; the built-in Thai/English corpus is used when omitted." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_UTILITY,
+            "description": "Show, list, inspect or revert memory utility estimates and their reversible history, or refresh one estimate. Utility is separate from truth.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["show", "list", "history", "revert", "refresh"] },
+                    "memory_id": { "type": "string" },
+                    "history_id": { "type": "integer" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_EVOLUTION,
+            "description": "Run a bounded memory evolution pass that records findings and prepares reviewable proposals, or list and inspect stored runs and findings. Nothing is applied automatically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["run", "list", "show", "findings"] },
+                    "project_id": { "type": "string" },
+                    "run_id": { "type": "string" },
+                    "create_proposals": { "type": "boolean", "default": true },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": tool_name::MEMORY_INSIGHTS,
+            "description": "Read the Memory Intelligence report: most useful memories, underused valuable knowledge, co-retrieval, gaps, stale or conflicting candidates, learning progress, evolution proposals and recent improvements.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
             }
         }
     ]);
@@ -2633,6 +2956,11 @@ fn tool_definitions() -> Value {
         tools.extend(cognitive_policy);
         tools.extend(cognitive_governance);
         tools.extend(cognitive_extra);
+    }
+    if let (Some(tools), Value::Array(cognitive_learning)) =
+        (tools.as_array_mut(), cognitive_learning)
+    {
+        tools.extend(cognitive_learning);
     }
     tools
 }

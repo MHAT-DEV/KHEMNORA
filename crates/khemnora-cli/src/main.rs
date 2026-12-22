@@ -497,6 +497,9 @@ enum CognitiveCommand {
         /// Working session whose active context re-ranks hits
         #[arg(long)]
         session: Option<String>,
+        /// Project context used for per-project retrieval learning
+        #[arg(long)]
+        project: Option<String>,
         /// Current task or goal used by the goal signal
         #[arg(long)]
         goal: Option<String>,
@@ -601,6 +604,21 @@ enum CognitiveCommand {
     /// Durable, bounded memory maintenance tasks
     #[command(subcommand)]
     Maintenance(CognitiveMaintenanceCommand),
+    /// Learned retrieval signals, bounded online learning and evaluation
+    #[command(subcommand)]
+    Learning(CognitiveLearningCommand),
+    /// Memory utility estimates and their reversible history
+    #[command(subcommand)]
+    Utility(CognitiveUtilityCommand),
+    /// Memory evolution runs and findings
+    #[command(subcommand)]
+    Evolution(CognitiveEvolutionCommand),
+    /// Memory Intelligence: useful, underused, gaps, proposals and progress
+    Insights {
+        /// Maximum entries per section
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -923,12 +941,20 @@ enum CognitiveDecisionCommand {
 }
 
 #[derive(Subcommand)]
+// Clap builds this command tree once; boxing a variant only complicates it.
+#[allow(clippy::large_enum_variant)]
 enum CognitiveFeedbackCommand {
     /// Record task feedback and optionally apply utility adjustments
     Record {
         /// Task the feedback is about
         #[arg(long)]
         task: String,
+        /// Working session the task used (credits its retrieved memories)
+        #[arg(long)]
+        session: Option<String>,
+        /// Task outcome: success, partial or failure
+        #[arg(long)]
+        outcome: Option<String>,
         /// Memory that helped (repeatable)
         #[arg(long = "useful")]
         useful: Vec<String>,
@@ -941,6 +967,12 @@ enum CognitiveFeedbackCommand {
         /// Memory that was outdated (repeatable)
         #[arg(long = "outdated")]
         outdated: Vec<String>,
+        /// Memory the user corrected (repeatable)
+        #[arg(long = "corrected")]
+        corrected: Vec<String>,
+        /// Memory whose context was expanded (repeatable)
+        #[arg(long = "expanded")]
+        expanded: Vec<String>,
         /// Procedure that worked (repeatable)
         #[arg(long = "procedure-ok")]
         procedure_ok: Vec<String>,
@@ -998,8 +1030,9 @@ enum CognitiveMaintenanceCommand {
     /// Create a durable maintenance task
     Create {
         /// embedding, graph_associations, duplicate_scan, episode_consolidation,
-        /// stale_knowledge, contradiction_scan, importance_recalculation or
-        /// archive_recommendations
+        /// stale_knowledge, contradiction_scan, importance_recalculation,
+        /// archive_recommendations, retrieval_learning, utility_recalculation
+        /// or memory_evolution
         #[arg(long)]
         kind: String,
         #[arg(long, default_value_t = 50)]
@@ -1040,6 +1073,140 @@ enum CognitiveMaintenanceCommand {
         id: String,
         #[arg(long, default_value = "cli")]
         agent: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveLearningCommand {
+    /// Show adaptive settings and learned contexts
+    Status {
+        /// Restrict weights to one context key
+        #[arg(long)]
+        context: Option<String>,
+    },
+    /// Inspect learned signal multipliers
+    Weights {
+        /// One context key; omit to list bounded contexts
+        #[arg(long)]
+        context: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Inspect reversible learning history
+    History {
+        #[arg(long)]
+        context: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Restore the snapshot before one history entry
+    Revert {
+        history_id: i64,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Reset one context or every learned context to neutral
+    Reset {
+        #[arg(long)]
+        context: Option<String>,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Apply learned multipliers again
+    Enable {
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Stop applying and updating learned multipliers
+    Disable {
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Record an explicit label for one memory
+    Label {
+        memory_id: String,
+        /// useful, irrelevant, outdated, procedure_success, procedure_failure,
+        /// corrected, expanded, task_success, task_failure or caution
+        #[arg(long)]
+        signal: String,
+        /// Explicit context key; otherwise derived from --project/--task
+        #[arg(long)]
+        context: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Pull multipliers toward neutral with the configured daily decay
+    Decay {
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Measure baseline versus adaptive retrieval on a dataset
+    Evaluate {
+        /// Dataset JSON; the built-in Thai/English corpus is used when omitted
+        #[arg(long)]
+        dataset: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveUtilityCommand {
+    /// Show the current estimate for one memory
+    Show { memory_id: String },
+    /// List stored estimates, strongest first
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Inspect reversible utility history
+    History {
+        #[arg(long)]
+        memory: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Restore one utility history entry when nothing newer changed it
+    Revert {
+        history_id: i64,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// Recompute and persist one estimate
+    Refresh {
+        memory_id: String,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CognitiveEvolutionCommand {
+    /// Inspect a bounded page and prepare reviewable proposals
+    Run {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        /// Record findings without preparing proposals
+        #[arg(long)]
+        no_proposals: bool,
+        #[arg(long, default_value = "cli")]
+        agent: String,
+    },
+    /// List stored evolution runs
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one evolution run with every finding
+    Show { run_id: String },
+    /// Recent findings across stored runs
+    Findings {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 }
 
@@ -4526,12 +4693,14 @@ fn run_cognitive(
     json: bool,
 ) -> Result<()> {
     use khemnora_core::{
-        assemble_context_package, inspect_memory_cognition, observe, process_memory_events,
-        reflect, AgentIdentity, AutonomyPolicyInput, CandidateSource, CognitiveProposalStatus,
-        CognitiveRetrievalRequest, ContextPackageRequest, MaintenanceKind, MaintenanceStatus,
-        MemoryEventStatus, MemoryLayer, MemoryLimitsInput, MemoryOperation, MemoryProposalKind,
-        MemoryScoreWeights, NewMaintenanceTask, NewWorkingItem, NewWorkingSession,
-        TaskFeedbackInput, WorkingItemRole, WorkingSessionStatus,
+        assemble_context_package, builtin_evaluation_dataset, evaluate_retrieval_learning,
+        inspect_memory_cognition, observe, process_memory_events, reflect, retrieval_context_key,
+        AgentIdentity, AutonomyPolicyInput, CandidateSource, CognitiveProposalStatus,
+        CognitiveRetrievalRequest, ContextPackageRequest, EvolutionRequest, LearningSignal,
+        MaintenanceKind, MaintenanceStatus, MemoryEventStatus, MemoryLayer, MemoryLimitsInput,
+        MemoryOperation, MemoryProposalKind, MemoryScoreWeights, NewMaintenanceTask,
+        NewWorkingItem, NewWorkingSession, RetrievalEvaluationDataset, TaskFeedbackInput,
+        WorkingItemRole, WorkingSessionStatus,
     };
 
     match command {
@@ -4746,6 +4915,7 @@ fn run_cognitive(
         CognitiveCommand::Search {
             query,
             session,
+            project,
             goal,
             as_of,
             mode,
@@ -4761,6 +4931,7 @@ fn run_cognitive(
                 .ok_or_else(|| anyhow::anyhow!("unknown search mode `{mode}`"))?;
             request.query.limit = limit;
             request.goal = goal;
+            request.project_id = project;
             request.working_session_id = session;
             request.as_of = as_of;
             request.record_usage = !no_usage;
@@ -5264,10 +5435,14 @@ fn run_cognitive(
         CognitiveCommand::Feedback(action) => match action {
             CognitiveFeedbackCommand::Record {
                 task,
+                session,
+                outcome,
                 useful,
                 irrelevant,
                 missing,
                 outdated,
+                corrected,
+                expanded,
                 procedure_ok,
                 procedure_failed,
                 new_knowledge,
@@ -5277,10 +5452,14 @@ fn run_cognitive(
                 no_apply,
             } => {
                 let mut input = TaskFeedbackInput::new(task);
+                input.session_id = session;
+                input.task_outcome = outcome.map(|value| value.parse()).transpose()?;
                 input.useful_memory_ids = useful;
                 input.irrelevant_memory_ids = irrelevant;
                 input.missing_information = missing;
                 input.outdated_memory_ids = outdated;
+                input.corrected_memory_ids = corrected;
+                input.expanded_memory_ids = expanded;
                 input.successful_procedure_ids = procedure_ok;
                 input.failed_procedure_ids = procedure_failed;
                 input.new_knowledge = new_knowledge;
@@ -5414,6 +5593,152 @@ fn run_cognitive(
                 print_value(&task, json)?;
             }
         },
+        CognitiveCommand::Learning(action) => match action {
+            CognitiveLearningCommand::Status { context } => {
+                let settings = store.adaptive_retrieval_settings()?;
+                let weights = match &context {
+                    Some(context) => vec![store.learned_retrieval_weights(context)?],
+                    None => store.list_learned_retrieval_weights(20)?,
+                };
+                let history = store.retrieval_learning_history(context.as_deref(), 5)?;
+                print_value(
+                    &serde_json::json!({
+                        "settings": settings,
+                        "context": context,
+                        "weights": weights,
+                        "recent_history": history,
+                    }),
+                    json,
+                )?;
+            }
+            CognitiveLearningCommand::Weights { context, limit } => match context {
+                Some(context) => {
+                    let weights = store.learned_retrieval_weights(&context)?;
+                    print_value(&weights, json)?;
+                }
+                None => {
+                    let weights = store.list_learned_retrieval_weights(limit)?;
+                    print_value(&weights, json)?;
+                }
+            },
+            CognitiveLearningCommand::History { context, limit } => {
+                let history = store.retrieval_learning_history(context.as_deref(), limit)?;
+                print_value(&history, json)?;
+            }
+            CognitiveLearningCommand::Revert { history_id, agent } => {
+                let weights = store.revert_retrieval_learning(history_id, &agent)?;
+                print_value(&weights, json)?;
+            }
+            CognitiveLearningCommand::Reset { context, agent } => {
+                let reset = store.reset_retrieval_learning(context.as_deref(), &agent)?;
+                print_value(
+                    &serde_json::json!({ "context": context, "contexts_reset": reset }),
+                    json,
+                )?;
+            }
+            CognitiveLearningCommand::Enable { agent } => {
+                store.set_adaptive_retrieval_enabled(true, &agent)?;
+                print_value(&store.adaptive_retrieval_settings()?, json)?;
+            }
+            CognitiveLearningCommand::Disable { agent } => {
+                store.set_adaptive_retrieval_enabled(false, &agent)?;
+                print_value(&store.adaptive_retrieval_settings()?, json)?;
+            }
+            CognitiveLearningCommand::Label {
+                memory_id,
+                signal,
+                context,
+                project,
+                task,
+                agent,
+            } => {
+                let signal: LearningSignal = signal.parse()?;
+                let context = context
+                    .unwrap_or_else(|| retrieval_context_key(project.as_deref(), task.as_deref()));
+                let outcome = store.record_learning_label(&memory_id, signal, &context, &agent)?;
+                print_value(&outcome, json)?;
+            }
+            CognitiveLearningCommand::Decay { agent } => {
+                let decayed = store.decay_retrieval_learning(&agent)?;
+                print_value(&serde_json::json!({ "contexts_decayed": decayed }), json)?;
+            }
+            CognitiveLearningCommand::Evaluate { dataset } => {
+                let dataset = match dataset {
+                    Some(path) => {
+                        let raw = std::fs::read_to_string(&path)
+                            .with_context(|| format!("read dataset {}", path.display()))?;
+                        let value: serde_json::Value = serde_json::from_str(&raw)
+                            .with_context(|| format!("parse dataset {}", path.display()))?;
+                        RetrievalEvaluationDataset::from_json(&value)?
+                    }
+                    None => builtin_evaluation_dataset(),
+                };
+                let loaded = load_embedder(config);
+                let comparison = evaluate_retrieval_learning(&dataset, loaded.as_ref())?;
+                print_value(&comparison, json)?;
+            }
+        },
+        CognitiveCommand::Utility(action) => match action {
+            CognitiveUtilityCommand::Show { memory_id } => {
+                let estimate = store
+                    .memory_utility_estimate(&memory_id)?
+                    .with_context(|| format!("memory {memory_id} not found"))?;
+                print_value(&estimate, json)?;
+            }
+            CognitiveUtilityCommand::List { limit } => {
+                let estimates = store.list_memory_utility_estimates(limit)?;
+                print_value(&estimates, json)?;
+            }
+            CognitiveUtilityCommand::History { memory, limit } => {
+                let history = store.memory_utility_history(memory.as_deref(), limit)?;
+                print_value(&history, json)?;
+            }
+            CognitiveUtilityCommand::Revert { history_id, agent } => {
+                let estimate = store.revert_memory_utility(history_id, &agent)?;
+                print_value(&estimate, json)?;
+            }
+            CognitiveUtilityCommand::Refresh { memory_id, agent } => {
+                let estimate =
+                    store.refresh_memory_utility(&memory_id, "manual refresh", "cli", &agent)?;
+                print_value(&estimate, json)?;
+            }
+        },
+        CognitiveCommand::Evolution(action) => match action {
+            CognitiveEvolutionCommand::Run {
+                project,
+                limit,
+                no_proposals,
+                agent,
+            } => {
+                let mut request = EvolutionRequest::new(agent).with_limit(limit);
+                if let Some(project) = project {
+                    request = request.in_project(project);
+                }
+                if no_proposals {
+                    request = request.without_proposals();
+                }
+                let run = store.run_memory_evolution(&request)?;
+                print_value(&run, json)?;
+            }
+            CognitiveEvolutionCommand::List { limit } => {
+                let runs = store.list_memory_evolution_runs(limit)?;
+                print_value(&runs, json)?;
+            }
+            CognitiveEvolutionCommand::Show { run_id } => {
+                let run = store
+                    .get_memory_evolution_run(&run_id)?
+                    .with_context(|| format!("evolution run {run_id} not found"))?;
+                print_value(&run, json)?;
+            }
+            CognitiveEvolutionCommand::Findings { limit } => {
+                let findings = store.recent_evolution_findings(limit)?;
+                print_value(&findings, json)?;
+            }
+        },
+        CognitiveCommand::Insights { limit } => {
+            let report = store.memory_intelligence(limit)?;
+            print_value(&report, json)?;
+        }
     }
     Ok(())
 }

@@ -61,6 +61,118 @@ fn help_uses_the_khem_command_name() {
 }
 
 #[test]
+fn cognitive_learning_utility_evolution_and_insights_commands_work() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    let init = run(&vault, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let added = run(
+        &vault,
+        &[
+            "--json",
+            "mem",
+            "add",
+            "semantic",
+            "Rust ownership prevents data races",
+        ],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    let memory: serde_json::Value = serde_json::from_str(&stdout(&added)).expect("memory json");
+    let memory_id = memory["id"].as_str().expect("memory id");
+
+    let searched = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "search",
+            "rust ownership data races",
+            "--project",
+            "p1",
+        ],
+    );
+    assert!(searched.status.success(), "{}", stderr(&searched));
+
+    let label = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "learning",
+            "label",
+            memory_id,
+            "--signal",
+            "useful",
+            "--project",
+            "p1",
+        ],
+    );
+    assert!(label.status.success(), "{}", stderr(&label));
+    assert!(stdout(&label).contains("project:p1"), "{}", stdout(&label));
+
+    let status = run(&vault, &["--json", "cognitive", "learning", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    assert!(stdout(&status).contains("settings"));
+
+    let utility = run(
+        &vault,
+        &["--json", "cognitive", "utility", "show", memory_id],
+    );
+    assert!(utility.status.success(), "{}", stderr(&utility));
+    assert!(stdout(&utility).contains("long_term"));
+
+    let task = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "maintenance",
+            "create",
+            "--kind",
+            "utility_recalculation",
+            "--batch-size",
+            "5",
+            "--max-batches",
+            "1",
+        ],
+    );
+    assert!(task.status.success(), "{}", stderr(&task));
+    let task: serde_json::Value = serde_json::from_str(&stdout(&task)).expect("task json");
+    let task_id = task["id"].as_str().expect("task id");
+    let ran = run(
+        &vault,
+        &[
+            "--json",
+            "cognitive",
+            "maintenance",
+            "run",
+            task_id,
+            "--worker",
+            "cli-test",
+        ],
+    );
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    assert!(stdout(&ran).contains("completed"));
+
+    let evolution = run(
+        &vault,
+        &["--json", "cognitive", "evolution", "run", "--limit", "20"],
+    );
+    assert!(evolution.status.success(), "{}", stderr(&evolution));
+    assert!(stdout(&evolution).contains("completed"));
+
+    let insights = run(&vault, &["--json", "cognitive", "insights"]);
+    assert!(insights.status.success(), "{}", stderr(&insights));
+    assert!(stdout(&insights).contains("most_useful"));
+
+    let evaluated = run(&vault, &["--json", "cognitive", "learning", "evaluate"]);
+    assert!(evaluated.status.success(), "{}", stderr(&evaluated));
+    assert!(stdout(&evaluated).contains("baseline"));
+}
+
+#[test]
 fn existing_subcommands_are_preserved() {
     let output = khem()
         .args(["mem", "--help"])

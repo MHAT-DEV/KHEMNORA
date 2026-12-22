@@ -64,15 +64,15 @@ fn usage_utility(store: &Store, memory_id: &str) -> f64 {
 // ------------------------------------------------------------------ migration
 
 #[test]
-fn migration_v10_reapplies_additively_and_preserves_memory_audit_and_sources() {
+fn migrations_reapply_additively_and_preserve_memory_audit_and_sources() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("vault").join("khemnora.db");
     let mut store = Store::open(&path).expect("open");
-    assert_eq!(store.migrate().expect("migrate").current_version, 10);
+    assert_eq!(store.migrate().expect("migrate").current_version, 11);
 
     let memory = store
         .create_memory(
-            &NewMemory::new(MemoryKind::Semantic, "survives the v9 -> v10 upgrade"),
+            &NewMemory::new(MemoryKind::Semantic, "survives the migration upgrades"),
             "test",
         )
         .expect("memory");
@@ -93,15 +93,26 @@ fn migration_v10_reapplies_additively_and_preserves_memory_audit_and_sources() {
         .expect("source");
     let audit_head = store.audit_head().expect("audit head");
     let revisions = store.memory_revisions(&memory.id).expect("revisions").len();
-    assert_eq!(store.schema_version().expect("version"), 10);
+    assert_eq!(store.schema_version().expect("version"), 11);
     drop(store);
 
-    // Downgrade this disposable vault to the v9 shape: only the six 0010
-    // tables and the v10 migration record go away.
+    // Downgrade this disposable vault to the v9 shape: the v11 and v10
+    // objects and migration records go away, the knowledge rows stay.
     {
         let conn = rusqlite::Connection::open(&path).expect("raw connection");
         conn.execute_batch(
-            "DROP TABLE feedback_adjustments;
+            "DROP TABLE retrieval_cooccurrence;
+             DROP TABLE retrieval_context_stats;
+             DROP TABLE retrieval_learning_weights;
+             DROP TABLE retrieval_learning_history;
+             DROP TABLE memory_utility_estimates;
+             DROP TABLE memory_utility_history;
+             DROP TABLE memory_evolution_runs;
+             ALTER TABLE memory_usage DROP COLUMN caution_marks;
+             ALTER TABLE memory_usage DROP COLUMN last_context_key;
+             ALTER TABLE memory_usage DROP COLUMN utility_samples;
+             DELETE FROM schema_migrations WHERE version = 11;
+             DROP TABLE feedback_adjustments;
              DROP TABLE task_feedback;
              DROP TABLE memory_decisions;
              DROP TABLE maintenance_tasks;
@@ -114,22 +125,23 @@ fn migration_v10_reapplies_additively_and_preserves_memory_audit_and_sources() {
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN \
                  ('memory_decisions','feedback_adjustments','task_feedback', \
-                  'maintenance_tasks','memory_limits','cognitive_settings')",
+                  'maintenance_tasks','memory_limits','cognitive_settings', \
+                  'retrieval_context_stats','memory_utility_estimates')",
                 [],
                 |row| row.get(0),
             )
-            .expect("count v10 tables");
+            .expect("count removed tables");
         assert_eq!(remaining, 0);
     }
 
     let mut store = Store::open(&path).expect("reopen");
     assert_eq!(store.schema_version().expect("version"), 9);
     let reapplied = store.migrate().expect("migrate again");
-    assert_eq!(reapplied.applied, vec![10]);
-    assert_eq!(reapplied.current_version, 10);
+    assert_eq!(reapplied.applied, vec![10, 11]);
+    assert_eq!(reapplied.current_version, 11);
 
     let kept = store.get_memory(&memory.id).expect("get").expect("memory");
-    assert_eq!(kept.content, "survives the v9 -> v10 upgrade");
+    assert_eq!(kept.content, "survives the migration upgrades");
     assert_eq!(
         store.memory_revisions(&memory.id).expect("revisions").len(),
         revisions

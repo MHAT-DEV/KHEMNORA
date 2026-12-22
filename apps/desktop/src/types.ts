@@ -1013,6 +1013,7 @@ export interface RetrievalSignals {
   goal: number;
   working: number;
   semantic: number;
+  project: number;
   temporal: number;
   graph: number;
   entity: number;
@@ -1101,6 +1102,8 @@ export interface TaskFeedback {
   new_knowledge: string[];
   self_evaluation: string | null;
   applied: boolean;
+  learning_applied: boolean;
+  learning_context_key: string | null;
   created_at: string;
 }
 
@@ -1118,6 +1121,149 @@ export interface FeedbackAdjustment {
 export interface FeedbackOutcome {
   feedback: TaskFeedback;
   adjustments: FeedbackAdjustment[];
+  learning: unknown[];
+}
+
+export type LearningSignal =
+  | "useful"
+  | "irrelevant"
+  | "outdated"
+  | "procedure_success"
+  | "procedure_failure"
+  | "corrected"
+  | "expanded"
+  | "task_success"
+  | "task_failure"
+  | "caution";
+
+export interface AdaptiveRetrievalSettings {
+  enabled: boolean;
+  learning_rate: number;
+  max_multiplier_delta: number;
+  min_positive: number;
+  min_negative: number;
+  decay_per_day: number;
+  max_contexts: number;
+}
+
+export interface LearnedRetrievalWeights {
+  context_key: string;
+  multipliers: Record<string, number>;
+  samples: number;
+  positive_samples: number;
+  negative_samples: number;
+  updates: number;
+  enabled: boolean;
+  updated_at: string;
+}
+
+export interface RetrievalLearningHistoryEntry {
+  id: number;
+  context_key: string;
+  before: unknown;
+  after: unknown;
+  sample_count: number;
+  reason: string;
+  actor: string;
+  created_at: string;
+  reverted_at: string | null;
+}
+
+export interface ContextUtility {
+  value: number;
+  positive: number;
+  negative: number;
+  caution: number;
+  updated_at: string;
+}
+
+export interface MemoryUtilityEstimate {
+  memory_id: string;
+  long_term: number;
+  context_utility: Record<string, ContextUtility>;
+  confidence: number;
+  temporal_decay: number;
+  redundancy_penalty: number;
+  source_reliability: number;
+  explanation: string[];
+  updated_at: string;
+}
+
+export interface MemoryUtilityHistoryEntry {
+  id: number;
+  memory_id: string | null;
+  before_utility: number | null;
+  after_utility: number | null;
+  before: unknown;
+  after: unknown;
+  reason: string;
+  source: string;
+  created_at: string;
+  reverted_at: string | null;
+}
+
+export interface UsefulMemory {
+  memory_id: string;
+  content: string;
+  effective_utility: number;
+  long_term: number;
+  confidence: number;
+  retrieval_count: number;
+  explanation: string[];
+}
+
+export interface KnowledgeGapInsight {
+  text: string;
+  occurrences: number;
+}
+
+export interface MemorySignalInsight {
+  memory_id: string;
+  content: string;
+  reason: string;
+}
+
+export interface LearningProgress {
+  enabled: boolean;
+  contexts: number;
+  samples: number;
+  positive_samples: number;
+  negative_samples: number;
+  updates: number;
+  last_updated: string | null;
+}
+
+export interface MemoryIntelligenceReport {
+  generated_at: string;
+  adaptive: AdaptiveRetrievalSettings;
+  progress: LearningProgress;
+  most_useful: UsefulMemory[];
+  underused_valuable: UsefulMemory[];
+  frequently_retrieved_together: Record<string, unknown>[];
+  knowledge_gaps: KnowledgeGapInsight[];
+  outdated_or_conflicting: MemorySignalInsight[];
+  evolution_proposals: MemoryProposal[];
+  recent_improvements: Record<string, unknown>[];
+}
+
+export interface EvolutionFinding {
+  kind: string;
+  memory_ids: string[];
+  entity_ids: string[];
+  detail: string;
+  score: number;
+  proposal_id: string | null;
+}
+
+export interface MemoryEvolutionRun {
+  id: string;
+  scope: string;
+  status: "running" | "completed" | "failed";
+  findings: EvolutionFinding[];
+  proposal_count: number;
+  last_error: string | null;
+  created_at: string;
+  completed_at: string | null;
 }
 
 export type MaintenanceKind =
@@ -1128,7 +1274,10 @@ export type MaintenanceKind =
   | "stale_knowledge"
   | "contradiction_scan"
   | "importance_recalculation"
-  | "archive_recommendations";
+  | "archive_recommendations"
+  | "retrieval_learning"
+  | "utility_recalculation"
+  | "memory_evolution";
 
 export type MaintenanceStatus =
   | "pending"
@@ -1196,10 +1345,14 @@ export interface FeedbackRecordArgs {
   task: string;
   agentId: string | null;
   projectId: string | null;
+  sessionId: string | null;
+  taskOutcome: "success" | "partial" | "failure" | null;
   usefulMemoryIds: string[];
   irrelevantMemoryIds: string[];
   missingInformation: string[];
   outdatedMemoryIds: string[];
+  correctedMemoryIds: string[];
+  expandedMemoryIds: string[];
   successfulProcedureIds: string[];
   failedProcedureIds: string[];
   newKnowledge: string[];

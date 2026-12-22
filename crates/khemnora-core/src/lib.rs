@@ -63,18 +63,22 @@ pub use cognitive::{
     NewMemoryDecision, OmittedContextItem, TaskFeedback, TaskFeedbackInput,
 };
 pub use cognitive::{
+    builtin_evaluation_dataset, evaluate_retrieval_learning, retrieval_context_key, TaskOutcome,
+};
+pub use cognitive::{
     cognitive_retrieve, decide_policy, default_cognitive_policy, inspect_memory_cognition, observe,
     process_memory_events, reflect, AttentionContext, AttentionScore, AutonomyLevel,
     AutonomyPolicy, AutonomyPolicyInput, CandidateSource, Classification, CognitiveHit,
     CognitiveOverview, CognitiveProposalStatus, CognitiveRetrievalRequest,
     CognitiveRetrievalResult, ConsolidationCandidate, EncodePlan, EpisodicSynthesisOutcome,
-    EventProcessReport, MemoryCandidate, MemoryEvent, MemoryEventKind, MemoryEventStatus,
-    MemoryLayer, MemoryOperation, MemoryProposal, MemoryProposalKind, MemoryScoreBreakdown,
-    MemoryScoreSignals, MemoryScoreWeights, NewMemoryProposal, NewWorkingItem, NewWorkingSession,
-    ObserveOutcome, ObserveRequest, PolicyAction, PolicyDecision, PolicyScope, PolicyScopeKind,
-    ReflectionFinding, ReflectionFindingKind, ReflectionReport, RetrievalSignals, ScoreContext,
-    SignalContribution, WorkingContext, WorkingContextItem, WorkingItem, WorkingItemRole,
-    WorkingSession, WorkingSessionStatus,
+    EventProcessReport, EvolutionRequest, LearningSignal, MemoryCandidate, MemoryEvent,
+    MemoryEventKind, MemoryEventStatus, MemoryLayer, MemoryOperation, MemoryProposal,
+    MemoryProposalKind, MemoryScoreBreakdown, MemoryScoreSignals, MemoryScoreWeights,
+    NewMemoryProposal, NewWorkingItem, NewWorkingSession, ObserveOutcome, ObserveRequest,
+    PolicyAction, PolicyDecision, PolicyScope, PolicyScopeKind, ReflectionFinding,
+    ReflectionFindingKind, ReflectionReport, RetrievalEvaluationDataset, RetrievalSignals,
+    ScoreContext, SignalContribution, WorkingContext, WorkingContextItem, WorkingItem,
+    WorkingItemRole, WorkingSession, WorkingSessionStatus,
 };
 pub use config::{AiConfig, Config};
 pub use context::{AssembledContext, ContextProfile, ContextRequest, ContextSection};

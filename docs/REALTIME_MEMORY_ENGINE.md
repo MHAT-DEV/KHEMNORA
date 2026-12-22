@@ -1,5 +1,9 @@
 # Real-Time Agentic Memory Engine (0.3.1)
 
+> 0.3.2 extends this engine with bounded self-learning retrieval and memory
+> evolution. See [`SELF_LEARNING.md`](SELF_LEARNING.md) for the schema v11
+> additions, learning contexts, utility model and evaluation.
+
 0.3.1 turns the cognitive layer into an operational memory engine. It keeps the
 existing store, graph, retrieval, revision, audit, CLI, desktop and MCP
 subsystems. Schema v10 is additive.
@@ -127,6 +131,8 @@ never hidden.
   feedback, maintenance and the existing working/proposal/policy/event tools.
 - MCP: `memory_context_package`, `memory_decision`, `memory_feedback`,
   `memory_maintenance`, plus score and limit actions on `memory_policy`.
+  0.3.2 adds `memory_learning`, `memory_utility`, `memory_evolution` and
+  `memory_insights` ([`SELF_LEARNING.md`](SELF_LEARNING.md)).
 - Desktop: the Cognitive hub adds Memory Activity, Maintenance, Context
   Package, Feedback and Protection sections.
 

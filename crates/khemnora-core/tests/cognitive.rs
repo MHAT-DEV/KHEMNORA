@@ -58,27 +58,39 @@ fn episode(store: &mut Store, content: &str, tags: &[&str]) -> Memory {
 // ------------------------------------------------------------------ migration
 
 #[test]
-fn migration_10_is_additive_and_preserves_memory_and_audit_head() {
+fn migrations_reapply_additively_and_preserve_memory_and_audit_head() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("vault").join("khemnora.db");
     let mut store = Store::open(&path).expect("open");
     let first = store.migrate().expect("migrate");
-    assert_eq!(first.current_version, 10);
+    assert_eq!(first.current_version, 11);
 
     let memory = store
         .create_memory(
-            &NewMemory::new(MemoryKind::Semantic, "survives the v9 -> v10 upgrade"),
+            &NewMemory::new(MemoryKind::Semantic, "survives the migration upgrades"),
             "test",
         )
         .expect("memory");
     let audit_head = store.audit_head().expect("audit head");
 
-    // Simulate the v9 shape on this disposable vault: remove the v10 tables and
-    // the v10 migration record, keeping every knowledge and audit row.
+    // Simulate the v9 shape on this disposable vault: remove the v10 and v11
+    // objects and their migration records, keeping every knowledge and audit
+    // row. Re-running migrate must recreate everything additively.
     {
         let conn = rusqlite::Connection::open(&path).expect("raw connection");
         conn.execute_batch(
-            "DROP TABLE memory_decisions;
+            "DROP TABLE retrieval_cooccurrence;
+             DROP TABLE retrieval_context_stats;
+             DROP TABLE retrieval_learning_weights;
+             DROP TABLE retrieval_learning_history;
+             DROP TABLE memory_utility_estimates;
+             DROP TABLE memory_utility_history;
+             DROP TABLE memory_evolution_runs;
+             ALTER TABLE memory_usage DROP COLUMN caution_marks;
+             ALTER TABLE memory_usage DROP COLUMN last_context_key;
+             ALTER TABLE memory_usage DROP COLUMN utility_samples;
+             DELETE FROM schema_migrations WHERE version = 11;
+             DROP TABLE memory_decisions;
              DROP TABLE feedback_adjustments;
              DROP TABLE task_feedback;
              DROP TABLE maintenance_tasks;
@@ -91,11 +103,11 @@ fn migration_10_is_additive_and_preserves_memory_and_audit_head() {
     assert_eq!(store.schema_version().expect("version"), 9);
 
     let outcome = store.migrate().expect("migrate again");
-    assert_eq!(outcome.applied, vec![10]);
-    assert_eq!(outcome.current_version, 10);
+    assert_eq!(outcome.applied, vec![10, 11]);
+    assert_eq!(outcome.current_version, 11);
 
     let kept = store.get_memory(&memory.id).expect("get").expect("memory");
-    assert_eq!(kept.content, "survives the v9 -> v10 upgrade");
+    assert_eq!(kept.content, "survives the migration upgrades");
     assert_eq!(store.audit_head().expect("audit head"), audit_head);
     assert_eq!(
         store

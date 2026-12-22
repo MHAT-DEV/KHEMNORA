@@ -16,6 +16,7 @@ import type {
   MaintenanceStatus,
   MaintenanceTask,
   MemoryDecision,
+  MemoryIntelligenceReport,
   MemoryLimits,
   MemoryScoreWeights,
   MemoryOperation,
@@ -101,6 +102,9 @@ const MAINTENANCE_KINDS: MaintenanceKind[] = [
   "contradiction_scan",
   "importance_recalculation",
   "archive_recommendations",
+  "retrieval_learning",
+  "utility_recalculation",
+  "memory_evolution",
 ];
 const MAINTENANCE_STATUSES: MaintenanceStatus[] = [
   "pending",
@@ -2235,10 +2239,14 @@ function FeedbackSection() {
         task: task.trim(),
         agentId: agentId.trim() || null,
         projectId: null,
+        sessionId: null,
+        taskOutcome: null,
         usefulMemoryIds: parseIds(useful),
         irrelevantMemoryIds: parseIds(irrelevant),
         missingInformation: [],
         outdatedMemoryIds: parseIds(outdated),
+        correctedMemoryIds: [],
+        expandedMemoryIds: [],
         successfulProcedureIds: [],
         failedProcedureIds: [],
         newKnowledge: newInformation
@@ -2810,6 +2818,294 @@ function ScoreWeightsSection() {
   );
 }
 
+// ------------------------------------------------------ memory intelligence
+
+function MemoryIntelligenceSection() {
+  const { t, dateTime } = useI18n();
+  const [report, setReport] = useState<MemoryIntelligenceReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setReport(await api.memoryIntelligence(20));
+      setError(null);
+    } catch (loadError) {
+      setError(errorText(loadError));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function toggle(enabled: boolean) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.retrievalLearningSetEnabled(enabled);
+      await load();
+    } catch (failure) {
+      setActionError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reset() {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.retrievalLearningReset(null);
+      await load();
+    } catch (failure) {
+      setActionError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runEvolution() {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.memoryEvolutionRun(null, 100, true);
+      await load();
+    } catch (failure) {
+      setActionError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revert(historyId: number) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.retrievalLearningRevert(historyId);
+      await load();
+    } catch (failure) {
+      setActionError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const revertible = (report?.recent_improvements ?? []).find(
+    (entry) =>
+      entry.kind === "retrieval_learning" &&
+      typeof entry.id === "number" &&
+      !entry.reverted_at,
+  );
+
+  return (
+    <Card>
+      <div className="section-head">
+        <h3 className="section-title">{t("cognitive.intelligence")}</h3>
+        <div className="pill-row">
+          <Button
+            variant="ghost"
+            disabled={busy || !report}
+            onClick={() => void toggle(!(report?.adaptive.enabled ?? true))}
+          >
+            {report?.adaptive.enabled
+              ? t("cognitive.disableLearning")
+              : t("cognitive.enableLearning")}
+          </Button>
+          <ConfirmButton variant="ghost" disabled={busy} onConfirm={() => void reset()}>
+            {t("cognitive.resetLearning")}
+          </ConfirmButton>
+          <Button variant="ghost" disabled={busy} onClick={() => void runEvolution()}>
+            {t("cognitive.runEvolution")}
+          </Button>
+          <Button variant="ghost" disabled={loading} onClick={() => void load()}>
+            {t("common.refresh")}
+          </Button>
+        </div>
+      </div>
+      {error ? <ErrorBanner message={error} /> : null}
+      {actionError ? <ErrorBanner message={actionError} /> : null}
+      {loading && !report ? <Loading label={t("common.loading")} /> : null}
+      {report ? (
+        <div className="stack-tight">
+          <div className="pill-row">
+            <Badge>
+              {report.adaptive.enabled
+                ? t("cognitive.learningOn")
+                : t("cognitive.learningOff")}
+            </Badge>
+            <Badge>
+              {t("cognitive.learningContexts")}: {report.progress.contexts}
+            </Badge>
+            <Badge>
+              {t("cognitive.learningSamples")}: {report.progress.samples}
+            </Badge>
+            <Badge>
+              {t("cognitive.learningUpdates")}: {report.progress.updates}
+            </Badge>
+          </div>
+
+          <div className="grid grid-auto">
+            <div>
+              <h4 className="section-title">{t("cognitive.mostUseful")}</h4>
+              {report.most_useful.length === 0 ? (
+                <EmptyState title={t("cognitive.noUtilityYet")} />
+              ) : (
+                <ul className="list">
+                  {report.most_useful.map((entry) => (
+                    <li className="list-item" key={entry.memory_id}>
+                      <div className="pill-row">
+                        <Badge>{entry.effective_utility.toFixed(2)}</Badge>
+                        <span className="muted small">
+                          {t("cognitive.retrievedTimes", {
+                            count: entry.retrieval_count,
+                          })}
+                        </span>
+                      </div>
+                      <div>{entry.content}</div>
+                      {entry.explanation[0] ? (
+                        <div className="muted small">{entry.explanation[0]}</div>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div>
+              <h4 className="section-title">{t("cognitive.underusedValuable")}</h4>
+              {report.underused_valuable.length === 0 ? (
+                <EmptyState title={t("cognitive.noUnderused")} />
+              ) : (
+                <ul className="list">
+                  {report.underused_valuable.map((entry) => (
+                    <li className="list-item" key={entry.memory_id}>
+                      <Badge>{entry.long_term.toFixed(2)}</Badge> {entry.content}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-auto">
+            <div>
+              <h4 className="section-title">{t("cognitive.retrievedTogether")}</h4>
+              {report.frequently_retrieved_together.length === 0 ? (
+                <EmptyState title={t("cognitive.noPairs")} />
+              ) : (
+                <ul className="list">
+                  {report.frequently_retrieved_together.slice(0, 6).map((pair, index) => (
+                    <li className="list-item" key={`${String(pair.memory_a)}-${index}`}>
+                      <Badge>{String(pair.count)}x</Badge>{" "}
+                      {String(pair.memory_a_content ?? pair.memory_a)} +{" "}
+                      {String(pair.memory_b_content ?? pair.memory_b)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div>
+              <h4 className="section-title">{t("cognitive.knowledgeGaps")}</h4>
+              {report.knowledge_gaps.length === 0 ? (
+                <EmptyState title={t("cognitive.noGaps")} />
+              ) : (
+                <ul className="list">
+                  {report.knowledge_gaps.map((gap) => (
+                    <li className="list-item" key={gap.text}>
+                      <Badge>{gap.occurrences}x</Badge> {gap.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-auto">
+            <div>
+              <h4 className="section-title">{t("cognitive.staleOrConflicting")}</h4>
+              {report.outdated_or_conflicting.length === 0 ? (
+                <EmptyState title={t("cognitive.noneStale")} />
+              ) : (
+                <ul className="list">
+                  {report.outdated_or_conflicting.map((signal) => (
+                    <li className="list-item" key={signal.memory_id}>
+                      <div className="muted small">{signal.reason}</div>
+                      <div>{signal.content}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div>
+              <h4 className="section-title">{t("cognitive.evolutionProposals")}</h4>
+              {report.evolution_proposals.length === 0 ? (
+                <EmptyState title={t("cognitive.noEvolutionProposals")} />
+              ) : (
+                <ul className="list">
+                  {report.evolution_proposals.map((proposal) => (
+                    <li className="list-item" key={proposal.id}>
+                      <div className="pill-row">
+                        <Badge>{proposal.kind}</Badge>
+                        <Badge>{proposal.status}</Badge>
+                      </div>
+                      <div>{proposal.rationale}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <h4 className="section-title">{t("cognitive.recentImprovements")}</h4>
+            {report.recent_improvements.length === 0 ? (
+              <EmptyState title={t("cognitive.noImprovements")} />
+            ) : (
+              <ul className="list">
+                {report.recent_improvements.slice(0, 8).map((entry, index) => (
+                  <li className="list-item" key={`${String(entry.kind)}-${String(entry.id)}-${index}`}>
+                    <div className="pill-row">
+                      <Badge>{String(entry.kind)}</Badge>
+                      {typeof entry.created_at === "string" ? (
+                        <span className="muted small">
+                          {dateTime(entry.created_at)}
+                        </span>
+                      ) : null}
+                      {entry.kind === "retrieval_learning" &&
+                      typeof entry.id === "number" &&
+                      !entry.reverted_at ? (
+                        <Button
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => void revert(entry.id as number)}
+                        >
+                          {t("cognitive.revertLearning")}
+                        </Button>
+                      ) : null}
+                      {entry.reverted_at ? (
+                        <Badge>{t("cognitive.reverted")}</Badge>
+                      ) : null}
+                    </div>
+                    <div className="muted small">{String(entry.reason ?? "")}</div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {revertible ? null : (
+              <div className="muted small">{t("cognitive.nothingToRevert")}</div>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------------- page
 
 export default function CognitiveHub() {
@@ -2878,6 +3174,7 @@ export default function CognitiveHub() {
           onRetry={() => void loadOverview()}
         />
         <MemoryActivitySection />
+        <MemoryIntelligenceSection />
         <WorkingSection
           sessions={sessions}
           sessionsLoading={sessionsLoading}

@@ -27,8 +27,12 @@ pub mod consolidation;
 pub mod context_package;
 pub mod decision;
 pub mod engine;
+pub mod evaluation;
 pub mod events;
+pub mod evolution;
 pub mod feedback;
+pub mod insights;
+pub mod learning;
 pub mod limits;
 pub mod maintenance;
 pub mod policy;
@@ -36,6 +40,7 @@ pub mod proposals;
 pub mod reflection;
 pub mod retrieval;
 pub mod score;
+pub mod utility;
 pub mod working;
 
 pub use attention::{
@@ -57,10 +62,29 @@ pub use engine::{
     inspect_memory_cognition, observe, CognitiveInspection, CognitiveOverview, ObserveOutcome,
     ObserveRequest, ObservedCandidate, ObservedDecision,
 };
+pub use evaluation::{
+    builtin_evaluation_dataset, evaluate_retrieval_learning, EvaluationDocument, EvaluationQuery,
+    EvaluationTrainingCase, RetrievalEvaluationComparison, RetrievalEvaluationDataset,
+    RetrievalEvaluationMetrics,
+};
 pub use events::{
     process_memory_events, EventProcessReport, MemoryEvent, MemoryEventKind, MemoryEventStatus,
 };
-pub use feedback::{FeedbackAdjustment, FeedbackOutcome, TaskFeedback, TaskFeedbackInput};
+pub use evolution::{
+    EvolutionFinding, EvolutionFindingKind, EvolutionRequest, EvolutionStatus, MemoryEvolutionRun,
+};
+pub use feedback::{
+    FeedbackAdjustment, FeedbackOutcome, TaskFeedback, TaskFeedbackInput, TaskOutcome,
+};
+pub use insights::{
+    KnowledgeGapInsight, LearningProgress, MemoryIntelligenceReport, MemorySignalInsight,
+    UsefulMemory,
+};
+pub use learning::{
+    retrieval_context_key, AdaptiveRetrievalSettings, LearnedRetrievalWeights, LearningSignal,
+    RetrievalContextStat, RetrievalFeatureVector, RetrievalLearningHistoryEntry,
+    RetrievalLearningUpdate,
+};
 pub use limits::{LimitDecision, LimitScope, LimitScopeKind, MemoryLimits, MemoryLimitsInput};
 pub use maintenance::{
     MaintenanceKind, MaintenanceRunReport, MaintenanceStatus, MaintenanceTask, NewMaintenanceTask,
@@ -80,6 +104,10 @@ pub use retrieval::{
 };
 pub use score::{
     score_signals, MemoryScoreBreakdown, MemoryScoreSignals, MemoryScoreWeights, ScoreContext,
+};
+pub use utility::{
+    ContextUtility, LearningLabelOutcome, MemoryUtilityEstimate, MemoryUtilityHistoryEntry,
+    UTILITY_DECAY_FLOOR, UTILITY_HALF_LIFE_DAYS,
 };
 pub use working::{
     NewWorkingItem, NewWorkingSession, WorkingContext, WorkingContextItem, WorkingItem,

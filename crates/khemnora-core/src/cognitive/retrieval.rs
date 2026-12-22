@@ -16,14 +16,16 @@ use crate::models::VerificationStatus;
 use crate::now_rfc3339;
 use crate::retrieval::{RetrievalHit, RetrievalQuery, SearchMode};
 
+use super::learning::{retrieval_context_key, RetrievalFeatureVector};
 use super::{overlap, unit, NewWorkingItem, WorkingItemRole};
 
 /// Fixed, documented weights. They sum to 0.97 before the contradiction
 /// penalty, so a perfect hit cannot exceed 1.0 by construction.
-const W_RELEVANCE: f64 = 0.35;
+const W_RELEVANCE: f64 = 0.31;
 const W_GOAL: f64 = 0.15;
 const W_WORKING: f64 = 0.10;
-const W_SEMANTIC: f64 = 0.08;
+const W_SEMANTIC: f64 = 0.06;
+const W_PROJECT: f64 = 0.06;
 const W_TEMPORAL: f64 = 0.06;
 const W_GRAPH: f64 = 0.05;
 const W_ENTITY: f64 = 0.04;
@@ -39,6 +41,8 @@ pub struct CognitiveRetrievalRequest {
     pub query: RetrievalQuery,
     /// Current task or goal used for the goal signal.
     pub goal: Option<String>,
+    /// Project context for per-project learning separation.
+    pub project_id: Option<String>,
     /// Working session whose active items are ready context.
     pub working_session_id: Option<String>,
     /// Reference instant for temporal validity.
@@ -54,6 +58,7 @@ impl Default for CognitiveRetrievalRequest {
         Self {
             query: RetrievalQuery::default(),
             goal: None,
+            project_id: None,
             working_session_id: None,
             as_of: None,
             record_usage: true,
@@ -72,6 +77,11 @@ impl CognitiveRetrievalRequest {
 
     pub fn with_goal(mut self, goal: impl Into<String>) -> Self {
         self.goal = Some(goal.into());
+        self
+    }
+
+    pub fn in_project(mut self, project_id: impl Into<String>) -> Self {
+        self.project_id = Some(project_id.into());
         self
     }
 
@@ -98,6 +108,7 @@ pub struct RetrievalSignals {
     pub goal: f64,
     pub working: f64,
     pub semantic: f64,
+    pub project: f64,
     pub temporal: f64,
     pub graph: f64,
     pub entity: f64,
@@ -140,6 +151,10 @@ pub struct CognitiveRetrievalResult {
     pub as_of: Option<String>,
     pub working_session_id: Option<String>,
     pub usage_recorded: usize,
+    /// Context that learned multipliers and utility were read from.
+    pub context_key: String,
+    /// Hits whose score was adjusted by an activated learned multiplier.
+    pub learned_hits: usize,
 }
 
 fn age_days(instant: &str, now: &str) -> f64 {
@@ -292,6 +307,25 @@ fn semantic_signal(hit: &RetrievalHit) -> f64 {
     })
 }
 
+/// Prefer memories from the requested project, then unscoped memories.
+fn project_signal(memory: &crate::models::Memory, project_hint: Option<&str>) -> (f64, String) {
+    let Some(project) = project_hint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return (0.0, "no project context".to_string());
+    };
+    match memory
+        .metadata
+        .pointer("/cognitive/project_id")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(owner) if owner == project => (1.0, format!("belongs to project {project}")),
+        Some(owner) => (0.0, format!("belongs to project {owner}, not {project}")),
+        None => (0.5, "project-neutral memory".to_string()),
+    }
+}
+
 fn working_signal(items: &[String], memory_content: &str) -> f64 {
     items
         .iter()
@@ -337,10 +371,14 @@ pub fn cognitive_retrieve(
         lexical_fallback = true;
     }
 
+    let mut project_hint = request.project_id.clone();
     let working_texts: Vec<String> = match &request.working_session_id {
         Some(session_id) => {
             let mut texts = Vec::new();
             if let Some(session) = store.get_working_session(session_id)? {
+                if project_hint.is_none() {
+                    project_hint = session.project_id.clone();
+                }
                 if let Some(goal) = session.goal {
                     texts.push(goal);
                 }
@@ -354,6 +392,13 @@ pub fn cognitive_retrieve(
     };
 
     let now = now_rfc3339();
+    let context_key = retrieval_context_key(
+        project_hint.as_deref(),
+        request.goal.as_deref().or(query.text.as_deref()),
+    );
+    let learning_settings = store.adaptive_retrieval_settings()?;
+    let learned = store.learned_retrieval_weights(&context_key)?;
+    let mut learned_hits = 0usize;
     let mut hits = Vec::new();
     for hit in base.hits {
         let mut contributions = Vec::new();
@@ -402,6 +447,13 @@ pub fn cognitive_retrieve(
             format!("dense similarity {semantic:.2}"),
         ));
 
+        let (project, project_reason) = if learning_settings.enabled {
+            project_signal(&hit.memory, project_hint.as_deref())
+        } else {
+            (0.0, "adaptive project context disabled".to_string())
+        };
+        contributions.push(contribution("project", project, W_PROJECT, project_reason));
+
         let (temporal, temporal_reason) = temporal_signal(&hit.memory, request.as_of.as_deref());
         contributions.push(contribution(
             "temporal",
@@ -420,7 +472,18 @@ pub fn cognitive_retrieve(
         contributions.push(contribution("source", source, W_SOURCE, source_reason));
 
         let (usage, usage_reason) = usage_signal(store, &hit.memory.id)?;
-        contributions.push(contribution("usage", usage, W_USAGE, usage_reason));
+        let utility = store.memory_utility_estimate(&hit.memory.id)?;
+        let learned_utility = utility
+            .as_ref()
+            .map(|estimate| estimate.effective_utility(&context_key))
+            .unwrap_or(0.5);
+        let blended_usage = unit(usage * 0.5 + learned_utility * 0.5);
+        contributions.push(contribution(
+            "usage",
+            blended_usage,
+            W_USAGE,
+            format!("{usage_reason}; learned utility {learned_utility:.2}"),
+        ));
 
         let (contradiction, contradiction_reason) = contradiction_signal(store, &hit)?;
         contributions.push(contribution(
@@ -438,6 +501,19 @@ pub fn cognitive_retrieve(
             format!("freshness {fresh:.2}"),
         ));
 
+        let mut learned_applied = false;
+        for signal in &mut contributions {
+            let multiplier = learned.multiplier(&signal.name, &learning_settings);
+            if (multiplier - 1.0).abs() > 1e-9 {
+                signal.contribution *= multiplier;
+                signal.reason = format!("{} [learned x{multiplier:.2}]", signal.reason);
+                learned_applied = true;
+            }
+        }
+        if learned_applied {
+            learned_hits += 1;
+        }
+
         let adjusted_score = unit(
             contributions
                 .iter()
@@ -449,6 +525,7 @@ pub fn cognitive_retrieve(
             goal,
             working,
             semantic,
+            project,
             temporal,
             graph,
             entity,
@@ -500,17 +577,46 @@ pub fn cognitive_retrieve(
     let mut usage_recorded = 0usize;
     if request.record_usage {
         let at = now_rfc3339();
+        let co_retrieved: Vec<String> = hits
+            .iter()
+            .take(super::learning::MAX_COOCCURRENCE_HITS)
+            .map(|hit| hit.hit.memory.id.clone())
+            .collect();
         for hit in &hits {
             store.conn.execute(
-                "INSERT INTO memory_usage (memory_id, retrieval_count, last_retrieved_at, updated_at) \
-                 VALUES (?1, 1, ?2, ?2) \
+                "INSERT INTO memory_usage \
+                 (memory_id, retrieval_count, last_retrieved_at, last_context_key, updated_at) \
+                 VALUES (?1, 1, ?2, ?3, ?2) \
                  ON CONFLICT(memory_id) DO UPDATE SET \
                    retrieval_count = memory_usage.retrieval_count + 1, \
                    last_retrieved_at = excluded.last_retrieved_at, \
+                   last_context_key = excluded.last_context_key, \
                    updated_at = excluded.updated_at",
-                params![hit.hit.memory.id, at],
+                params![hit.hit.memory.id, at, context_key],
             )?;
             usage_recorded += 1;
+        }
+        for hit in hits.iter().take(super::learning::MAX_FEATURE_HITS) {
+            let features = RetrievalFeatureVector {
+                relevance: hit.signals.relevance,
+                goal: hit.signals.goal,
+                working: hit.signals.working,
+                semantic: hit.signals.semantic,
+                project: hit.signals.project,
+                temporal: hit.signals.temporal,
+                graph: hit.signals.graph,
+                entity: hit.signals.entity,
+                source: hit.signals.source_reliability,
+                usage: hit.signals.usage,
+                freshness: hit.signals.freshness,
+            };
+            store.record_retrieval_features(
+                &context_key,
+                &hit.hit.memory.id,
+                &features,
+                &co_retrieved,
+                &at,
+            )?;
         }
     }
     if request.remember_in_working {
@@ -534,6 +640,8 @@ pub fn cognitive_retrieve(
         as_of: request.as_of.clone(),
         working_session_id: request.working_session_id.clone(),
         usage_recorded,
+        context_key,
+        learned_hits,
     })
 }
 

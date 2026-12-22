@@ -238,6 +238,7 @@ pub fn assemble_context_package_with_tokenizer(
     let mut retrieval_request = CognitiveRetrievalRequest {
         query: request.query.clone(),
         goal: request.goal.clone(),
+        project_id: None,
         working_session_id: request.session_id.clone(),
         as_of: request.as_of.clone(),
         record_usage: false,

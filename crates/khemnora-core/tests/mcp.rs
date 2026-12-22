@@ -709,6 +709,10 @@ fn cognitive_tools_are_advertised_and_capability_mapped() {
         "memory_decision",
         "memory_feedback",
         "memory_maintenance",
+        "memory_learning",
+        "memory_utility",
+        "memory_evolution",
+        "memory_insights",
     ] {
         assert!(names.contains(&expected), "missing tool `{expected}`");
     }
@@ -737,6 +741,10 @@ fn cognitive_tools_are_advertised_and_capability_mapped() {
     assert_eq!(capability("memory_decision"), Some(Capability::Read));
     assert_eq!(capability("memory_feedback"), Some(Capability::Update));
     assert_eq!(capability("memory_maintenance"), Some(Capability::Admin));
+    assert_eq!(capability("memory_learning"), Some(Capability::Update));
+    assert_eq!(capability("memory_utility"), Some(Capability::Read));
+    assert_eq!(capability("memory_evolution"), Some(Capability::Update));
+    assert_eq!(capability("memory_insights"), Some(Capability::Read));
 }
 
 #[test]
@@ -1063,6 +1071,83 @@ fn memory_maintenance_embedding_task_runs_to_completion() {
         .expect("tasks")
         .iter()
         .any(|task| task["id"] == task_id));
+}
+
+#[test]
+fn memory_intelligence_learning_utility_and_evolution_are_exposed() {
+    let mut server = setup();
+    let useful = created_id(&create(&mut server, "Rust ownership prevents data races"));
+    let noisy = created_id(&create(
+        &mut server,
+        "Rust ownership prevents data races in the embedded runtime",
+    ));
+    tool_ok(&call(
+        &mut server,
+        "memory_context",
+        json!({ "query": "rust ownership data races", "project_id": "p1", "limit": 10 }),
+    ));
+
+    for (memory_id, signal) in [(useful.as_str(), "useful"), (noisy.as_str(), "irrelevant")] {
+        tool_ok(&call(
+            &mut server,
+            "memory_learning",
+            json!({
+                "action": "label",
+                "memory_id": memory_id,
+                "signal": signal,
+                "project_id": "p1"
+            }),
+        ));
+    }
+
+    let insights = tool_ok(&call(
+        &mut server,
+        "memory_insights",
+        json!({ "limit": 10 }),
+    ));
+    assert!(insights["progress"]["samples"].as_i64().unwrap() >= 1);
+    assert!(insights["most_useful"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["memory_id"] == useful));
+
+    let weights = tool_ok(&call(
+        &mut server,
+        "memory_learning",
+        json!({ "action": "weights", "context": "project:p1" }),
+    ));
+    assert_eq!(weights["count"], 1);
+    assert_eq!(weights["weights"][0]["samples"], 2);
+
+    let history = tool_ok(&call(
+        &mut server,
+        "memory_learning",
+        json!({ "action": "history", "context": "project:p1" }),
+    ));
+    assert!(history["count"].as_i64().unwrap() >= 1);
+
+    let utility = tool_ok(&call(
+        &mut server,
+        "memory_utility",
+        json!({ "action": "history", "memory_id": useful, "limit": 10 }),
+    ));
+    assert!(utility["count"].as_i64().unwrap() >= 1);
+
+    let evolution = tool_ok(&call(
+        &mut server,
+        "memory_evolution",
+        json!({ "action": "run", "limit": 20 }),
+    ));
+    assert_eq!(evolution["status"], "completed");
+    assert!(!evolution["findings"].as_array().unwrap().is_empty());
+
+    let reset = tool_ok(&call(
+        &mut server,
+        "memory_learning",
+        json!({ "action": "reset", "context": "project:p1" }),
+    ));
+    assert_eq!(reset["contexts_reset"], 1);
 }
 
 #[test]

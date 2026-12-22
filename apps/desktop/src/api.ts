@@ -27,6 +27,13 @@ import type {
   MemoryLimits,
   MemoryScoreWeights,
   TaskFeedback,
+  AdaptiveRetrievalSettings,
+  EvolutionFinding,
+  LearnedRetrievalWeights,
+  MemoryEvolutionRun,
+  MemoryIntelligenceReport,
+  MemoryUtilityHistoryEntry,
+  RetrievalLearningHistoryEntry,
   Collection,
   CollectionDeletion,
   CollectionItems,
@@ -394,6 +401,49 @@ export const api = {
     }),
   cognitiveMaintenanceCancel: (id: string) =>
     invoke<MaintenanceTask>("cognitive_maintenance_cancel", { id }),
+  memoryIntelligence: (limit = 20) =>
+    invoke<MemoryIntelligenceReport>("memory_intelligence", { limit }),
+  retrievalLearningSettings: () =>
+    invoke<AdaptiveRetrievalSettings>("retrieval_learning_settings"),
+  retrievalLearningSetEnabled: (enabled: boolean) =>
+    invoke<AdaptiveRetrievalSettings>("retrieval_learning_set_enabled", {
+      enabled,
+    }),
+  retrievalLearningWeights: (context?: string | null, limit = 20) =>
+    invoke<LearnedRetrievalWeights[]>("retrieval_learning_weights", {
+      context: context ?? null,
+      limit,
+    }),
+  retrievalLearningHistory: (context?: string | null, limit = 20) =>
+    invoke<RetrievalLearningHistoryEntry[]>("retrieval_learning_history", {
+      context: context ?? null,
+      limit,
+    }),
+  retrievalLearningRevert: (historyId: number) =>
+    invoke<LearnedRetrievalWeights>("retrieval_learning_revert", {
+      historyId,
+    }),
+  retrievalLearningReset: (context?: string | null) =>
+    invoke<number>("retrieval_learning_reset", { context: context ?? null }),
+  memoryUtilityHistory: (memoryId?: string | null, limit = 20) =>
+    invoke<MemoryUtilityHistoryEntry[]>("memory_utility_history", {
+      memoryId: memoryId ?? null,
+      limit,
+    }),
+  memoryEvolutionRun: (
+    projectId: string | null,
+    limit = 200,
+    createProposals = true,
+  ) =>
+    invoke<MemoryEvolutionRun>("memory_evolution_run", {
+      projectId,
+      limit,
+      createProposals,
+    }),
+  memoryEvolutionList: (limit = 20) =>
+    invoke<MemoryEvolutionRun[]>("memory_evolution_list", { limit }),
+  memoryEvolutionFindings: (limit = 50) =>
+    invoke<EvolutionFinding[]>("memory_evolution_findings", { limit }),
 
   appVersion: () => invoke<string>("app_version"),
   setWindowTheme: (theme: "light" | "dark") =>

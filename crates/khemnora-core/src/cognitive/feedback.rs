@@ -12,7 +12,49 @@ use crate::db::Store;
 use crate::error::{KhemnoraError, Result};
 use crate::now_rfc3339;
 
-use super::MAX_COGNITIVE_PAGE;
+use super::learning::{LearningSignal, MAX_LEARNING_UPDATES_PER_FEEDBACK};
+use super::utility::LearningLabelOutcome;
+use super::{retrieval_context_key, MAX_COGNITIVE_PAGE};
+
+/// Most memory ids one feedback row may carry. Learning still credits at most
+/// [`MAX_LEARNING_UPDATES_PER_FEEDBACK`] per row.
+pub const MAX_FEEDBACK_TARGETS: usize = 64;
+/// Feedback rows accepted per agent in one hour.
+pub const MAX_FEEDBACK_PER_HOUR: i64 = 120;
+
+/// Outcome reported for a task, when one is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Success,
+    Partial,
+    Failure,
+}
+
+impl TaskOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskOutcome::Success => "success",
+            TaskOutcome::Partial => "partial",
+            TaskOutcome::Failure => "failure",
+        }
+    }
+}
+
+impl std::str::FromStr for TaskOutcome {
+    type Err = KhemnoraError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "success" | "succeeded" => Ok(TaskOutcome::Success),
+            "partial" | "incomplete" => Ok(TaskOutcome::Partial),
+            "failure" | "failed" => Ok(TaskOutcome::Failure),
+            other => Err(KhemnoraError::Invalid(format!(
+                "unknown task outcome `{other}` (expected success, partial or failure)"
+            ))),
+        }
+    }
+}
 
 /// Feedback submitted after a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -20,10 +62,23 @@ pub struct TaskFeedbackInput {
     pub task: String,
     pub agent_id: Option<String>,
     pub project_id: Option<String>,
+    /// Working session the task used, so retrieved memories can be credited.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Outcome of the task, when it is known. It is a weak signal, not proof.
+    #[serde(default)]
+    pub task_outcome: Option<TaskOutcome>,
     pub useful_memory_ids: Vec<String>,
     pub irrelevant_memory_ids: Vec<String>,
     pub missing_information: Vec<String>,
     pub outdated_memory_ids: Vec<String>,
+    /// Memories the user corrected. The correction is a negative signal for
+    /// the old content; the corrected knowledge itself is not auto-written.
+    #[serde(default)]
+    pub corrected_memory_ids: Vec<String>,
+    /// Memories whose context was expanded because they were useful.
+    #[serde(default)]
+    pub expanded_memory_ids: Vec<String>,
     pub successful_procedure_ids: Vec<String>,
     pub failed_procedure_ids: Vec<String>,
     /// Knowledge the agent thinks should be retained. Stored with the feedback
@@ -50,12 +105,21 @@ impl TaskFeedbackInput {
         let total = self.useful_memory_ids.len()
             + self.irrelevant_memory_ids.len()
             + self.outdated_memory_ids.len()
+            + self.corrected_memory_ids.len()
+            + self.expanded_memory_ids.len()
             + self.successful_procedure_ids.len()
             + self.failed_procedure_ids.len();
+        if total > MAX_FEEDBACK_TARGETS {
+            return Err(KhemnoraError::Invalid(format!(
+                "feedback carries {total} memory targets; the limit is {MAX_FEEDBACK_TARGETS}"
+            )));
+        }
         if total == 0
             && self.missing_information.is_empty()
             && self.new_knowledge.is_empty()
             && self.self_evaluation.is_none()
+            && self.task_outcome.is_none()
+            && self.session_id.is_none()
         {
             return Err(KhemnoraError::Invalid(
                 "feedback carries no signal".to_string(),
@@ -81,6 +145,10 @@ pub struct TaskFeedback {
     pub new_knowledge: Vec<String>,
     pub self_evaluation: Option<String>,
     pub applied: bool,
+    /// Whether bounded retrieval learning ran for this feedback.
+    pub learning_applied: bool,
+    /// Context used by the learning update.
+    pub learning_context_key: Option<String>,
     pub created_at: String,
 }
 
@@ -102,6 +170,8 @@ pub struct FeedbackAdjustment {
 pub struct FeedbackOutcome {
     pub feedback: TaskFeedback,
     pub adjustments: Vec<FeedbackAdjustment>,
+    /// Retrieval learning and utility changes derived from the feedback.
+    pub learning: Vec<LearningLabelOutcome>,
 }
 
 fn parse_ids(json: &str) -> rusqlite::Result<Vec<String>> {
@@ -125,14 +195,16 @@ fn feedback_from_row(row: &Row<'_>) -> rusqlite::Result<TaskFeedback> {
         new_knowledge: parse_ids(&row.get::<_, String>(10)?)?,
         self_evaluation: row.get(11)?,
         applied: row.get::<_, i64>(12)? != 0,
-        created_at: row.get(13)?,
+        learning_applied: row.get::<_, i64>(13)? != 0,
+        learning_context_key: row.get(14)?,
+        created_at: row.get(15)?,
     })
 }
 
 const FEEDBACK_COLUMNS: &str = "id, task, agent_id, project_id, useful_memory_ids_json, \
      irrelevant_memory_ids_json, missing_information_json, outdated_memory_ids_json, \
      successful_procedure_ids_json, failed_procedure_ids_json, new_knowledge_json, \
-     self_evaluation, applied, created_at";
+     self_evaluation, applied, learning_applied, learning_context_key, created_at";
 
 fn adjustment_from_row(row: &Row<'_>) -> rusqlite::Result<FeedbackAdjustment> {
     Ok(FeedbackAdjustment {
@@ -154,9 +226,24 @@ fn adjusted(before: Option<f64>, signal: &str) -> f64 {
         "irrelevant" => before * 0.85,
         "outdated" => before * 0.7,
         "procedure_failure" => before * 0.75,
+        "corrected" => before * 0.7,
+        "expanded" => before + (1.0 - before) * 0.1,
         _ => before,
     }
     .clamp(0.0, 1.0)
+}
+
+fn learning_signal(name: &str) -> Option<LearningSignal> {
+    match name {
+        "useful" => Some(LearningSignal::Useful),
+        "irrelevant" => Some(LearningSignal::Irrelevant),
+        "outdated" => Some(LearningSignal::Outdated),
+        "procedure_success" => Some(LearningSignal::ProcedureSuccess),
+        "procedure_failure" => Some(LearningSignal::ProcedureFailure),
+        "corrected" => Some(LearningSignal::Corrected),
+        "expanded" => Some(LearningSignal::Expanded),
+        _ => None,
+    }
 }
 
 impl Store {
@@ -173,6 +260,26 @@ impl Store {
         input.validate()?;
         let id = Uuid::new_v4().to_string();
         let now = now_rfc3339();
+        if apply {
+            let cutoff = chrono::DateTime::parse_from_rfc3339(&now)
+                .map(|instant| {
+                    (instant - chrono::Duration::hours(1))
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                })
+                .unwrap_or_else(|_| now.clone());
+            let agent = input.agent_id.as_deref().unwrap_or("anonymous");
+            let recent: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM task_feedback \
+                 WHERE COALESCE(agent_id, 'anonymous') = ?1 AND created_at >= ?2",
+                params![agent, cutoff],
+                |row| row.get(0),
+            )?;
+            if recent >= MAX_FEEDBACK_PER_HOUR {
+                return Err(KhemnoraError::Conflict(format!(
+                    "agent {agent} sent {recent} feedback rows in the last hour; the limit is {MAX_FEEDBACK_PER_HOUR}"
+                )));
+            }
+        }
         let mut signals: Vec<(&str, &String)> = Vec::new();
         for memory_id in &input.useful_memory_ids {
             signals.push(("useful", memory_id));
@@ -182,6 +289,12 @@ impl Store {
         }
         for memory_id in &input.outdated_memory_ids {
             signals.push(("outdated", memory_id));
+        }
+        for memory_id in &input.corrected_memory_ids {
+            signals.push(("corrected", memory_id));
+        }
+        for memory_id in &input.expanded_memory_ids {
+            signals.push(("expanded", memory_id));
         }
         for memory_id in &input.successful_procedure_ids {
             signals.push(("procedure_success", memory_id));
@@ -223,7 +336,7 @@ impl Store {
         )?;
         let mut adjustment_ids = Vec::new();
         if apply {
-            for (signal, memory_id) in signals {
+            for (signal, memory_id) in &signals {
                 let before: Option<f64> = tx
                     .query_row(
                         "SELECT utility FROM memory_usage WHERE memory_id = ?1",
@@ -249,6 +362,44 @@ impl Store {
             }
         }
         tx.commit()?;
+
+        let context_key = retrieval_context_key(input.project_id.as_deref(), Some(&input.task));
+        let mut learning = Vec::new();
+        if apply {
+            for (signal, memory_id) in signals.iter().take(MAX_LEARNING_UPDATES_PER_FEEDBACK) {
+                if let Some(learning_signal) = learning_signal(signal) {
+                    learning.push(self.apply_learning_label(
+                        memory_id,
+                        learning_signal,
+                        &context_key,
+                        actor,
+                    )?);
+                }
+            }
+            if let (Some(session_id), Some(outcome)) = (&input.session_id, input.task_outcome) {
+                let signal = match outcome {
+                    TaskOutcome::Success => LearningSignal::TaskSuccess,
+                    TaskOutcome::Partial => LearningSignal::Caution,
+                    TaskOutcome::Failure if input.missing_information.is_empty() => {
+                        LearningSignal::TaskFailure
+                    }
+                    TaskOutcome::Failure => LearningSignal::Caution,
+                };
+                learning.extend(self.learn_from_session_outcome(
+                    session_id,
+                    signal,
+                    &context_key,
+                    actor,
+                )?);
+            }
+            if !learning.is_empty() {
+                self.conn.execute(
+                    "UPDATE task_feedback SET learning_applied = 1, learning_context_key = ?1 \
+                     WHERE id = ?2",
+                    params![context_key, id],
+                )?;
+            }
+        }
 
         let mut adjustments = Vec::new();
         for adjustment_id in adjustment_ids {
@@ -279,6 +430,7 @@ impl Store {
         Ok(FeedbackOutcome {
             feedback,
             adjustments,
+            learning,
         })
     }
 

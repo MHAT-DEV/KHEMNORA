@@ -6,6 +6,7 @@ import type {
   ContextPackage,
   MaintenanceTask,
   MemoryDecision,
+  MemoryIntelligenceReport,
   MemoryLimits,
   MemoryScoreWeights,
   MemoryProposal,
@@ -48,6 +49,17 @@ const apiMock = vi.hoisted(() => ({
   cognitiveMaintenanceRun: vi.fn(),
   cognitiveMaintenanceList: vi.fn(),
   cognitiveMaintenanceCancel: vi.fn(),
+  memoryIntelligence: vi.fn(),
+  retrievalLearningSettings: vi.fn(),
+  retrievalLearningSetEnabled: vi.fn(),
+  retrievalLearningWeights: vi.fn(),
+  retrievalLearningHistory: vi.fn(),
+  retrievalLearningRevert: vi.fn(),
+  retrievalLearningReset: vi.fn(),
+  memoryUtilityHistory: vi.fn(),
+  memoryEvolutionRun: vi.fn(),
+  memoryEvolutionList: vi.fn(),
+  memoryEvolutionFindings: vi.fn(),
 }));
 
 vi.mock("../api", () => ({ api: apiMock }));
@@ -256,6 +268,7 @@ const contextPackage: ContextPackage = {
         goal: 0.5,
         working: 0,
         semantic: 0.5,
+        project: 0,
         temporal: 1,
         graph: 0,
         entity: 0,
@@ -301,6 +314,8 @@ const feedback: TaskFeedback = {
   new_knowledge: ["The vault can be encrypted"],
   self_evaluation: null,
   applied: true,
+  learning_applied: true,
+  learning_context_key: "task:vault-layout",
   created_at: at,
 };
 
@@ -316,6 +331,54 @@ const limits: MemoryLimits = {
   protected_kinds: ["semantic"],
   created_at: at,
   updated_at: at,
+};
+
+const intelligence: MemoryIntelligenceReport = {
+  generated_at: at,
+  adaptive: {
+    enabled: true,
+    learning_rate: 0.15,
+    max_multiplier_delta: 0.35,
+    min_positive: 2,
+    min_negative: 2,
+    decay_per_day: 0.02,
+    max_contexts: 500,
+  },
+  progress: {
+    enabled: true,
+    contexts: 2,
+    samples: 6,
+    positive_samples: 4,
+    negative_samples: 2,
+    updates: 6,
+    last_updated: at,
+  },
+  most_useful: [
+    {
+      memory_id: "memory-2",
+      content: "The vault database lives in the vault directory",
+      effective_utility: 0.71,
+      long_term: 0.67,
+      confidence: 0.4,
+      retrieval_count: 2,
+      explanation: ["2 positive labels"],
+    },
+  ],
+  underused_valuable: [],
+  frequently_retrieved_together: [],
+  knowledge_gaps: [{ text: "Vault rotation steps", occurrences: 2 }],
+  outdated_or_conflicting: [],
+  evolution_proposals: [],
+  recent_improvements: [
+    {
+      kind: "retrieval_learning",
+      id: 3,
+      context: "global",
+      reason: "useful label",
+      created_at: at,
+      reverted_at: null,
+    },
+  ],
 };
 
 describe("CognitiveHub", () => {
@@ -337,6 +400,7 @@ describe("CognitiveHub", () => {
     apiMock.cognitiveLimits.mockResolvedValue([]);
     apiMock.cognitiveScoreWeights.mockResolvedValue(weights);
     apiMock.cognitiveFeedbackList.mockResolvedValue([]);
+    apiMock.memoryIntelligence.mockResolvedValue(intelligence);
   });
 
   it("renders the overview counts returned by the api", async () => {
@@ -350,6 +414,23 @@ describe("CognitiveHub", () => {
     expect(screen.getByText("13")).toBeInTheDocument();
     expect(screen.getAllByText("assisted").length).toBeGreaterThan(0);
     expect(apiMock.cognitiveOverview).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders memory intelligence and disables learned ranking", async () => {
+    apiMock.retrievalLearningSetEnabled.mockResolvedValue({
+      ...intelligence.adaptive,
+      enabled: false,
+    });
+    render(<CognitiveHub />);
+
+    expect(await screen.findByText("Memory Intelligence")).toBeInTheDocument();
+    expect(screen.getByText("Most useful memories")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Disable learned ranking" }),
+    );
+    await waitFor(() =>
+      expect(apiMock.retrievalLearningSetEnabled).toHaveBeenCalledWith(false),
+    );
   });
 
   it("selects a working session and shows its items and assembled context", async () => {

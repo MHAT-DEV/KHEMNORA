@@ -55,6 +55,12 @@ per-project protection limits, adaptive context packages with provenance and
 expansion requests, reversible task feedback and durable maintenance tasks.
 See [`docs/REALTIME_MEMORY_ENGINE.md`](docs/REALTIME_MEMORY_ENGINE.md).
 
+0.3.2 adds bounded self-learning retrieval and memory evolution: pairwise
+retrieval multipliers per project/task context, reversible memory utility
+estimates with temporal decay and recovery, context-aware personalization,
+reviewable evolution findings, and a local Thai/English evaluation harness.
+See [`docs/SELF_LEARNING.md`](docs/SELF_LEARNING.md).
+
 ### Knowledge graph
 
 Entities with aliases and typed relationships, memory-entity links,
@@ -529,6 +535,9 @@ durable event outbox ([`docs/COGNITIVE_MEMORY.md`](docs/COGNITIVE_MEMORY.md)).
 0.3.1 adds the real-time decision engine, configurable scoring, protection
 limits, adaptive context packages, task feedback and durable maintenance
 ([`docs/REALTIME_MEMORY_ENGINE.md`](docs/REALTIME_MEMORY_ENGINE.md)).
+0.3.2 adds self-learning retrieval and memory evolution with reversible
+per-context multipliers, utility estimates and a Thai/English evaluation
+harness ([`docs/SELF_LEARNING.md`](docs/SELF_LEARNING.md)).
 Next work is driven by the measured
 limitations: neural embeddings, ANN tuning or a graph index if the 1M evidence
 supports it, an in-app recovery-key prompt, and OS keyring support outside
