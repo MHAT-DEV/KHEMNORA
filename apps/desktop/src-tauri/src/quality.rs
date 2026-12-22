@@ -4,7 +4,7 @@
 //! Nothing here merges, rewrites or deletes a memory; editing and merging stay
 //! on the ordinary memory commands, which keep revisions and audit entries.
 
-use khemnora_core::memory_ai::{compare_memory_pair, MemoryPairAssessment};
+use khemnora_core::memory_ai::{compare_memory_pair, next_step, MemoryPairAssessment};
 use khemnora_core::provider::provider_for_vault_with_cancel;
 use khemnora_core::quality_review::{
     QualityDecision, QualityDecisionStatus, QualityScanOptions, QualityScanReport,
@@ -96,6 +96,7 @@ pub fn quality_ai_compare(
             let provider = provider_for_vault_with_cancel(&state.config, Some(cancel.clone()))?;
             Ok((left, right, provider))
         })?;
-        compare_memory_pair(provider.as_ref(), &left, &right).map_err(|error| error.to_string())
+        compare_memory_pair(provider.as_ref(), &left, &right)
+            .map_err(|error| format!("{error}\n\n{}", next_step(&error)))
     })
 }

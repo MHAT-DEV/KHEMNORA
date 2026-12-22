@@ -18,6 +18,7 @@ vi.mock("../api", () => ({
     qualityReopen: vi.fn(),
     qualityAiCompare: vi.fn(),
     memoryAiCancel: vi.fn(),
+    memoryAiStatus: vi.fn(),
     getMemory: vi.fn(),
   },
 }));
@@ -114,6 +115,13 @@ beforeEach(() => {
   apiMock.getMemory.mockImplementation((id: string) =>
     Promise.resolve(detail(id, `${id} content`)),
   );
+  apiMock.memoryAiStatus.mockResolvedValue({
+    available: true,
+    provider: "local",
+    model: "test-model",
+    modelPath: null,
+    reason: null,
+  });
 });
 
 describe("MemoryQualityPanel", () => {
@@ -124,7 +132,11 @@ describe("MemoryQualityPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
 
     await waitFor(() =>
-      expect(apiMock.qualityDecide).toHaveBeenCalledWith(issue.id, "resolved"),
+      expect(apiMock.qualityDecide).toHaveBeenCalledWith(
+        issue.id,
+        "resolved",
+        undefined,
+      ),
     );
     expect(apiMock.qualityScan).toHaveBeenCalledTimes(2);
   });
@@ -188,6 +200,7 @@ describe("MemoryQualityPanel", () => {
       relation: "same_fact",
       confidence: 0.7,
       evidence: ["Both memories name the same deployment."],
+      quotes: [],
       model: "test-model",
     });
     renderPanel();
@@ -197,7 +210,7 @@ describe("MemoryQualityPanel", () => {
 
     expect(await screen.findByText("Same fact")).toBeInTheDocument();
     expect(screen.getByText("AI-assisted suggestion")).toBeInTheDocument();
-    expect(screen.getByText("Model test-model")).toBeInTheDocument();
+    expect(screen.getAllByText("Model test-model").length).toBeGreaterThan(0);
     expect(
       screen.getByText("Both memories name the same deployment."),
     ).toBeInTheDocument();
@@ -226,10 +239,91 @@ describe("MemoryQualityPanel", () => {
       relation: "uncertain",
       confidence: 0.2,
       evidence: ["Text is not enough."],
+      quotes: [],
       model: "test-model",
     });
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument(),
     );
+  });
+
+  it("stores an optional note with the decision", async () => {
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.change(screen.getByLabelText("Decision note"), {
+      target: { value: "checked the source record" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    await waitFor(() =>
+      expect(apiMock.qualityDecide).toHaveBeenCalledWith(
+        issue.id,
+        "resolved",
+        "checked the source record",
+      ),
+    );
+  });
+
+  it("disables AI comparison when no local model is available", async () => {
+    apiMock.memoryAiStatus.mockResolvedValue({
+      available: false,
+      provider: "none",
+      model: "",
+      modelPath: null,
+      reason: "no AI provider configured",
+    });
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Compare with AI" }),
+      ).toBeDisabled(),
+    );
+    expect(screen.getByText(/not available/)).toBeInTheDocument();
+  });
+
+  it("shows a stopped comparison as a notice, not an error", async () => {
+    apiMock.qualityAiCompare.mockRejectedValue(
+      "cancelled: local generation was cancelled",
+    );
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare with AI" }));
+
+    expect(
+      await screen.findByText(
+        "The AI comparison was stopped. Nothing was saved.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps AI suggestions advisory and lets the user discard them", async () => {
+    apiMock.qualityAiCompare.mockResolvedValue({
+      leftId: "mem_1",
+      rightId: "mem_2",
+      relation: "same_fact",
+      confidence: 0.7,
+      evidence: ["Both memories name the same deployment."],
+      quotes: [{ memoryId: "mem_1", text: "deploy on Friday" }],
+      model: "test-model",
+    });
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare with AI" }));
+    await screen.findByText("Same fact");
+    expect(screen.getByText(/deploy on Friday/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use as note" }));
+    expect(screen.getByLabelText("Decision note")).toHaveValue(
+      "AI-assisted suggestion: Same fact (0.70, test-model)",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard suggestion" }));
+    expect(screen.queryByText("Same fact")).not.toBeInTheDocument();
+    expect(apiMock.qualityDecide).not.toHaveBeenCalled();
   });
 });

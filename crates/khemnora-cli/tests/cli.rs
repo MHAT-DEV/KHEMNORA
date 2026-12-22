@@ -482,6 +482,21 @@ fn components_and_retrieval_benchmark_are_inspectable() {
     let value: serde_json::Value = serde_json::from_str(&stdout(&lexical)).expect("benchmark json");
     assert_eq!(value["mode"], "lexical");
 
+    // Repeated runs report spread; the hashing embedder is deterministic.
+    let repeated = run(&vault, &["--json", "benchmark", "--repeat", "2"]);
+    assert!(repeated.status.success(), "{}", stderr(&repeated));
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout(&repeated)).expect("repeated benchmark json");
+    assert_eq!(value["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(value["variance"]["runs"], 2);
+    assert_eq!(
+        value["variance"]["overall_recall_at_10"]["min"],
+        value["variance"]["overall_recall_at_10"]["max"]
+    );
+
+    let rejected = run(&vault, &["benchmark", "--repeat", "0"]);
+    assert!(!rejected.status.success());
+
     // A saved report is a regression baseline; a lowered group score fails.
     let baseline_path = dir.path().join("benchmark-baseline.json");
     let baseline = run(&vault, &["--json", "benchmark"]);

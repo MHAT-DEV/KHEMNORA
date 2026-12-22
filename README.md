@@ -576,6 +576,11 @@ comparison, explicit versus possible contradiction and supersession labels,
 per-group retrieval regression comparison, and a filterable Quality tab with
 side-by-side source records. It is also an internal milestone with no public
 release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.11 makes that workflow practical: task-specific model suitability guidance,
+structured-output evidence for the knowledge-comparison task, actionable AI
+error hints, attributed evidence quotes, decision notes, and repeated retrieval
+runs that report variance instead of a single favorable number. Internal
+milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

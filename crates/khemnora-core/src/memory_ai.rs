@@ -123,10 +123,19 @@ impl PairRelation {
             "conflict" => Ok(PairRelation::Conflict),
             "uncertain" => Ok(PairRelation::Uncertain),
             other => Err(KhemnoraError::Provider(format!(
-                "model returned unknown pair relation `{other}`"
+                "model returned unknown pair relation `{other}` (expected same_fact, \
+                 additional_information, complementary, conflict or uncertain)"
             ))),
         }
     }
+}
+
+/// A short span of evidence that really occurs in one of the compared memories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairQuote {
+    pub memory_id: String,
+    pub text: String,
 }
 
 /// A model comparison of two memories. It is advisory: it changes nothing.
@@ -140,6 +149,9 @@ pub struct MemoryPairAssessment {
     pub confidence: f64,
     /// Short reasons. Quotes are only kept when they occur in a memory.
     pub evidence: Vec<String>,
+    /// Evidence spans that were found verbatim in one of the memories.
+    #[serde(default)]
+    pub quotes: Vec<PairQuote>,
     pub model: String,
 }
 
@@ -616,11 +628,6 @@ pub fn compare_memory_pair(
         .filter(|relation| !relation.is_empty() && !is_placeholder(relation))
         .ok_or_else(|| provider_error("model returned no pair relation"))?;
     let relation = PairRelation::parse(relation)?;
-    let mut confidence = value
-        .get("confidence")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.5)
-        .clamp(0.0, 1.0);
     let mut evidence: Vec<String> = value
         .get("evidence")
         .and_then(Value::as_array)
@@ -635,18 +642,143 @@ pub fn compare_memory_pair(
                 .collect()
         })
         .unwrap_or_default();
-    if evidence.is_empty() {
+    let evidence_missing = evidence.is_empty();
+
+    // Confidence is advisory: a missing or malformed value is shown as weak
+    // instead of being silently replaced with a trusted number.
+    let mut confidence = match value.get("confidence") {
+        None | Some(Value::Null) => {
+            evidence.push("model returned no confidence; treat the result as weak".to_string());
+            0.5
+        }
+        Some(number) => match number.as_f64() {
+            Some(number) if number.is_finite() => number.clamp(0.0, 1.0),
+            _ => {
+                evidence.push(
+                    "model confidence was not a number; treat the result as weak".to_string(),
+                );
+                0.5
+            }
+        },
+    };
+    if evidence_missing {
         evidence.push("model returned no evidence; treat the result as weak".to_string());
         confidence = confidence.min(0.5);
     }
+    let quotes = pair_quotes(&evidence, left, right);
     Ok(MemoryPairAssessment {
         left_id: left.id.clone(),
         right_id: right.id.clone(),
         relation,
         confidence,
         evidence,
+        quotes,
         model: provider.model().to_string(),
     })
+}
+
+/// Keep only evidence spans that can be checked: quoted fragments or whole
+/// evidence lines that occur verbatim in one of the memories.
+fn pair_quotes(evidence: &[String], left: &Memory, right: &Memory) -> Vec<PairQuote> {
+    let mut quotes: Vec<PairQuote> = Vec::new();
+    let mut push = |memory: &Memory, text: &str| {
+        let text = normalized_whitespace(text);
+        if text.chars().count() < 8 || quotes.len() >= 5 {
+            return;
+        }
+        if quotes
+            .iter()
+            .any(|quote| quote.memory_id == memory.id && quote.text.eq_ignore_ascii_case(&text))
+        {
+            return;
+        }
+        quotes.push(PairQuote {
+            memory_id: memory.id.clone(),
+            text,
+        });
+    };
+    for line in evidence {
+        for segment in quoted_segments(line) {
+            if contains_quote(&left.content, segment) {
+                push(left, segment);
+            } else if contains_quote(&right.content, segment) {
+                push(right, segment);
+            }
+        }
+        if contains_quote(&left.content, line) {
+            push(left, line);
+        } else if contains_quote(&right.content, line) {
+            push(right, line);
+        }
+    }
+    quotes
+}
+
+/// Fragments enclosed in straight or typographic quotes.
+fn quoted_segments(line: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, ch) in line.char_indices() {
+        if matches!(ch, '"' | '\'' | '`' | '“' | '‘' | '”' | '’') {
+            match start.take() {
+                Some(offset) => segments.push(&line[offset..index]),
+                None => start = Some(index + ch.len_utf8()),
+            }
+        }
+    }
+    segments
+}
+
+/// One practical next step for a failed AI task, without vault content.
+///
+/// Errors from local inference are often vague ("provider failed"). The hint
+/// names the likely cause and what the user can do, while deterministic
+/// features keep working without a model.
+pub fn next_step(error: &KhemnoraError) -> &'static str {
+    match error {
+        KhemnoraError::Cancelled(_) => "The request was stopped; nothing was saved.",
+        KhemnoraError::Config(_) => {
+            "Select an installed GGUF model in Settings, or set [generation] model_path."
+        }
+        KhemnoraError::NotFound(_) => {
+            "The selected model file is missing. Choose an installed model in Settings."
+        }
+        KhemnoraError::Unsupported(_) => {
+            "This model or runtime cannot do this task. Try a different local model."
+        }
+        KhemnoraError::Provider(message) => {
+            let lower = message.to_lowercase();
+            if lower.contains("no ai provider")
+                || lower.contains("no text generation model")
+                || lower.contains("no usable language provider")
+            {
+                "Select an installed GGUF model in Settings, or set [generation] model_path."
+            } else if lower.contains("json")
+                || lower.contains("pair relation")
+                || lower.contains("confidence")
+            {
+                "The model did not return the JSON this task needs. Try a larger \
+                 instruction-tuned model; Settings > Model capability shows which tasks it passed."
+            } else if lower.contains("context")
+                || lower.contains("too long")
+                || lower.contains("exceeds")
+            {
+                "The prompt is longer than the model's context window. Shorten the input or use a \
+                 model with a larger context."
+            } else if lower.contains("timeout")
+                || lower.contains("timed out")
+                || lower.contains("connection")
+                || lower.contains("http")
+                || lower.contains("request failed")
+            {
+                "Check that the local model provider is running and the model is loaded, then retry."
+            } else {
+                "Retry once; if it fails again, try a different local model or use the \
+                 deterministic review, which works without a model."
+            }
+        }
+        _ => "Retry, or use the deterministic review, which works without a model.",
+    }
 }
 
 /// Extract a reviewable knowledge structure from user-selected text.
@@ -1246,8 +1378,68 @@ mod tests {
         assert_eq!(assessment.left_id, "a");
         assert_eq!(assessment.right_id, "b");
         assert_eq!(assessment.evidence.len(), 2);
+        assert!(assessment.quotes.is_empty());
         assert!((assessment.confidence - 0.8).abs() < 1e-9);
         assert_eq!(assessment.model, "scripted-model");
+    }
+
+    #[test]
+    fn pair_comparison_marks_malformed_confidence_weak_and_attributes_real_quotes() {
+        let left = memory("a", "Deploys happen on Friday.");
+        let right = memory("b", "Deploys happen on Monday.");
+        let provider = ScriptedProvider::new(&[r#"{"relation":"conflict","confidence":"high",
+                "evidence":["Deploys happen on Friday.","\"Deploys happen on Monday.\"","an unverifiable claim"]}"#]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert_eq!(assessment.relation, PairRelation::Conflict);
+        assert_eq!(assessment.confidence, 0.5);
+        assert!(assessment
+            .evidence
+            .iter()
+            .any(|line| line.contains("confidence was not a number")));
+        assert_eq!(assessment.quotes.len(), 2);
+        assert_eq!(assessment.quotes[0].memory_id, "a");
+        assert_eq!(assessment.quotes[1].memory_id, "b");
+        assert_eq!(assessment.quotes[1].text, "Deploys happen on Monday.");
+    }
+
+    #[test]
+    fn failed_pair_comparison_reports_a_next_step() {
+        let left = memory("a", "Backups run at noon.");
+        let right = memory("b", "Backups run at midnight.");
+        let provider = ScriptedProvider::new(&["I cannot compare these."]);
+        let error = compare_memory_pair(&provider, &left, &right).unwrap_err();
+        assert!(matches!(error, KhemnoraError::Provider(_)), "{error}");
+        assert!(next_step(&error).contains("JSON"), "{}", next_step(&error));
+
+        #[derive(Debug)]
+        struct Stopped;
+        impl LanguageProvider for Stopped {
+            fn name(&self) -> &str {
+                "stopped"
+            }
+            fn model(&self) -> &str {
+                "stopped-1"
+            }
+            fn complete(
+                &self,
+                _request: &crate::provider::CompletionRequest,
+            ) -> Result<CompletionResponse> {
+                Err(KhemnoraError::Cancelled("stopped by user".to_string()))
+            }
+        }
+        let error = compare_memory_pair(&Stopped, &left, &right).unwrap_err();
+        assert!(matches!(error, KhemnoraError::Cancelled(_)), "{error}");
+        assert!(next_step(&error).contains("stopped"));
+    }
+
+    #[test]
+    fn next_step_names_the_likely_cause() {
+        let context = KhemnoraError::Provider("context window exceeded".to_string());
+        assert!(next_step(&context).contains("context window"));
+        let timeout = KhemnoraError::Provider("provider request timed out".to_string());
+        assert!(next_step(&timeout).contains("running"));
+        let config = KhemnoraError::Config("no model".to_string());
+        assert!(next_step(&config).contains("Settings"));
     }
 
     #[test]

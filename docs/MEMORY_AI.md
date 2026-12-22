@@ -126,11 +126,18 @@ deterministically:
 | Mixed-language extraction | Person and city from mixed English/Thai input |
 | Grounded fact | The `quote` value contains the requested source span |
 | Memory enrichment | JSON with `improved` and `tags` |
+| Knowledge comparison | Pair-assessment JSON: known relation, numeric confidence and evidence |
 
 Each task gets one level: `unsupported`, `unknown`, `runtime_compatible`,
 `task_compatible` (real non-placeholder output), `inference_verified` (at least
 one probe passed), or `quality_evaluated` (every probe for that task passed).
 Placeholder-only, empty and echoed output never earns a quality level.
+
+The report also counts JSON-shaped probes separately (`structured_output`).
+A model can load and answer free text while failing every JSON check, and the
+Knowledge comparison, extraction and enrichment workflows need valid JSON.
+Settings shows this count next to per-task guidance, and the CLI prints it
+after the task table.
 
 ```powershell
 khem ai capability
@@ -147,7 +154,9 @@ extraction and grounded quoting returned invalid JSON, and summarization
 produced placeholder or over-long output. `instruction_following` ended at
 `inference_verified` (1 of 2 probes); the other probed tasks stayed at
 `task_compatible`. That matches the known limit of a 135M instruct model and is
-reported instead of being smoothed over.
+reported instead of being smoothed over. The 0.4.11 packaged run measured
+`structured output: 0/5` JSON probes; the knowledge-comparison probe failed with
+invalid JSON, so that task also stayed `task_compatible` (0/1).
 
 ## Memory quality review
 
@@ -192,15 +201,21 @@ explicit user action on one issue, through `compare_memory_pair`. It asks the
 model whether the two memories state the same fact, add information, complement
 each other, conflict, or cannot be judged. It is bounded to that pair, runs
 through the shared single-request AI control (cancellable between tokens), and
-returns an advisory assessment. Placeholder relations are rejected, and a reply
-without evidence has its confidence capped at 0.5. The result is never written
-into either memory and never merges anything. The Quality tab shows a Stop
-button while the comparison runs.
+returns an advisory assessment. Placeholder relations are rejected, a reply
+without evidence has its confidence capped at 0.5, and a missing or non-numeric
+confidence is shown as weak with an explicit evidence line. Evidence spans that
+occur verbatim in a memory are returned as `quotes` with that memory id; they are
+attributed, not paraphrased. The result is never written into either memory and
+never merges anything. The Quality tab shows a Stop button while the comparison
+runs, can turn an assessment into an optional decision note, and can discard it.
+A stopped comparison is a notice, not a failure.
 
 If no model is configured, the deterministic scan and review still work; the AI
-action reports the provider error. Measured with the available 135M SmolLM2
-instruct model, the pair comparison returned no JSON object and was reported as
-a provider error rather than being guessed. A larger instruction-tuned model is
+action is disabled in the Quality tab with the reason, and the CLI reports the
+provider error plus one practical next step. The same hint covers invalid JSON,
+context limits and timeouts. Measured with the available 135M SmolLM2 instruct
+model, the pair comparison returned no JSON object and was reported as a
+provider error rather than being guessed. A larger instruction-tuned model is
 required for a useful verdict.
 
 ```powershell
@@ -240,6 +255,8 @@ The benchmark is reproducible and uses a disposable in-memory vault:
 khem benchmark
 khem benchmark --mode lexical
 khem benchmark --deduplicate --diversify
+# Repeat to see run-to-run variance instead of one number:
+khem benchmark --repeat 3
 # Save a JSON report once, then fail on any per-group regression later:
 khem --json benchmark > baseline.json
 khem benchmark --baseline baseline.json
@@ -282,6 +299,14 @@ The neural numbers are not bit-reproducible: three runs of the same corpus and
 model gave different overall scores. The hashing embedder is deterministic and
 is the one used for the pinned regression floors. Treat neural comparisons as
 noisy evidence and repeat runs before claiming a change.
+
+`--repeat <n>` (1-10) runs the same benchmark, mode, options and embedder again
+and reports min/mean/max for Recall@10, MRR, NDCG@10 and duplicate rate, plus
+Recall@10 per language group. It also warns when the spread is non-zero. With
+`--json` the output is `{runs, variance}`. Mixing runs from different
+configurations is rejected, because their spread would be configuration
+difference rather than noise. A `--baseline` is still compared against the first
+run, and the command says so when repeated runs are requested.
 
 Interpretation: the hashing embedder is word/character-n-gram based. It cannot
 translate, so these cross-language numbers are lexical artifacts, not semantic

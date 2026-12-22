@@ -190,6 +190,9 @@ enum Command {
         /// Previously saved JSON report; exit non-zero on any per-group regression
         #[arg(long)]
         baseline: Option<PathBuf>,
+        /// Repeat the run to show variance (1-10); neural scores are not bit-reproducible
+        #[arg(long, default_value_t = 1)]
+        repeat: usize,
     },
     /// Run the MCP server on stdio
     Mcp,
@@ -3031,7 +3034,11 @@ fn run_cli() -> Result<()> {
             deduplicate,
             diversify,
             baseline,
+            repeat,
         } => {
+            if repeat == 0 || repeat > 10 {
+                bail!("--repeat must be between 1 and 10");
+            }
             let mode = SearchMode::parse(&mode)
                 .ok_or_else(|| anyhow::anyhow!("unknown benchmark mode `{mode}`"))?;
             let benchmark = match dataset {
@@ -3050,12 +3057,29 @@ fn run_cli() -> Result<()> {
                 diversify,
                 ..Default::default()
             };
-            let report = khemnora_core::evaluate_retrieval_benchmark_with(
-                &benchmark,
-                loaded.as_ref(),
-                mode,
-                &options,
-            )?;
+            let mut runs = Vec::with_capacity(repeat);
+            for _ in 0..repeat {
+                runs.push(khemnora_core::evaluate_retrieval_benchmark_with(
+                    &benchmark,
+                    loaded.as_ref(),
+                    mode,
+                    &options,
+                )?);
+            }
+            let report = runs.first().cloned().expect("at least one run");
+            let variance = if runs.len() > 1 {
+                Some(khemnora_core::retrieval_evaluation::benchmark_variance(
+                    &runs,
+                )?)
+            } else {
+                None
+            };
+            if variance.is_some() && baseline.is_some() {
+                eprintln!(
+                    "note: --baseline is compared against the first run; check the variance \
+                     before claiming a regression"
+                );
+            }
             if let Some(path) = baseline {
                 let raw = std::fs::read_to_string(&path)
                     .with_context(|| format!("read baseline {}", path.display()))?;
@@ -3092,7 +3116,13 @@ fn run_cli() -> Result<()> {
                 eprintln!("baseline: no regressions");
             }
             if cli.json {
-                print_json(&report)?;
+                match &variance {
+                    Some(variance) => print_json(&serde_json::json!({
+                        "runs": runs,
+                        "variance": variance,
+                    }))?,
+                    None => print_json(&report)?,
+                }
             } else {
                 println!("benchmark: {}  mode: {}", report.benchmark, report.mode);
                 if let Some(embedding) = &report.embedding {
@@ -3125,6 +3155,36 @@ fn run_cli() -> Result<()> {
                         metrics.duplicate_retrieval_rate,
                         metrics.mean_latency_ms
                     );
+                }
+                if let Some(variance) = &variance {
+                    println!();
+                    println!("variance over {} runs:", variance.runs);
+                    let line =
+                        |name: &str, spread: &khemnora_core::retrieval_evaluation::MetricSpread| {
+                            println!(
+                                "  {name:<12} min {:.3}  mean {:.3}  max {:.3}  spread {:.3}",
+                                spread.min,
+                                spread.mean,
+                                spread.max,
+                                spread.spread()
+                            );
+                        };
+                    line("recall@10", &variance.overall_recall_at_10);
+                    line("MRR", &variance.overall_mrr);
+                    line("NDCG@10", &variance.overall_ndcg_at_10);
+                    line("dup rate", &variance.overall_duplicate_retrieval_rate);
+                    for (group, spread) in &variance.by_language_recall_at_10 {
+                        println!(
+                            "  {:<12} recall@10 min {:.3}  mean {:.3}  max {:.3}",
+                            group, spread.min, spread.mean, spread.max
+                        );
+                    }
+                    if !variance.is_stable() {
+                        println!(
+                            "note: this embedder is not deterministic across runs; treat small \
+                             differences as noise, not as a model improvement"
+                        );
+                    }
                 }
             }
         }
@@ -5899,6 +5959,19 @@ fn run_ai(store: &mut Store, cmd: AiCommand, config: &Config, json: bool) -> Res
             if let Some(wanted) = wanted {
                 report.tasks.retain(|entry| entry.task == wanted);
                 report.outcomes.retain(|entry| entry.task == wanted);
+                // The structured-output count describes the probes shown.
+                let probes = report
+                    .outcomes
+                    .iter()
+                    .filter(|outcome| outcome.structured)
+                    .count();
+                let passed = report
+                    .outcomes
+                    .iter()
+                    .filter(|outcome| outcome.structured && outcome.passed)
+                    .count();
+                report.structured_output =
+                    khemnora_core::model_capability::StructuredOutput { probes, passed };
             }
             if json {
                 print_json(&report)?;
@@ -5917,6 +5990,16 @@ fn run_ai(store: &mut Store, cmd: AiCommand, config: &Config, json: bool) -> Res
                         entry.level.as_str(),
                         entry.passed,
                         entry.probes
+                    );
+                }
+                println!(
+                    "structured output: {}/{} JSON probes passed",
+                    report.structured_output.passed, report.structured_output.probes
+                );
+                if report.structured_output.passed < report.structured_output.probes {
+                    println!(
+                        "note: a model can run inference and still fail structured \
+                         instruction-following; check the per-task levels above"
                     );
                 }
                 if !report.outcomes.is_empty() {
@@ -6170,7 +6253,13 @@ fn run_knowledge_quality(
             let (_, left, right) = store.quality_pair_memories(&issue, near_threshold)?;
             let provider = provider_for_vault(config)?;
             let assessment =
-                khemnora_core::memory_ai::compare_memory_pair(provider.as_ref(), &left, &right)?;
+                khemnora_core::memory_ai::compare_memory_pair(provider.as_ref(), &left, &right)
+                    .map_err(|error| {
+                        anyhow::anyhow!(
+                            "{error}\nhint: {}",
+                            khemnora_core::memory_ai::next_step(&error)
+                        )
+                    })?;
             if json {
                 print_json(&assessment)?;
             } else {
@@ -6183,6 +6272,13 @@ fn run_knowledge_quality(
                 );
                 for line in &assessment.evidence {
                     println!("  {line}");
+                }
+                for quote in &assessment.quotes {
+                    println!(
+                        "  quote [{}] {}",
+                        quote.memory_id.chars().take(8).collect::<String>(),
+                        quote.text
+                    );
                 }
                 println!("model: {} - advisory only", assessment.model);
             }

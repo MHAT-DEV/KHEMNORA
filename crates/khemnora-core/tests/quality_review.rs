@@ -2,7 +2,10 @@
 //! guarantee that a decision never changes memory content.
 
 use khemnora_core::quality_review::{QualityDecisionStatus, QualityIssueKind, QualityScanOptions};
-use khemnora_core::{MemoryKind, NewClaim, NewMemory, Store, VerificationStatus};
+use khemnora_core::{
+    CompletionRequest, CompletionResponse, KhemnoraError, LanguageProvider, MemoryKind, NewClaim,
+    NewMemory, Store, VerificationStatus,
+};
 
 fn setup() -> Store {
     let mut store = Store::open_in_memory().expect("open store");
@@ -546,4 +549,55 @@ fn claim_issues_distinguish_explicit_possible_and_complementary_relations() {
         same_issue.is_none(),
         "same assertion at different times is complementary, not an issue: {same_issue:?}"
     );
+}
+
+#[derive(Debug)]
+struct FailingProvider;
+
+impl LanguageProvider for FailingProvider {
+    fn name(&self) -> &str {
+        "failing"
+    }
+
+    fn model(&self) -> &str {
+        "failing-1"
+    }
+
+    fn complete(&self, _request: &CompletionRequest) -> khemnora_core::Result<CompletionResponse> {
+        Err(KhemnoraError::Provider(
+            "model response did not contain a JSON object".to_string(),
+        ))
+    }
+}
+
+#[test]
+fn a_failed_ai_comparison_writes_nothing() {
+    let mut store = setup();
+    let left = add(&mut store, "Backups run at noon.");
+    let right = add(&mut store, "Backups run at noon.");
+    let before_left = store.get_memory(&left).expect("read").expect("exists");
+    let before_right = store.get_memory(&right).expect("read").expect("exists");
+
+    let report = store
+        .scan_quality_issues(&QualityScanOptions::default())
+        .expect("scan");
+    let issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.memory_ids.contains(&left) && issue.memory_ids.contains(&right))
+        .expect("duplicate pair issue");
+    let (_, first, second) = store.quality_pair_memories(&issue.id, 0.6).expect("pair");
+
+    let error = khemnora_core::memory_ai::compare_memory_pair(&FailingProvider, &first, &second)
+        .expect_err("provider failure must surface");
+    assert!(matches!(error, KhemnoraError::Provider(_)), "{error}");
+    assert!(khemnora_core::memory_ai::next_step(&error).contains("JSON"));
+
+    let after_left = store.get_memory(&left).expect("read").expect("exists");
+    let after_right = store.get_memory(&right).expect("read").expect("exists");
+    assert_eq!(before_left.revision, after_left.revision);
+    assert_eq!(before_right.revision, after_right.revision);
+    assert_eq!(before_left.content, after_left.content);
+    assert_eq!(before_right.content, after_right.content);
+    assert!(store.quality_decisions().expect("decisions").is_empty());
 }

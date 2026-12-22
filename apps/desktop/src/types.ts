@@ -687,6 +687,7 @@ export type ModelTask =
   | "memory_enrichment"
   | "structured_extraction"
   | "summarization"
+  | "knowledge_comparison"
   | "embedding"
   | "semantic_retrieval";
 
@@ -702,6 +703,7 @@ export interface ProbeOutcome {
   completed: boolean;
   passed: boolean;
   placeholderOrEcho: boolean;
+  structured: boolean;
   languagePreserved: boolean | null;
   detail: string;
 }
@@ -721,6 +723,7 @@ export interface CapabilityReport {
   probesRun: number;
   outcomes: ProbeOutcome[];
   tasks: TaskCapability[];
+  structuredOutput: { probes: number; passed: number };
 }
 
 export interface BenchmarkEmbedding {
@@ -793,6 +796,8 @@ export interface MemoryPairAssessment {
   relation: PairRelation;
   confidence: number;
   evidence: string[];
+  /** Evidence spans found verbatim in one of the memories. */
+  quotes: { memoryId: string; text: string }[];
   model: string;
 }
 

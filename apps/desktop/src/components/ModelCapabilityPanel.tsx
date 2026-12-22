@@ -76,6 +76,15 @@ export function ModelCapabilityPanel() {
 
   const available = status?.available ?? false;
   const failed = report?.outcomes.filter((outcome) => !outcome.passed) ?? [];
+  const structured = report?.structuredOutput;
+  const structuredTone =
+    structured && structured.probes > 0
+      ? structured.passed === structured.probes
+        ? "good"
+        : structured.passed === 0
+          ? "bad"
+          : "warn"
+      : "neutral";
 
   return (
     <Card title={t("capability.title")}>
@@ -86,6 +95,9 @@ export function ModelCapabilityPanel() {
             ? (status?.model ?? t("capability.compatible"))
             : t("capability.noProvider")}
         </Badge>
+        {available && status?.modelPath ? (
+          <span className="muted small">{status.modelPath}</span>
+        ) : null}
         <Button onClick={() => void run()} disabled={!available || running}>
           {running ? t("capability.evaluating") : t("capability.evaluate")}
         </Button>
@@ -95,6 +107,9 @@ export function ModelCapabilityPanel() {
           </Button>
         ) : null}
       </div>
+      {!available && status?.reason ? (
+        <p className="muted small">{status.reason}</p>
+      ) : null}
       {error ? <ErrorBanner message={error} /> : null}
       {report ? (
         <div className="detail-stack">
@@ -117,6 +132,17 @@ export function ModelCapabilityPanel() {
             </Badge>
             <span className="muted small">{report.runtime.detail}</span>
           </div>
+          {structured ? (
+            <div className="row-actions">
+              <Badge tone={structuredTone}>
+                {t("capability.structuredOutput", {
+                  passed: structured.passed,
+                  probes: structured.probes,
+                })}
+              </Badge>
+            </div>
+          ) : null}
+          <p className="muted small">{t("capability.inferenceVsStructured")}</p>
           <dl className="kv">
             {report.tasks.map((task) => (
               <Fragment key={task.task}>
@@ -132,6 +158,26 @@ export function ModelCapabilityPanel() {
               </Fragment>
             ))}
           </dl>
+          <details>
+            <summary>{t("capability.guidanceTitle")}</summary>
+            <ul className="list">
+              {report.tasks.map((task) => (
+                <li key={`guidance-${task.task}`}>
+                  <strong>
+                    {t(`capability.task.${task.task}` as MessageKey)}
+                  </strong>{" "}
+                  <span className="muted small">
+                    {t(`capability.taskHint.${task.task}` as MessageKey)}
+                  </span>
+                  {task.probes > 0 && task.level !== "quality_evaluated" ? (
+                    <div className="muted small">
+                      {t(`capability.guidance.${task.level}` as MessageKey)}
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </details>
           {failed.length > 0 ? (
             <details>
               <summary>

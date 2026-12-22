@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use khemnora_core::generation::CancelToken;
 use khemnora_core::memory_ai::{
-    enrich_memory, extract_structured_knowledge, related_memories, summarize_memories,
+    enrich_memory, extract_structured_knowledge, next_step, related_memories, summarize_memories,
     summarize_text, CollectionSummary, MemoryEnrichment, StructuredExtraction, SummaryOptions,
 };
 use khemnora_core::provider::provider_for_vault_with_cancel;
@@ -104,6 +104,11 @@ fn provider_for(
     })
 }
 
+/// Keep the model's error and add one practical next step for the user.
+fn ai_failure(error: KhemnoraError) -> String {
+    format!("{error}\n\n{}", next_step(&error))
+}
+
 #[tauri::command]
 pub fn memory_ai_enrich(
     vault: State<'_, AppState>,
@@ -120,7 +125,7 @@ pub fn memory_ai_enrich(
             let provider = provider_for_vault_with_cancel(&state.config, Some(cancel.clone()))?;
             Ok((memory, related, provider))
         })?;
-        enrich_memory(provider.as_ref(), &memory, &related).map_err(|error| error.to_string())
+        enrich_memory(provider.as_ref(), &memory, &related).map_err(ai_failure)
     })
 }
 
@@ -150,7 +155,7 @@ pub fn memory_ai_summarize(
             ..SummaryOptions::default()
         };
         summarize_memories(provider.as_ref(), &memories, &options, Some(&cancel))
-            .map_err(|error| error.to_string())
+            .map_err(ai_failure)
     })
 }
 
@@ -162,8 +167,7 @@ pub fn memory_ai_summarize_text(
 ) -> Result<String, String> {
     ai.run(|cancel| {
         let provider = provider_for(&vault, cancel.clone())?;
-        summarize_text(provider.as_ref(), &text, 12_000, Some(&cancel))
-            .map_err(|error| error.to_string())
+        summarize_text(provider.as_ref(), &text, 12_000, Some(&cancel)).map_err(ai_failure)
     })
 }
 
@@ -175,7 +179,7 @@ pub fn memory_ai_extract(
 ) -> Result<StructuredExtraction, String> {
     ai.run(|cancel| {
         let provider = provider_for(&vault, cancel.clone())?;
-        extract_structured_knowledge(provider.as_ref(), &text).map_err(|error| error.to_string())
+        extract_structured_knowledge(provider.as_ref(), &text).map_err(ai_failure)
     })
 }
 

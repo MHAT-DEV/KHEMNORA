@@ -557,3 +557,37 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - NOT TESTED in the packaged app: installer/upgrade isolation, multi-DPI,
   screen reader, live network capture and physical power loss. The machine has
   a non-admin session, one monitor and no disposable Windows VM.
+
+## Practical knowledge workflow and AI usability (0.4.11)
+
+- Capability levels are evidence from a small fixed probe set. A
+  `quality_evaluated` task means those probes passed, not that the model is
+  suitable for every prompt. The structured-output count is not a benchmark.
+- The available 135M SmolLM2 instruct model still fails the knowledge-comparison
+  JSON probe. Real-model verification of a successful pair comparison and of
+  packaged Stop/cancel remains blocked until a larger instruction-tuned model is
+  installed. Mocked/scripted provider tests are not real-model evidence.
+- AI comparison stays advisory. "Use as note" only fills a decision note; it
+  does not accept, merge or edit anything. No memory is written by a comparison,
+  a failure or a cancellation.
+- Verified quotes are attributed only when the text occurs verbatim in a
+  memory. Paraphrased model evidence stays unattributed text and can be wrong.
+- `--repeat` reports run-to-run spread, but it does not make neural scores
+  reproducible. The corpus has 21 queries, so small differences can be
+  sampling noise even when the spread looks stable.
+- No schema change in 0.4.11; the vault stays at v13 and existing decisions are
+  unchanged.
+- Packaged 0.4.11 verification (UI Automation against the release
+  `khemnora-desktop.exe`): launch, existing-vault open, search without AI,
+  quality scan, issue-type filter, filter state kept across the memory handoff,
+  confidence sort, related issues, decision note, resolve/reopen/dismiss,
+  decision and note persistence after restart, Connections page, capability
+  evaluation (structured output 0/5 JSON probes, knowledge comparison
+  `task_compatible` 0/1) with task guidance, theme switch and Thai/English
+  switch, clean exit. Working set was 32-37 MB.
+- Real-model Stop/cancel was still not observed in the packaged app: the 135M
+  SmolLM2 finished or failed before a Stop button could be invoked. Cancellation
+  is covered by core and frontend tests, not by packaged real-model cancellation.
+- NOT TESTED in the packaged app: installer/upgrade isolation, multi-DPI,
+  screen reader, live network capture and physical power loss. The machine has
+  a non-admin session, one monitor and no disposable Windows VM.

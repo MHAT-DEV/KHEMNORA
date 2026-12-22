@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useI18n, type MessageKey } from "../i18n";
 import type {
+  MemoryAiStatus,
   MemoryDetail,
   MemoryPairAssessment,
   QualityDecisionStatus,
@@ -149,10 +150,28 @@ export function MemoryQualityPanel({
   const [compareIssue, setCompareIssue] = useState<string | null>(null);
   const [aiBusyIssue, setAiBusyIssue] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<MemoryAiStatus | null>(null);
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [assessments, setAssessments] = useState<
     Record<string, MemoryPairAssessment>
   >({});
   const scanId = useRef(0);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .memoryAiStatus()
+      .then((status) => {
+        if (live) setAiStatus(status);
+      })
+      .catch(() => {
+        // The comparison command reports its own error; the scan still works.
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const load = useCallback(async (showDecided: boolean) => {
     const id = ++scanId.current;
@@ -201,7 +220,9 @@ export function MemoryQualityPanel({
     setBusyIssue(issue.id);
     setError(null);
     try {
-      await api.qualityDecide(issue.id, status);
+      const note = notes[issue.id]?.trim();
+      await api.qualityDecide(issue.id, status, note || undefined);
+      setNotes((current) => ({ ...current, [issue.id]: "" }));
       await load(includeDecided);
     } catch (cause) {
       setError(String(cause));
@@ -226,14 +247,31 @@ export function MemoryQualityPanel({
   async function compareWithAi(issue: QualityIssue): Promise<void> {
     setAiBusyIssue(issue.id);
     setAiError(null);
+    setAiNotice(null);
     try {
       const assessment = await api.qualityAiCompare(issue.id);
       setAssessments((current) => ({ ...current, [issue.id]: assessment }));
     } catch (cause) {
-      setAiError(String(cause));
+      const message = String(cause);
+      if (/cancel|stopped|abort/i.test(message)) {
+        setAiNotice(t("quality.compareAiStopped"));
+      } else {
+        setAiError(message);
+      }
     } finally {
       setAiBusyIssue(null);
     }
+  }
+
+  function useAssessmentAsNote(
+    issue: QualityIssue,
+    assessment: MemoryPairAssessment,
+  ): void {
+    const relation = t(`quality.relation.${assessment.relation}` as MessageKey);
+    setNotes((current) => ({
+      ...current,
+      [issue.id]: `${t("quality.aiAssisted")}: ${relation} (${assessment.confidence.toFixed(2)}, ${assessment.model})`,
+    }));
   }
 
   function changeStatus(next: StatusFilter): void {
@@ -274,6 +312,11 @@ export function MemoryQualityPanel({
               shown: visible.length,
               total: report.issues.length,
             })}
+          </span>
+        ) : null}
+        {aiStatus?.available ? (
+          <span className="muted small">
+            {t("quality.compareAiModel", { model: aiStatus.model })}
           </span>
         ) : null}
       </div>
@@ -348,6 +391,7 @@ export function MemoryQualityPanel({
           <p className="muted small">{t("quality.compareAiHint")}</p>
         </>
       ) : null}
+      {aiNotice ? <p className="muted small">{aiNotice}</p> : null}
       {loading && !report ? <Loading label={t("quality.scanning")} /> : null}
       {report && report.issues.length === 0 ? (
         <EmptyState title={t("quality.empty")} />
@@ -429,7 +473,9 @@ export function MemoryQualityPanel({
                       <>
                         <Button
                           variant="ghost"
-                          disabled={aiBusyIssue !== null}
+                          disabled={
+                            aiBusyIssue !== null || aiStatus?.available === false
+                          }
                           onClick={() => void compareWithAi(issue)}
                         >
                           {aiBusyIssue === issue.id
@@ -452,7 +498,13 @@ export function MemoryQualityPanel({
                   <MemoryComparison ids={issue.memoryIds} />
                 ) : null}
                 {canCompareAi ? (
-                  <p className="muted small">{t("quality.compareAiHint")}</p>
+                  <p className="muted small">
+                    {aiStatus?.available === false
+                      ? `${t("quality.compareAiUnavailable")} ${
+                          aiStatus.reason ?? ""
+                        }`
+                      : t("quality.compareAiHint")}
+                  </p>
                 ) : null}
                 {assessment ? (
                   <div>
@@ -484,6 +536,41 @@ export function MemoryQualityPanel({
                         </li>
                       ))}
                     </ul>
+                    {assessment.quotes.length > 0 ? (
+                      <ul className="list">
+                        {assessment.quotes.map((quote, index) => (
+                          <li
+                            key={`${issue.id}-quote-${index}`}
+                            className="muted small"
+                          >
+                            {t("quality.aiQuoteFrom", {
+                              id: quote.memoryId.slice(0, 8),
+                            })}
+                            : “{quote.text}”
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="row-actions">
+                      <Button
+                        variant="ghost"
+                        onClick={() => useAssessmentAsNote(issue, assessment)}
+                      >
+                        {t("quality.useAiAsNote")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() =>
+                          setAssessments((current) => {
+                            const next = { ...current };
+                            delete next[issue.id];
+                            return next;
+                          })
+                        }
+                      >
+                        {t("quality.discardAi")}
+                      </Button>
+                    </div>
                   </div>
                 ) : null}
                 {issue.evidence.length > 0 ? (
@@ -512,6 +599,11 @@ export function MemoryQualityPanel({
                           ? t("quality.resolved")
                           : t("quality.dismissed")}
                       </Badge>
+                      {issue.decision.note ? (
+                        <span className="muted small">
+                          {issue.decision.note}
+                        </span>
+                      ) : null}
                       <Button
                         variant="ghost"
                         disabled={busyIssue === issue.id}
@@ -522,6 +614,19 @@ export function MemoryQualityPanel({
                     </>
                   ) : (
                     <>
+                      <input
+                        type="text"
+                        className="note-input"
+                        value={notes[issue.id] ?? ""}
+                        placeholder={t("quality.notePlaceholder")}
+                        aria-label={t("quality.note")}
+                        onChange={(event) =>
+                          setNotes((current) => ({
+                            ...current,
+                            [issue.id]: event.target.value,
+                          }))
+                        }
+                      />
                       <Button
                         variant="ghost"
                         disabled={busyIssue === issue.id}

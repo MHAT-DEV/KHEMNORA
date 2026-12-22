@@ -4,6 +4,62 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.11] - 2026-12-23
+
+Internal development milestone: practical knowledge workflow and AI usability.
+No schema change (stays v13). Not a public release.
+
+### Added
+
+- Task-specific model suitability guidance in Settings > Model capability,
+  including a knowledge-comparison probe that checks pair-assessment JSON
+  (known relation, numeric confidence, evidence) and a structured-output
+  summary reported separately from the per-task evidence levels.
+- `khem benchmark --repeat <n>` reports min/mean/max spread for Recall@10, MRR,
+  NDCG@10 and duplicate rate, including each language group, so one favorable
+  run cannot promote an embedder. With `--json` and several runs the output is
+  `{runs, variance}`.
+- Optional decision notes in the Quality tab, stored with the decision and never
+  written into a memory.
+- AI comparison results include verified quotes attributed to the memory they
+  occur in. The Quality tab can use an assessment as a decision note or discard
+  it.
+
+### Changed
+
+- AI failures now carry one practical next step (model selection, context
+  limit, timeout, invalid JSON) in the CLI and desktop instead of a bare
+  provider error.
+- Quality AI comparison is disabled with an explanation when no local model is
+  available, and a stopped comparison is shown as a notice instead of an error.
+- A pair-assessment confidence that is missing or not a number is downgraded to
+  weak with an explicit evidence line instead of being silently trusted.
+- Provider errors in capability reports are categorized (context limit,
+  timeout, invalid JSON, no model) without including prompt or vault text.
+- The Quality tab keeps its filters and AI comparison when you open a memory
+  and come back.
+
+### Verified
+
+- Rust workspace: 724 passed, 0 failed, 25 ignored across 60 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 184 passed in 38 files; TypeScript and the production build pass.
+- Real local model (`SmolLM2-135M-Instruct-Q4_K_M`): capability evaluation
+  reported 0/5 structured JSON probes passed and
+  `knowledge_comparison` at `task_compatible` (0/1). Pair comparison returned
+  no JSON object and showed the next-step hint; the packaged app stayed
+  responsive.
+- Packaged desktop UI Automation against the release executable: search
+  without AI, quality scan, issue-type filter, filter state kept across the
+  memory handoff, confidence sort, related issues, decision note,
+  resolve/reopen/dismiss, the note still present after a restart, Connections
+  page, capability evaluation with task guidance, theme switch and
+  Thai/English switch, clean exit.
+- Retrieval: the hashing hybrid is unchanged (Recall@10 0.857, MRR 0.679,
+  NDCG@10 0.720; zero spread over repeats). Nomic over three repeats:
+  Recall@10 0.667-0.762 (mean 0.714, spread 0.095), MRR 0.667-0.679, NDCG@10
+  0.667-0.697, `en->th` Recall@10 0.000-0.333. No ranking change was made.
+
 ## [0.4.10] - 2026-12-22
 
 Internal development milestone: memory intelligence and knowledge-quality

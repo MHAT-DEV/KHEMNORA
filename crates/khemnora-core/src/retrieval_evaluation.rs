@@ -186,6 +186,108 @@ impl Default for RetrievalBenchmarkOptions {
     }
 }
 
+/// Spread of one metric across repeated identical runs.
+///
+/// Neural embedding scores are not bit-reproducible, so a single run is not a
+/// model comparison. `min`/`mean`/`max` make the noise visible instead of
+/// promoting a model from one favorable run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetricSpread {
+    pub min: f64,
+    pub mean: f64,
+    pub max: f64,
+}
+
+impl MetricSpread {
+    fn from(values: &[f64]) -> Self {
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        Self { min, mean, max }
+    }
+
+    /// Distance between the best and worst run.
+    pub fn spread(&self) -> f64 {
+        self.max - self.min
+    }
+}
+
+/// Run-to-run variance for the headline retrieval metrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkVariance {
+    pub runs: usize,
+    pub overall_recall_at_10: MetricSpread,
+    pub overall_mrr: MetricSpread,
+    pub overall_ndcg_at_10: MetricSpread,
+    pub overall_duplicate_retrieval_rate: MetricSpread,
+    /// Recall@10 per language group, for groups present in every run.
+    pub by_language_recall_at_10: BTreeMap<String, MetricSpread>,
+}
+
+impl BenchmarkVariance {
+    /// True when every run produced exactly the same headline metrics.
+    pub fn is_stable(&self) -> bool {
+        self.overall_recall_at_10.spread() == 0.0
+            && self.overall_mrr.spread() == 0.0
+            && self.overall_ndcg_at_10.spread() == 0.0
+            && self.overall_duplicate_retrieval_rate.spread() == 0.0
+            && self
+                .by_language_recall_at_10
+                .values()
+                .all(|spread| spread.spread() == 0.0)
+    }
+}
+
+/// Summarize repeated runs of the same benchmark, mode, options and embedder.
+///
+/// Mixing runs from different configurations is rejected: their spread would
+/// be configuration difference, not noise.
+pub fn benchmark_variance(reports: &[RetrievalBenchmarkReport]) -> Result<BenchmarkVariance> {
+    let first = reports.first().ok_or_else(|| {
+        KhemnoraError::Invalid("at least one benchmark report is required".to_string())
+    })?;
+    if reports.iter().any(|report| {
+        report.mode != first.mode
+            || report.options != first.options
+            || report.embedding != first.embedding
+    }) {
+        return Err(KhemnoraError::Invalid(
+            "repeated benchmark runs must use the same mode, options and embedder".to_string(),
+        ));
+    }
+    let values = |metric: fn(&RetrievalBenchmarkMetrics) -> f64| -> Vec<f64> {
+        reports
+            .iter()
+            .map(|report| metric(&report.overall))
+            .collect()
+    };
+    let mut by_language_recall_at_10 = BTreeMap::new();
+    for group in first.by_language.keys() {
+        let group_values: Option<Vec<f64>> = reports
+            .iter()
+            .map(|report| {
+                report
+                    .by_language
+                    .get(group)
+                    .map(|metrics| metrics.recall_at_10)
+            })
+            .collect();
+        if let Some(group_values) = group_values {
+            by_language_recall_at_10.insert(group.clone(), MetricSpread::from(&group_values));
+        }
+    }
+    Ok(BenchmarkVariance {
+        runs: reports.len(),
+        overall_recall_at_10: MetricSpread::from(&values(|metrics| metrics.recall_at_10)),
+        overall_mrr: MetricSpread::from(&values(|metrics| metrics.mrr)),
+        overall_ndcg_at_10: MetricSpread::from(&values(|metrics| metrics.ndcg_at_10)),
+        overall_duplicate_retrieval_rate: MetricSpread::from(&values(|metrics| {
+            metrics.duplicate_retrieval_rate
+        })),
+        by_language_recall_at_10,
+    })
+}
+
 fn normalized(hit: &RetrievalHit) -> String {
     hit.memory
         .content
@@ -758,5 +860,37 @@ mod tests {
         floor(Some("en->th"), "recall_at_10", 0.32);
         floor(Some("en->th"), "mrr", 0.03);
         floor(Some("mixed"), "recall_at_10", 0.99);
+    }
+
+    #[test]
+    fn repeated_runs_report_spread_instead_of_one_favorable_number() {
+        let reports = vec![
+            report(metrics(0.6, 0.5), metrics(0.6, 0.4)),
+            report(metrics(0.8, 0.7), metrics(0.9, 0.6)),
+            report(metrics(0.7, 0.6), metrics(0.75, 0.5)),
+        ];
+        let variance = benchmark_variance(&reports).unwrap();
+        assert_eq!(variance.runs, 3);
+        assert!((variance.overall_recall_at_10.min - 0.6).abs() < 1e-9);
+        assert!((variance.overall_recall_at_10.mean - 0.7).abs() < 1e-9);
+        assert!((variance.overall_recall_at_10.max - 0.8).abs() < 1e-9);
+        assert!((variance.overall_recall_at_10.spread() - 0.2).abs() < 1e-9);
+        let thai = variance.by_language_recall_at_10.get("th").unwrap();
+        assert!((thai.min - 0.6).abs() < 1e-9);
+        assert!((thai.max - 0.9).abs() < 1e-9);
+        assert!(!variance.is_stable());
+    }
+
+    #[test]
+    fn identical_runs_are_stable_and_mixed_runs_are_rejected() {
+        let one = report(metrics(0.8, 0.7), metrics(0.6, 0.5));
+        let variance = benchmark_variance(&[one.clone(), one.clone()]).unwrap();
+        assert!(variance.is_stable());
+
+        let mut different = one;
+        different.mode = "lexical".to_string();
+        let error = benchmark_variance(&[different, report(metrics(0.8, 0.7), metrics(0.6, 0.5))])
+            .unwrap_err();
+        assert!(error.to_string().contains("same mode"), "{error}");
     }
 }

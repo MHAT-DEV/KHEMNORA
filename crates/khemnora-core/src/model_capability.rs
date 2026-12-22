@@ -13,10 +13,12 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::ai::{complete, extract_json_object, untrusted_block};
+use crate::error::KhemnoraError;
 use crate::generation::CancelToken;
-use crate::memory_ai::{is_placeholder, looks_like_echo};
+use crate::memory_ai::{is_placeholder, looks_like_echo, PairRelation};
 use crate::provider::LanguageProvider;
 
 /// One AI task KHEMNORA already supports.
@@ -28,17 +30,20 @@ pub enum ModelTask {
     MemoryEnrichment,
     StructuredExtraction,
     Summarization,
+    /// Comparing two memories during knowledge-quality review.
+    KnowledgeComparison,
     Embedding,
     SemanticRetrieval,
 }
 
 impl ModelTask {
-    pub const ALL: [ModelTask; 7] = [
+    pub const ALL: [ModelTask; 8] = [
         ModelTask::TextGeneration,
         ModelTask::InstructionFollowing,
         ModelTask::MemoryEnrichment,
         ModelTask::StructuredExtraction,
         ModelTask::Summarization,
+        ModelTask::KnowledgeComparison,
         ModelTask::Embedding,
         ModelTask::SemanticRetrieval,
     ];
@@ -50,6 +55,7 @@ impl ModelTask {
             ModelTask::MemoryEnrichment => "memory_enrichment",
             ModelTask::StructuredExtraction => "structured_extraction",
             ModelTask::Summarization => "summarization",
+            ModelTask::KnowledgeComparison => "knowledge_comparison",
             ModelTask::Embedding => "embedding",
             ModelTask::SemanticRetrieval => "semantic_retrieval",
         }
@@ -145,6 +151,19 @@ pub enum ProbeCheck {
     Grounded { required_span: &'static str },
     /// A summary: at most `max_source_ratio` of the source length, not an echo.
     Summary { max_source_ratio: f64 },
+    /// A pair assessment: `relation` is a known value, `confidence` is a finite
+    /// number in `0..=1`, and `evidence` has at least one usable string.
+    PairAssessment,
+}
+
+impl ProbeCheck {
+    /// Whether the reply has to be a JSON object.
+    fn requires_json(&self) -> bool {
+        matches!(
+            self,
+            ProbeCheck::Json { .. } | ProbeCheck::Grounded { .. } | ProbeCheck::PairAssessment
+        )
+    }
 }
 
 /// One fixed evaluation probe.
@@ -256,6 +275,16 @@ pub const PROBES: &[CapabilityProbe] = &[
             required_keys: &["improved", "tags"],
         },
     },
+    CapabilityProbe {
+        id: "pair-comparison",
+        task: ModelTask::KnowledgeComparison,
+        language: ProbeLanguage::English,
+        instruction: "Compare the two memories. Reply with one JSON object with keys \
+                      \"relation\" (same_fact, conflict or uncertain), \"confidence\" (number \
+                      from 0 to 1) and \"evidence\" (array of short strings).",
+        source: Some("Memory A: Deploys happen on Friday.\nMemory B: Deploys happen on Monday."),
+        check: ProbeCheck::PairAssessment,
+    },
 ];
 
 /// Graded result of one probe.
@@ -271,6 +300,8 @@ pub struct ProbeOutcome {
     pub passed: bool,
     /// The text was empty, placeholder-only or an echo of the input.
     pub placeholder_or_echo: bool,
+    /// The probe requires a JSON object, so it counts toward structured output.
+    pub structured: bool,
     /// For language-sensitive probes: `None` when not checked.
     pub language_preserved: Option<bool>,
     /// Short, source-free explanation.
@@ -298,6 +329,17 @@ impl TaskCapability {
     }
 }
 
+/// How many JSON-shaped probes passed.
+///
+/// A model can run inference and still fail every structured-output check, so
+/// this is reported separately from the per-task levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredOutput {
+    pub probes: usize,
+    pub passed: usize,
+}
+
 /// Full evaluation result for one model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +350,7 @@ pub struct CapabilityReport {
     pub probes_run: usize,
     pub outcomes: Vec<ProbeOutcome>,
     pub tasks: Vec<TaskCapability>,
+    pub structured_output: StructuredOutput,
 }
 
 impl CapabilityReport {
@@ -334,6 +377,10 @@ pub fn evaluate_model(
 ) -> CapabilityReport {
     let mut outcomes = Vec::new();
     let mut cancelled = false;
+    let mut structured = StructuredOutput {
+        probes: 0,
+        passed: 0,
+    };
 
     if runtime.compatible != Some(false) {
         for probe in PROBES {
@@ -345,19 +392,27 @@ pub fn evaluate_model(
                 Some(source) => format!("{}\n\n{}", probe.instruction, untrusted_block(source)),
                 None => probe.instruction.to_string(),
             };
-            match complete(provider, EVAL_SYSTEM, prompt, MAX_PROBE_TOKENS) {
-                Ok(reply) => outcomes.push(grade(probe, &reply)),
-                Err(error) => outcomes.push(ProbeOutcome {
+            let outcome = match complete(provider, EVAL_SYSTEM, prompt, MAX_PROBE_TOKENS) {
+                Ok(reply) => grade(probe, &reply),
+                Err(error) => ProbeOutcome {
                     id: probe.id.to_string(),
                     task: probe.task,
                     language: probe.language,
                     completed: false,
                     passed: false,
                     placeholder_or_echo: false,
+                    structured: probe.check.requires_json(),
                     language_preserved: None,
                     detail: format!("provider error: {}", error_kind(&error)),
-                }),
+                },
+            };
+            if probe.check.requires_json() {
+                structured.probes += 1;
+                if outcome.passed {
+                    structured.passed += 1;
+                }
             }
+            outcomes.push(outcome);
         }
     }
 
@@ -374,14 +429,33 @@ pub fn evaluate_model(
         probes_run,
         outcomes,
         tasks,
+        structured_output: structured,
     }
 }
 
-/// Keep provider errors short and free of prompt/source text.
-fn error_kind(error: &crate::error::KhemnoraError) -> String {
+/// Keep provider errors short, categorized and free of prompt/source text.
+fn error_kind(error: &KhemnoraError) -> String {
     match error {
-        crate::error::KhemnoraError::Cancelled(_) => "cancelled".to_string(),
-        crate::error::KhemnoraError::Provider(_) => "provider failed".to_string(),
+        KhemnoraError::Cancelled(_) => "cancelled".to_string(),
+        KhemnoraError::Config(_) => "no usable local model configured".to_string(),
+        KhemnoraError::NotFound(_) => "model file not found".to_string(),
+        KhemnoraError::Unsupported(_) => "unsupported by this runtime".to_string(),
+        KhemnoraError::Provider(message) => {
+            let lower = message.to_lowercase();
+            if lower.contains("context") || lower.contains("too long") || lower.contains("exceeds")
+            {
+                "context limit".to_string()
+            } else if lower.contains("timeout") || lower.contains("timed out") {
+                "timeout".to_string()
+            } else if lower.contains("json") {
+                "invalid JSON reply".to_string()
+            } else if lower.contains("no ai provider") || lower.contains("no text generation model")
+            {
+                "no usable local model configured".to_string()
+            } else {
+                "provider failed".to_string()
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -458,7 +532,7 @@ fn grade(probe: &CapabilityProbe, reply: &str) -> ProbeOutcome {
         ProbeCheck::Plain { .. } => {
             looks_like_echo(text, probe.instruction) || text.contains(probe.instruction)
         }
-        ProbeCheck::Json { .. } | ProbeCheck::Grounded { .. } => false,
+        ProbeCheck::Json { .. } | ProbeCheck::Grounded { .. } | ProbeCheck::PairAssessment => false,
     };
     let placeholder_or_echo = placeholder || echoed;
 
@@ -541,6 +615,41 @@ fn grade(probe: &CapabilityProbe, reply: &str) -> ProbeOutcome {
                     detail = "summary is shorter than the source".to_string();
                 }
             }
+            ProbeCheck::PairAssessment => match extract_json_object(text) {
+                Ok(value) => {
+                    let relation = value
+                        .get("relation")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let confidence = value.get("confidence").and_then(Value::as_f64);
+                    let confidence_ok = match confidence {
+                        Some(number) => number.is_finite() && (0.0..=1.0).contains(&number),
+                        None => false,
+                    };
+                    let evidence_ok =
+                        value
+                            .get("evidence")
+                            .and_then(Value::as_array)
+                            .is_some_and(|items| {
+                                items.iter().any(|item| {
+                                    item.as_str().is_some_and(|text| {
+                                        !text.trim().is_empty() && !is_placeholder(text)
+                                    })
+                                })
+                            });
+                    if PairRelation::parse(relation).is_err() {
+                        detail = format!("unknown pair relation: {relation}");
+                    } else if !confidence_ok {
+                        detail = "confidence is missing or out of range".to_string();
+                    } else if !evidence_ok {
+                        detail = "evidence is missing".to_string();
+                    } else {
+                        passed = true;
+                        detail = "valid JSON pair assessment".to_string();
+                    }
+                }
+                Err(_) => detail = "invalid JSON".to_string(),
+            },
         }
 
         language_preserved = language_check(probe.language, text);
@@ -557,6 +666,7 @@ fn grade(probe: &CapabilityProbe, reply: &str) -> ProbeOutcome {
         completed,
         passed,
         placeholder_or_echo,
+        structured: probe.check.requires_json(),
         language_preserved,
         detail,
     }
@@ -654,6 +764,7 @@ mod tests {
             r#"{"name":"Somchai","city":"Bangkok"}"#,
             r#"{"quote":"Nightly backups are copied to D:\\KVault\\backups on the office server."}"#,
             r#"{"improved":"Deployments run on Friday.","tags":["deploy","schedule"]}"#,
+            r#"{"relation":"conflict","confidence":0.8,"evidence":["Friday and Monday cannot both be true"]}"#,
         ]
     }
 
@@ -683,6 +794,51 @@ mod tests {
             report.task(ModelTask::Summarization).unwrap().level,
             CapabilityLevel::QualityEvaluated
         );
+        assert_eq!(
+            report.task(ModelTask::KnowledgeComparison).unwrap().level,
+            CapabilityLevel::QualityEvaluated
+        );
+        assert_eq!(report.structured_output.probes, 5);
+        assert_eq!(report.structured_output.passed, 5);
+    }
+
+    #[test]
+    fn pair_probe_requires_a_known_relation_numeric_confidence_and_evidence() {
+        let mut replies = good_replies();
+        replies[8] = r#"{"relation":"definitely","confidence":0.9,"evidence":["same text"]}"#;
+        let report = evaluate_model(
+            &Scripted::new(replies.clone()),
+            "m",
+            RuntimeCompatibility::supported("loaded"),
+            &CancelToken::new(),
+        );
+        let outcome = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.id == "pair-comparison")
+            .unwrap();
+        assert!(!outcome.passed);
+        assert!(
+            outcome.detail.contains("unknown pair relation"),
+            "{}",
+            outcome.detail
+        );
+
+        replies[8] = r#"{"relation":"conflict","confidence":"high","evidence":["x"]}"#;
+        let report = evaluate_model(
+            &Scripted::new(replies.clone()),
+            "m",
+            RuntimeCompatibility::supported("loaded"),
+            &CancelToken::new(),
+        );
+        let outcome = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.id == "pair-comparison")
+            .unwrap();
+        assert!(!outcome.passed);
+        assert!(outcome.detail.contains("confidence"), "{}", outcome.detail);
+        assert_eq!(report.structured_output.passed, 4);
     }
 
     #[test]
