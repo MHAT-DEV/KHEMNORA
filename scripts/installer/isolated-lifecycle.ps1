@@ -88,7 +88,7 @@ $fatal = $null
 $vault = Join-Path $OutputDir 'lifecycle-vault'
 $webview = Join-Path $OutputDir 'lifecycle-webview'
 $currentMsi = $null
-$previousMsi = $null
+$previousArtifact = $null
 try {
     Check 'Disposable session identity is verified' $true `
         "user=$($identity.user) computer=$($identity.computer) sandbox=$($identity.sandbox_user) marker=$($identity.disposable_marker)"
@@ -103,11 +103,11 @@ try {
     $currentProductCode = $currentMsi.properties['ProductCode']
 
     if ($PreviousMsi) {
-        $previousMsi = Test-MsiArtifact -Path $PreviousMsi -Label 'previous' -ExpectedUpgradeCode $upgradeCode
-        if ($previousMsi) {
+        $previousArtifact = Test-MsiArtifact -Path $PreviousMsi -Label 'previous' -ExpectedUpgradeCode $upgradeCode
+        if ($previousArtifact) {
             Check 'Previous MSI is older than the build under test' `
-                ([version]$previousMsi.properties['ProductVersion'] -lt [version]$version) `
-                "previous=$($previousMsi.properties['ProductVersion']) current=$version"
+                ([version]$previousArtifact.properties['ProductVersion'] -lt [version]$version) `
+                "previous=$($previousArtifact.properties['ProductVersion']) current=$version"
         }
     }
 
@@ -220,7 +220,8 @@ try {
     } else {
         $beforeInterrupt = Get-VaultState -Vault $vault -Cli $cli -Label 'before interrupted install'
         $interrupted = Invoke-InterruptedMsi -Path $MsiPath -Label 'interrupted-install' -DelaySeconds $InterruptAfterSeconds
-        Check 'MSI install was actually interrupted' $interrupted.Killed 'the installer process was terminated on purpose'
+        Check 'MSI install was actually interrupted' $interrupted.Killed `
+            "transaction-started=$($interrupted.TransactionStarted) log=$($interrupted.Log)"
         Check 'Windows Installer service settled after interruption' $interrupted.ServiceIdle 'transaction should roll back'
         $afterInterrupt = Get-VaultState -Vault $vault -Cli $cli -Label 'after interrupted install'
         Compare-VaultState -Before $beforeInterrupt -After $afterInterrupt -Label 'after interrupted install'
@@ -245,7 +246,7 @@ try {
     if ($SkipUpgrade) {
         Check 'Upgrade from the previous supported version' $false 'skipped by -SkipUpgrade' 'NOT TESTED'
         Check 'Interrupted upgrade recovery and rollback' $false 'skipped by -SkipUpgrade' 'NOT TESTED'
-    } elseif (-not $previousMsi) {
+    } elseif (-not $previousArtifact) {
         Check 'Upgrade from the previous supported version' $false 'pass -PreviousMsi with the previous installer' 'BLOCKED'
         Check 'Interrupted upgrade recovery and rollback' $false 'requires the previous installer' 'BLOCKED'
     } else {
@@ -253,7 +254,7 @@ try {
         Check 'Current version uninstalls before the upgrade baseline' ($preUpgrade.ExitCode -eq 0 -or $preUpgrade.ExitCode -eq 3010) "exit=$($preUpgrade.ExitCode)"
         if ($preUpgrade.ExitCode -ne 0 -and $preUpgrade.ExitCode -ne 3010) { throw 'pre-upgrade uninstall failed' }
 
-        $old = Install-Msi -Path $PreviousMsi.path -Label 'upgrade-base'
+        $old = Install-Msi -Path $PreviousMsi -Label 'upgrade-base'
         Check 'Previous version installs' ($old.ExitCode -eq 0 -or $old.ExitCode -eq 3010) "exit=$($old.ExitCode)"
         if ($old.ExitCode -ne 0 -and $old.ExitCode -ne 3010) { throw 'previous version install failed' }
         $oldRegistration = Find-KhemnoraInstall
@@ -272,7 +273,8 @@ try {
 
         if (-not $SkipInterruption) {
             $upgradeInterrupt = Invoke-InterruptedMsi -Path $MsiPath -Label 'interrupted-upgrade' -DelaySeconds $InterruptAfterSeconds
-            Check 'MSI upgrade was actually interrupted' $upgradeInterrupt.Killed 'the installer process was terminated on purpose'
+            Check 'MSI upgrade was actually interrupted' $upgradeInterrupt.Killed `
+                "transaction-started=$($upgradeInterrupt.TransactionStarted) log=$($upgradeInterrupt.Log)"
             Check 'Windows Installer service settled after upgrade interruption' $upgradeInterrupt.ServiceIdle
             $afterUpgradeInterrupt = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'after interrupted upgrade'
             Compare-VaultState -Before $upgradeBefore -After $afterUpgradeInterrupt -Label 'after interrupted upgrade'
@@ -303,7 +305,7 @@ try {
         # prove the vault still opens. The supervisor handles in-app rollback.
         $rollbackUninstall = Uninstall-Msi -Path $MsiPath -Label 'rollback'
         Check 'New version uninstalls for the rollback test' ($rollbackUninstall.ExitCode -eq 0 -or $rollbackUninstall.ExitCode -eq 3010) "exit=$($rollbackUninstall.ExitCode)"
-        $rollbackInstall = Install-Msi -Path $PreviousMsi.path -Label 'rollback'
+        $rollbackInstall = Install-Msi -Path $PreviousMsi -Label 'rollback'
         Check 'Previous version reinstalls for the rollback test' ($rollbackInstall.ExitCode -eq 0 -or $rollbackInstall.ExitCode -eq 3010) "exit=$($rollbackInstall.ExitCode)"
         $rollbackState = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'after rollback'
         Compare-VaultState -Before $upgradeBefore -After $rollbackState -Label 'after rollback' `
@@ -327,8 +329,8 @@ try {
             Check 'Cleanup uninstalls the test installation' ($cleanup.ExitCode -eq 0 -or $cleanup.ExitCode -eq 3010 -or $cleanup.ExitCode -eq 1605) `
                 "exit=$($cleanup.ExitCode)"
         }
-        if ((Find-KhemnoraInstall) -and $previousMsi) {
-            $cleanupPrevious = Uninstall-Msi -Path $previousMsi.path -Label 'cleanup-previous'
+        if ((Find-KhemnoraInstall) -and $previousArtifact) {
+            $cleanupPrevious = Uninstall-Msi -Path $previousArtifact.path -Label 'cleanup-previous'
             Check 'Cleanup uninstalls the previous test installation' ($cleanupPrevious.ExitCode -eq 0 -or $cleanupPrevious.ExitCode -eq 3010 -or $cleanupPrevious.ExitCode -eq 1605) `
                 "exit=$($cleanupPrevious.ExitCode)"
         }
@@ -351,7 +353,7 @@ try {
         identity         = $identity
         msi              = if ($currentMsi) { $currentMsi.path } else { $MsiPath }
         msi_sha256       = if ($currentMsi) { $currentMsi.sha256 } else { $null }
-        previous_msi     = if ($previousMsi) { $previousMsi.path } else { $null }
+        previous_msi     = if ($previousArtifact) { $previousArtifact.path } else { $null }
         vault            = $vault
         started_at       = $startedAt
         finished_at      = (Get-Date).ToUniversalTime().ToString('o')

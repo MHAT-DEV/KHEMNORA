@@ -222,7 +222,24 @@ function Invoke-InterruptedMsi {
     $client = Start-Process msiexec.exe -PassThru -ArgumentList @(
         '/i', "`"$Path`"", '/qn', '/norestart', '/l*v', "`"$log`""
     )
-    Start-Sleep -Seconds $DelaySeconds
+    # A fixed delay misses the transaction: a full install takes about a
+    # second on a fast machine. Wait for the verbose log to show the install
+    # transaction, then terminate the client and the processes it started.
+    $transactionStarted = $false
+    $deadline = (Get-Date).AddSeconds([Math]::Max($DelaySeconds, 60))
+    while ((Get-Date) -lt $deadline -and -not $client.HasExited) {
+        if (Test-Path -LiteralPath $log) {
+            try {
+                if ((Get-Content -LiteralPath $log -Tail 80 -ErrorAction Stop) -match 'BeginTransaction') {
+                    $transactionStarted = $true
+                    break
+                }
+            } catch {
+                # The installer holds the log briefly; try again.
+            }
+        }
+        Start-Sleep -Milliseconds 25
+    }
     $running = -not $client.HasExited
     if ($running) {
         # Deliberate termination of the installer client and any msiexec
@@ -239,7 +256,12 @@ function Invoke-InterruptedMsi {
     try { $client.WaitForExit(60000) | Out-Null } catch { }
     Start-Sleep -Seconds 5
     $idle = Wait-MsiServiceIdle
-    return @{ Killed = $running; ServiceIdle = $idle; Log = $log }
+    return @{
+        Killed             = $running
+        TransactionStarted = $transactionStarted
+        ServiceIdle        = $idle
+        Log                = $log
+    }
 }
 
 function Start-InstalledApp {
