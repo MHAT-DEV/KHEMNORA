@@ -254,8 +254,8 @@ if ((Test-Path $verifier) -and (Test-Path $manifest) -and (Test-Path $checksums)
             "latest.json is unreadable: $($manifestRead.detail)"
     } else {
         $manifestVersion = $manifestRead.data.version
-        $manifestPublished = [datetimeoffset]::MinValue
-        $publishedKnown = [datetimeoffset]::TryParse([string]$manifestRead.data.pub_date, [ref]$manifestPublished)
+        $manifestPublished = Get-ManifestPublishedTime -ManifestText (Get-Content -LiteralPath $manifest -Raw)
+        $publishedKnown = $null -ne $manifestPublished
         $commitTime = [datetimeoffset]::FromUnixTimeSeconds(
             [int64]((& git show -s --format=%ct HEAD) | Out-String).Trim())
         if ($manifestVersion -ne $version) {

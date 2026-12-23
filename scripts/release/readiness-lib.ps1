@@ -60,6 +60,27 @@ function Remove-AnsiEscape {
     return [regex]::Replace($Text, '\x1b\[[0-9;?]*[ -/]*[@-~]', '')
 }
 
+function Get-ManifestPublishedTime {
+    <#
+    .SYNOPSIS
+        Reads latest.json's pub_date as an exact instant.
+    .DESCRIPTION
+        ConvertFrom-Json turns an ISO timestamp into a DateTime whose kind is
+        lost, and re-parsing its localized text shifts the instant. The raw
+        JSON string is parsed with an explicit universal assumption instead.
+    #>
+    param([string]$ManifestText)
+    $match = [regex]::Match([string]$ManifestText, '"pub_date"\s*:\s*"([^"]+)"')
+    if (-not $match.Success) { return $null }
+    $parsed = [datetimeoffset]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
+    if ([datetimeoffset]::TryParse($match.Groups[1].Value,
+            [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {
+        return $parsed
+    }
+    return $null
+}
+
 function Get-EvidenceFileIdentity {
     <#
     .SYNOPSIS
@@ -133,7 +154,7 @@ function Test-EvidenceShape {
         return [pscustomobject]@{ status = 'FAIL'; problems = @('no evidence report') }
     }
     $properties = @($Evidence.PSObject.Properties.Name)
-    foreach ($required in @('version', 'commit', 'mode', 'started_at', 'finished_at',
+    foreach ($required in @('version', 'commit', 'started_at', 'finished_at',
             'scenarios', 'passed', 'failed', 'blocked', 'exit_code', 'checks')) {
         if ($properties -notcontains $required) { $problems.Add("missing field: $required") }
     }
@@ -153,7 +174,9 @@ function Test-EvidenceShape {
     if ($started -ne [datetimeoffset]::MinValue -and $finished -ne [datetimeoffset]::MinValue -and $finished -lt $started) {
         $problems.Add('finished_at precedes started_at')
     }
-    if ($Evidence.mode -notin @('runtime', 'trust-only')) { $problems.Add("unknown mode: $($Evidence.mode)") }
+    if ($properties -contains 'mode' -and $Evidence.mode -notin @('runtime', 'trust-only')) {
+        $problems.Add("unknown mode: $($Evidence.mode)")
+    }
     $checks = @($Evidence.checks)
     if ($checks.Count -eq 0) { $problems.Add('checks is empty') }
     if ([int]$Evidence.scenarios -ne $checks.Count) {
@@ -163,7 +186,7 @@ function Test-EvidenceShape {
         $checkProperties = @($check.PSObject.Properties.Name)
         if ($checkProperties -notcontains 'name' -or -not $check.name) { $problems.Add('a check has no name') }
         if ($checkProperties -notcontains 'status' -or
-            $check.status -notin @('PASS', 'FAIL', 'BLOCKED', 'NOT TESTED', 'NOT APPLICABLE')) {
+            $check.status -notin @('PASS', 'FAIL', 'BLOCKED', 'NOT TESTED', 'NOT APPLICABLE', 'PARTIAL')) {
             $problems.Add("check '$($check.name)' has an invalid status '$($check.status)'")
         }
     }

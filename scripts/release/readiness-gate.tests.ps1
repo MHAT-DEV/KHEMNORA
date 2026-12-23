@@ -128,6 +128,13 @@ $duplicate.blocked = 0
 $duplicate.exit_code = 0
 Assert-Equal 'FAIL' (Test-EvidenceShape -Evidence $duplicate).status 'duplicate check names fail'
 Assert-Equal 'FAIL' (Test-EvidenceShape -Evidence $null).status 'a null report fails shape validation'
+$installerLike = New-ShapeFixture
+$installerLike.PSObject.Properties.Remove('mode')
+Assert-Equal 'PASS' (Test-EvidenceShape -Evidence $installerLike).status `
+    'an installer report without a mode still passes shape validation'
+$badMode = New-ShapeFixture
+$badMode.mode = 'pretend-runtime'
+Assert-Equal 'FAIL' (Test-EvidenceShape -Evidence $badMode).status 'an unknown mode fails shape validation'
 
 # --------------------------------------------------------- status resolution
 Assert-Equal 'PASS' (Resolve-EvidenceStatus -ProvenanceStatus 'PASS') 'matching complete evidence passes'
@@ -141,6 +148,15 @@ Assert-Equal 'PARTIAL' (Resolve-EvidenceStatus -ProvenanceStatus 'PASS' -Complet
     'the caller can request a partial status'
 Assert-Equal 'FAIL' (Resolve-EvidenceStatus -ProvenanceStatus 'FAIL') 'stale provenance stays FAIL'
 Assert-Equal 'BLOCKED' (Resolve-EvidenceStatus -ProvenanceStatus 'BLOCKED') 'blocked provenance stays BLOCKED'
+
+# --------------------------------------------------- manifest publication time
+$published = Get-ManifestPublishedTime -ManifestText '{"version":"0.4.20","pub_date":"2026-12-23T20:02:55Z"}'
+Assert-Equal '2026-12-23T20:02:55.0000000+00:00' $published.ToString('o') `
+    'an ISO pub_date keeps its exact UTC instant'
+Assert-Equal $null (Get-ManifestPublishedTime -ManifestText '{"version":"0.4.20"}') `
+    'a manifest without pub_date has no publication time'
+Assert-Equal $null (Get-ManifestPublishedTime -ManifestText '{"pub_date":"not a time"}') `
+    'an invalid pub_date is not a timestamp'
 
 if ($script:failures -gt 0) {
     Write-Host ("{0} assertion(s) failed" -f $script:failures)
