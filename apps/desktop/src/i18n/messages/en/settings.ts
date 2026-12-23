@@ -131,6 +131,9 @@ export const settings = {
   "settings.embedding.installing": "Embedding…",
   "settings.embedding.installed": "Model installed and vault embedded.",
   "settings.embedding.hint": "Download models with the CLI (`khem embeddings pull`) or choose a local GGUF file. Thai semantic search needs a multilingual model.",
+  "settings.embedding.capability": "Model capability",
+  "settings.embedding.multilingual": "Marked multilingual",
+  "settings.embedding.prefixes": "Instruction prefixes: query \"{query}\", document \"{document}\"",
 
   "settings.generation.title": "Local text generation",
   "settings.generation.description": "Run a GGUF text model on this computer through llama.cpp. The prompt and the output stay local.",

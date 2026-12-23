@@ -118,6 +118,212 @@ pub fn known_model(name: &str) -> Option<&'static ModelSpec> {
     })
 }
 
+/// What the local runtime can say about an embedding model before loading it.
+///
+/// This never downloads or changes a model. `compatible` is `null` when the
+/// file is absent or its architecture is not recognized, not an optimistic
+/// `true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingCapability {
+    pub model: String,
+    pub file: Option<String>,
+    pub installed: bool,
+    pub architecture: Option<String>,
+    /// `true`: recognized embedder. `false`: recognized generation model.
+    /// `null`: not installed or not recognized.
+    pub compatible: Option<bool>,
+    pub multilingual: bool,
+    pub query_prefix: String,
+    pub document_prefix: String,
+    pub dimensions: Option<usize>,
+    pub context_length: Option<u64>,
+    pub detail: String,
+    pub next_step: String,
+}
+
+/// Whether a GGUF architecture is usable as an embedder.
+///
+/// `Some(true)` is a known encoder, `Some(false)` a known generation model and
+/// `None` an architecture this build does not recognize.
+pub fn embedding_architecture(architecture: &str) -> Option<bool> {
+    let architecture = architecture.trim().to_ascii_lowercase();
+    const ENCODERS: &[&str] = &[
+        "bert",
+        "nomic-bert",
+        "jina-bert-v2",
+        "roberta",
+        "xlm-roberta",
+        "bge-m3",
+    ];
+    const DECODERS: &[&str] = &[
+        "llama",
+        "qwen2",
+        "qwen2vl",
+        "qwen2moe",
+        "qwen3",
+        "gemma",
+        "gemma2",
+        "gemma3",
+        "phi2",
+        "phi3",
+        "phi4",
+        "gpt2",
+        "gptneox",
+        "gptj",
+        "falcon",
+        "mpt",
+        "bloom",
+        "mistral",
+        "mixtral",
+        "deepseek2",
+        "command-r",
+        "cohere2",
+        "stablelm",
+        "starcoder",
+        "starcoder2",
+        "olmo",
+        "olmo2",
+        "granite",
+        "dbrx",
+        "jamba",
+        "mamba",
+        "rwkv",
+        "chatglm",
+        "baichuan",
+        "internlm2",
+        "minicpm",
+        "minicpm3",
+        "plamo",
+        "orion",
+        "xverse",
+        "exaone",
+        "grok",
+        "hunyuan",
+        "arctic",
+        "deci",
+    ];
+    if ENCODERS.contains(&architecture.as_str()) {
+        Some(true)
+    } else if DECODERS.contains(&architecture.as_str()) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Heuristic label for a model that may support cross-language retrieval.
+///
+/// It only says a model is *meant* to be multilingual. Actual Thai/English
+/// quality still has to be measured with real embeddings.
+pub fn multilingual_embedding(name: &str, architecture: Option<&str>) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("multilingual")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == "e5")
+        || architecture.is_some_and(|architecture| {
+            matches!(
+                architecture.trim().to_ascii_lowercase().as_str(),
+                "xlm-roberta"
+            )
+        })
+}
+
+/// Inspect the configured embedding model without loading its weights.
+pub fn embedding_capability(config: &Config) -> EmbeddingCapability {
+    let plan = EmbeddingPlan::resolve(config);
+    let installed = plan.model_path.as_ref().is_some_and(|path| path.is_file());
+    let file = plan
+        .model_path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let info = plan
+        .model_path
+        .as_deref()
+        .filter(|path| path.is_file())
+        .and_then(|path| crate::model_capability::read_gguf_info(path).ok());
+    let architecture = info.as_ref().and_then(|info| info.architecture.clone());
+    let compatible = if installed {
+        architecture.as_deref().and_then(embedding_architecture)
+    } else {
+        None
+    };
+    let multilingual = multilingual_embedding(&plan.model, architecture.as_deref());
+    let dimensions = info
+        .as_ref()
+        .and_then(|info| info.embedding_length)
+        .and_then(|value| usize::try_from(value).ok())
+        .or(plan.dimensions);
+    let context_length = info.as_ref().and_then(|info| info.context_length);
+    let (detail, next_step) = if !installed {
+        (
+            format!(
+                "No embedding model file is installed for `{}`; the vault uses lexical hashing.",
+                plan.model
+            ),
+            "Install a GGUF embedding model under the vault models directory, then select it \
+             with [embedding] model or `khem embeddings init`."
+                .to_string(),
+        )
+    } else if compatible == Some(false) {
+        (
+            format!(
+                "`{}` has architecture `{}`, which is a generation model, not an embedder. \
+                 Loading it as one can fail or crash.",
+                file.clone().unwrap_or_default(),
+                architecture.clone().unwrap_or_default()
+            ),
+            "Keep the current model and choose an encoder embedding model such as \
+             multilingual-e5-small."
+                .to_string(),
+        )
+    } else if compatible == Some(true) {
+        (
+            format!(
+                "Architecture `{}` is supported for embeddings at {} dimensions{}.",
+                architecture.clone().unwrap_or_default(),
+                dimensions
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                context_length
+                    .map(|value| format!(", context {value}"))
+                    .unwrap_or_default()
+            ),
+            if multilingual {
+                "Run `khem embeddings verify` and evaluate Thai↔English retrieval before \
+                 relying on it."
+                    .to_string()
+            } else {
+                "This model is not marked multilingual; cross-language retrieval may stay weak."
+                    .to_string()
+            },
+        )
+    } else {
+        (
+            "The model architecture could not be recognized from its GGUF metadata; \
+             compatibility is unknown."
+                .to_string(),
+            "Run `khem embeddings verify` before using it for important data.".to_string(),
+        )
+    };
+    EmbeddingCapability {
+        model: plan.model,
+        file,
+        installed,
+        architecture,
+        compatible,
+        multilingual,
+        query_prefix: plan.query_prefix,
+        document_prefix: plan.document_prefix,
+        dimensions,
+        context_length,
+        detail,
+        next_step,
+    }
+}
+
 /// Persisted embedding settings. Every field is optional so old configuration
 /// files keep parsing and the file stays small.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -817,5 +1023,84 @@ mod tests {
         let details = installed_model_details(&config, &plan);
         assert_eq!(details.len(), 2);
         assert!(details.iter().all(|model| model.bytes == 1));
+    }
+
+    fn write_gguf(path: &Path, architecture: &str, embedding_length: u32) {
+        fn push_string(bytes: &mut Vec<u8>, value: &str) {
+            bytes.extend((value.len() as u64).to_le_bytes());
+            bytes.extend(value.as_bytes());
+        }
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(2u64.to_le_bytes());
+        push_string(&mut bytes, "general.architecture");
+        bytes.extend(8u32.to_le_bytes());
+        push_string(&mut bytes, architecture);
+        push_string(&mut bytes, &format!("{architecture}.embedding_length"));
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend(embedding_length.to_le_bytes());
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn architecture_and_multilingual_classification_is_explicit() {
+        assert_eq!(embedding_architecture("bert"), Some(true));
+        assert_eq!(embedding_architecture("nomic-bert"), Some(true));
+        assert_eq!(embedding_architecture("llama"), Some(false));
+        assert_eq!(embedding_architecture("mystery-arch"), None);
+        assert!(multilingual_embedding(
+            "multilingual-e5-small",
+            Some("bert")
+        ));
+        assert!(!multilingual_embedding(
+            "nomic-embed-text-v1.5",
+            Some("nomic-bert")
+        ));
+    }
+
+    #[test]
+    fn capability_reports_a_missing_model_without_changing_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let capability = embedding_capability(&config);
+        assert!(!capability.installed);
+        assert_eq!(capability.compatible, None);
+        assert!(capability.next_step.contains("Install"));
+        assert!(
+            config.embedding.model.is_none(),
+            "inspection must not change the configuration"
+        );
+    }
+
+    #[test]
+    fn capability_refuses_a_generation_model_and_accepts_a_bert_embedder() {
+        let dir = tempfile::tempdir().unwrap();
+        let model_dir = dir.path().join("models");
+        fs::create_dir_all(&model_dir).unwrap();
+        let generation = model_dir.join("SmolLM2-135M-Instruct-Q4_K_M.gguf");
+        write_gguf(&generation, "llama", 576);
+        let mut config = config(dir.path());
+        config.embedding.provider = Some("neural".to_string());
+        config.embedding.model_path = Some(generation.to_string_lossy().into_owned());
+
+        let capability = embedding_capability(&config);
+        assert!(capability.installed);
+        assert_eq!(capability.compatible, Some(false));
+        assert!(capability.detail.contains("generation model"));
+        let loaded = EmbeddingPlan::resolve(&config).load();
+        assert_eq!(loaded.provider, EmbeddingProvider::Hashing);
+        assert!(loaded.fallback.unwrap().contains("generation model"));
+
+        let embedder = model_dir.join("multilingual-e5-small.gguf");
+        write_gguf(&embedder, "bert", 384);
+        config.embedding.model = None;
+        config.embedding.model_path = Some(embedder.to_string_lossy().into_owned());
+        let capability = embedding_capability(&config);
+        assert_eq!(capability.compatible, Some(true));
+        assert!(capability.multilingual);
+        assert_eq!(capability.dimensions, Some(384));
+        assert_eq!(capability.query_prefix, "query: ");
+        assert_eq!(capability.document_prefix, "passage: ");
     }
 }

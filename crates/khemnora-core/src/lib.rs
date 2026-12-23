@@ -103,6 +103,7 @@ pub use diagnostics::{
 };
 pub use embedding::{Embedder, HashingEmbedder};
 pub use embedding_model::{
+    embedding_architecture, embedding_capability, multilingual_embedding, EmbeddingCapability,
     EmbeddingConfig, EmbeddingPlan, EmbeddingProvider, InstalledModel, LoadedEmbedder, ModelSpec,
     KNOWN_MODELS, MODEL_DIR_ENV, MODEL_FILE_ENV,
 };
@@ -119,8 +120,8 @@ pub use generation::{
     CancelToken, GenerationConfig, GenerationFinish, GenerationOutcome, Utf8Stream,
 };
 pub use graph::{
-    normalize_entity_type, normalize_name, normalize_relation_type, ConnectionStep, EntityCluster,
-    MemoryConnection,
+    normalize_entity_type, normalize_name, normalize_relation_type, ConnectionStep, ConnectionVia,
+    EntityCluster, MemoryConnection,
 };
 pub use handoff::{HandoffEvidence, HandoffPackage, HandoffRequest};
 pub use indexing::{EmbeddingStatus, IndexReport, StoredEmbeddingModel};

@@ -704,6 +704,39 @@ export default function Settings() {
                           })}
                         </dd>
                       </dl>
+                      {embedding.capability ? (
+                        <div className="stack-tight">
+                          <p className="muted small">
+                            <Badge
+                              tone={
+                                embedding.capability.compatible === true
+                                  ? "good"
+                                  : embedding.capability.compatible === false
+                                    ? "bad"
+                                    : "neutral"
+                              }
+                            >
+                              {t("settings.embedding.capability")}
+                            </Badge>{" "}
+                            {embedding.capability.detail}
+                          </p>
+                          <p className="muted small">
+                            {embedding.capability.nextStep}
+                          </p>
+                          {embedding.capability.multilingual ? (
+                            <Badge tone="neutral">
+                              {t("settings.embedding.multilingual")}
+                            </Badge>
+                          ) : null}
+                          <p className="muted small">
+                            {t("settings.embedding.prefixes", {
+                              query: embedding.capability.queryPrefix || "none",
+                              document:
+                                embedding.capability.documentPrefix || "none",
+                            })}
+                          </p>
+                        </div>
+                      ) : null}
                       {embedding.fallback ? (
                         <p className="muted small">{embedding.fallback}</p>
                       ) : null}

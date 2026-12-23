@@ -172,6 +172,14 @@ export function MemoryCollectionSummary({
                             .map((id) => id.slice(0, 8))
                             .join(", ")})`
                         : ""}
+                      {row.explanation ? (
+                        <p className="muted small">{row.explanation}</p>
+                      ) : null}
+                      {row.sourceExcerpts?.map((excerpt) => (
+                        <p key={excerpt.sourceId} className="muted small">
+                          “{excerpt.excerpt}” ({excerpt.sourceId.slice(0, 8)})
+                        </p>
+                      ))}
                     </li>
                   ))}
                 </ul>

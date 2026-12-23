@@ -190,8 +190,32 @@ pub enum StatementSupport {
     Unsupported,
 }
 
-/// One summary sentence with its best source records.
+/// One claim split from a summary sentence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttributedClaim {
+    pub text: String,
+    pub support: StatementSupport,
+    pub source_ids: Vec<String>,
+    /// Weighted share of the claim's terms covered by the cited records.
+    pub coverage: f64,
+    pub matched_terms: Vec<String>,
+    /// Distinctive terms that no record contains.
+    pub unmatched_terms: Vec<String>,
+    /// True when no single record covered the claim and several were combined.
+    pub combined: bool,
+}
+
+/// Short span from one cited record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceExcerpt {
+    pub source_id: String,
+    pub excerpt: String,
+}
+
+/// One summary sentence with its best source records.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttributedStatement {
     pub text: String,
@@ -199,6 +223,29 @@ pub struct AttributedStatement {
     pub support: StatementSupport,
     /// Terms that were actually found in the cited records.
     pub matched_terms: Vec<String>,
+    /// Weighted share of the sentence's claim terms covered by the sources.
+    #[serde(default)]
+    pub coverage: f64,
+    /// Claim-level breakdown, so a combined sentence is visible as combined.
+    #[serde(default)]
+    pub claims: Vec<AttributedClaim>,
+    /// True when several records had to be combined to cover the sentence.
+    #[serde(default)]
+    pub combined_sources: bool,
+    /// True when the cited records make opposite claims; both sides are kept.
+    #[serde(default)]
+    pub conflicting_sources: bool,
+    /// True when a matching record is outside its valid time.
+    #[serde(default)]
+    pub outdated_source: bool,
+    #[serde(default)]
+    pub source_excerpts: Vec<SourceExcerpt>,
+    /// Distinctive sentence terms that no record contains.
+    #[serde(default)]
+    pub unmatched_terms: Vec<String>,
+    /// One-line, user-readable reason for this attribution.
+    #[serde(default)]
+    pub explanation: String,
 }
 
 /// Split prose into sentences, keeping Thai and CJK text that has no spaces.
@@ -228,64 +275,522 @@ const ATTRIBUTION_STOPWORDS: &[&str] = &[
     "from", "by", "with", "this", "that", "it", "as", "be", "been", "has", "have", "had",
 ];
 
-fn attribution_terms(text: &str) -> BTreeSet<String> {
-    candidate_terms(text)
-        .into_iter()
-        .filter(|term| {
-            !term.starts_with('~')
-                && term.chars().count() > 1
-                && !ATTRIBUTION_STOPWORDS.contains(&term.as_str())
+/// Folded word and character-bigram terms.
+///
+/// Combining marks stay inside the token, so a Thai word is not cut at its
+/// vowel or tone mark. Long non-ASCII runs also contribute bigrams, which makes
+/// two spellings of the same Thai phrase comparable without a dictionary.
+fn attribution_tokens(text: &str) -> BTreeSet<String> {
+    let folded = crate::knowledge::fold_for_match(text);
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut current = String::new();
+    for c in folded.chars() {
+        if c.is_alphanumeric() || c == '_' || crate::knowledge::is_combining_mark(c) {
+            current.push(c);
+        } else if !current.is_empty() {
+            out.insert(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.insert(current);
+    }
+    let extras: Vec<String> = out
+        .iter()
+        .filter(|term| term.chars().count() > 3 && !term.is_ascii())
+        .flat_map(|term| {
+            let chars: Vec<char> = term.chars().collect();
+            chars
+                .windows(2)
+                .map(|window| format!("~{}", window.iter().collect::<String>()))
+                .collect::<Vec<_>>()
         })
+        .collect();
+    out.extend(extras);
+    out
+}
+
+fn attribution_terms(text: &str) -> BTreeSet<String> {
+    attribution_tokens(text)
+        .into_iter()
+        .filter(|term| term.chars().count() > 1 && !ATTRIBUTION_STOPWORDS.contains(&term.as_str()))
         .collect()
+}
+
+/// Light, deterministic English folding. Thai and bigram terms are unchanged.
+fn canonical_term(term: &str) -> String {
+    if term.starts_with('~') || !term.is_ascii() {
+        return term.to_string();
+    }
+    let mut value = term.to_string();
+    if value.len() > 4 && value.ends_with("ies") {
+        value.truncate(value.len() - 3);
+        value.push('y');
+    } else if value.len() > 3 && value.ends_with('s') && !value.ends_with("ss") {
+        value.pop();
+    }
+    if value.len() > 5 && value.ends_with("ing") {
+        value.truncate(value.len() - 3);
+    } else if value.len() > 4 && value.ends_with("ed") {
+        value.truncate(value.len() - 2);
+    }
+    if value.len() > 3 && value.ends_with("ly") {
+        value.truncate(value.len() - 2);
+    }
+    let bytes = value.as_bytes();
+    if value.len() > 2
+        && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+        && bytes[bytes.len() - 1].is_ascii_alphabetic()
+    {
+        value.pop();
+    }
+    value
+}
+
+/// Canonical term -> one original spelling, for display.
+fn claim_terms(text: &str) -> BTreeMap<String, String> {
+    let mut terms = BTreeMap::new();
+    for term in attribution_terms(text) {
+        terms.entry(canonical_term(&term)).or_insert(term);
+    }
+    terms
+}
+
+fn is_distinctive(canonical: &str, df: &BTreeMap<String, usize>, source_count: usize) -> bool {
+    if source_count <= 1 {
+        return true;
+    }
+    df.get(canonical).copied().unwrap_or(0) * 2 <= source_count
+}
+
+/// IDf-like weight: a term shared by most records says little, and a term no
+/// record contains is weighted too so an invented fact lowers coverage.
+fn term_weight(canonical: &str, df: &BTreeMap<String, usize>, source_count: usize) -> f64 {
+    if source_count <= 1 {
+        return 1.0;
+    }
+    let df = df.get(canonical).copied().unwrap_or(0).max(1) as f64;
+    let idf = (1.0 + source_count as f64 / df).ln();
+    if df * 2.0 > source_count as f64 {
+        idf * 0.25
+    } else {
+        idf
+    }
+}
+
+/// Split a sentence into the claims a reader can check separately.
+fn split_claims(sentence: &str) -> Vec<String> {
+    let mut text = sentence.trim().to_string();
+    for separator in [
+        "; ",
+        " and ",
+        " but ",
+        " while ",
+        " whereas ",
+        " because ",
+        ", and ",
+        ", but ",
+    ] {
+        text = text.replace(separator, "\u{1f}");
+    }
+    text.split('\u{1f}')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// One source record prepared for attribution.
+struct AttributionSource {
+    id: String,
+    content: String,
+    terms: BTreeSet<String>,
+    numbers: BTreeSet<String>,
+    negated: bool,
+    outdated: bool,
+}
+
+fn attribution_source(memory: &Memory) -> AttributionSource {
+    let folded = crate::knowledge::fold_for_match(&memory.content);
+    let tokens: BTreeSet<String> = folded
+        .split(|c: char| !(c.is_alphanumeric() || crate::knowledge::is_combining_mark(c)))
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect();
+    let numbers: BTreeSet<String> = tokens
+        .iter()
+        .filter_map(|token| token.parse::<f64>().ok())
+        .map(|value| format!("{value}"))
+        .collect();
+    const NEGATIONS: &[&str] = &[
+        "not", "no", "never", "none", "cannot", "without", "isn", "aren", "doesn", "don", "didn",
+        "wasn", "weren",
+    ];
+    let negated = tokens
+        .iter()
+        .any(|token| NEGATIONS.contains(&token.as_str()))
+        || folded.contains("ไม่");
+    let outdated = memory
+        .valid_to
+        .as_deref()
+        .is_some_and(|to| to < crate::now_rfc3339().as_str())
+        || folded.contains("no longer")
+        || folded.contains("previously");
+    AttributionSource {
+        id: memory.id.clone(),
+        content: memory.content.clone(),
+        terms: attribution_terms(&memory.content)
+            .into_iter()
+            .map(|term| canonical_term(&term))
+            .collect(),
+        numbers,
+        negated,
+        outdated,
+    }
+}
+
+/// Do two cited records make opposite claims?
+///
+/// Shared vocabulary plus opposite polarity, or shared vocabulary plus
+/// different numbers, is a conflict signal. It is not a proof: the two sides
+/// are kept for review instead of picking a winner.
+fn sources_conflict(cited: &[&AttributionSource]) -> bool {
+    for (index, left) in cited.iter().enumerate() {
+        for right in &cited[index + 1..] {
+            let shared = left
+                .terms
+                .intersection(&right.terms)
+                .filter(|term| term.chars().count() > 2 && !term.starts_with('~'))
+                .count();
+            if shared >= 2 && left.negated != right.negated {
+                return true;
+            }
+            if shared >= 2
+                && !left.numbers.is_empty()
+                && !right.numbers.is_empty()
+                && left.numbers != right.numbers
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn source_excerpt(source: &AttributionSource, terms: &BTreeMap<String, String>) -> String {
+    let wanted: BTreeSet<String> = terms.keys().cloned().collect();
+    let best = sentences(&source.content)
+        .into_iter()
+        .max_by_key(|sentence| {
+            attribution_terms(sentence)
+                .into_iter()
+                .map(|term| canonical_term(&term))
+                .filter(|term| wanted.contains(term))
+                .count()
+        })
+        .unwrap_or_default();
+    crate::ai::truncate_chars(best.trim(), 160)
+}
+
+/// Attribute one claim to sources, with weighted, distinctive-term matching.
+fn attribute_claim(
+    text: &str,
+    sources: &[AttributionSource],
+    df: &BTreeMap<String, usize>,
+) -> AttributedClaim {
+    let terms = claim_terms(text);
+    let source_count = sources.len();
+    let total: f64 = terms
+        .keys()
+        .map(|term| term_weight(term, df, source_count))
+        .sum();
+    let mut scored: Vec<(String, f64, BTreeSet<String>)> = Vec::new();
+    for source in sources {
+        let matched: BTreeSet<String> = terms
+            .keys()
+            .filter(|term| source.terms.contains(*term))
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            continue;
+        }
+        let covered: f64 = matched
+            .iter()
+            .map(|term| term_weight(term, df, source_count))
+            .sum();
+        scored.push((
+            source.id.clone(),
+            if total > 0.0 { covered / total } else { 0.0 },
+            matched,
+        ));
+    }
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let best = scored.first().map(|row| row.1).unwrap_or(0.0);
+    let distinctive = scored.iter().any(|(_, _, matched)| {
+        matched
+            .iter()
+            .any(|term| is_distinctive(term, df, source_count))
+    });
+    let best_distinctive = scored.first().is_some_and(|(_, _, matched)| {
+        matched
+            .iter()
+            .any(|term| is_distinctive(term, df, source_count))
+    });
+    // A disagreement with the best-matching record is evidence worth showing
+    // even when the shared words alone are generic. Both sides are kept.
+    let conflicting_with_best = scored.first().and_then(|(best_id, _, _)| {
+        let best_profile = sources.iter().find(|source| &source.id == best_id)?;
+        scored.iter().skip(1).find_map(|(other_id, _, _)| {
+            let other = sources.iter().find(|source| &source.id == other_id)?;
+            sources_conflict(&[best_profile, other]).then(|| other_id.clone())
+        })
+    });
+    let mut source_ids: Vec<String> = Vec::new();
+    let mut support = StatementSupport::Unsupported;
+    let mut combined = false;
+    let mut coverage = best;
+    if source_count > 0 && (source_count == 1 || distinctive || conflicting_with_best.is_some()) {
+        if let Some(other) = &conflicting_with_best {
+            if best >= 0.4 {
+                support = StatementSupport::Partial;
+                source_ids = vec![scored[0].0.clone(), other.clone()];
+                source_ids.sort();
+                coverage = best;
+            }
+        }
+        if support == StatementSupport::Unsupported {
+            if best >= 0.75 && (source_count == 1 || best_distinctive) {
+                support = StatementSupport::Direct;
+                for (id, score, _) in &scored {
+                    if *score + 0.1 >= best && source_ids.len() < 3 {
+                        source_ids.push(id.clone());
+                    }
+                }
+            } else {
+                let mut covered: BTreeSet<String> = BTreeSet::new();
+                for (id, _, matched) in &scored {
+                    if matched.is_subset(&covered) {
+                        continue;
+                    }
+                    source_ids.push(id.clone());
+                    covered.extend(matched.iter().cloned());
+                    let union: f64 = covered
+                        .iter()
+                        .map(|term| term_weight(term, df, source_count))
+                        .sum();
+                    if total > 0.0 && union / total >= 0.75 {
+                        break;
+                    }
+                    if source_ids.len() >= 3 {
+                        break;
+                    }
+                }
+                let union: f64 = covered
+                    .iter()
+                    .map(|term| term_weight(term, df, source_count))
+                    .sum();
+                coverage = if total > 0.0 { union / total } else { 0.0 };
+                let union_distinctive = covered
+                    .iter()
+                    .any(|term| is_distinctive(term, df, source_count));
+                if source_ids.len() > 1 && coverage >= 0.75 && union_distinctive {
+                    support = StatementSupport::Partial;
+                    combined = true;
+                } else if best >= 0.4 && (source_count == 1 || best_distinctive) {
+                    support = StatementSupport::Partial;
+                    source_ids = scored
+                        .iter()
+                        .filter(|row| row.1 >= 0.4)
+                        .take(3)
+                        .map(|row| row.0.clone())
+                        .collect();
+                    coverage = best;
+                } else {
+                    source_ids.clear();
+                    coverage = 0.0;
+                }
+            }
+        }
+    }
+    let cited: BTreeSet<&str> = source_ids.iter().map(String::as_str).collect();
+    let mut matched_terms: Vec<String> = scored
+        .iter()
+        .filter(|row| cited.contains(row.0.as_str()))
+        .flat_map(|row| row.2.iter().filter_map(|term| terms.get(term).cloned()))
+        .collect();
+    matched_terms.sort();
+    matched_terms.dedup();
+    let all_matched: BTreeSet<String> = scored
+        .iter()
+        .flat_map(|row| row.2.iter().cloned())
+        .collect();
+    let mut unmatched_terms: Vec<String> = terms
+        .iter()
+        .filter(|(term, _)| !all_matched.contains(*term))
+        .map(|(_, original)| original.clone())
+        .collect();
+    unmatched_terms.sort();
+    unmatched_terms.dedup();
+    unmatched_terms.truncate(8);
+    if support == StatementSupport::Direct
+        && terms
+            .iter()
+            .any(|(term, _)| !all_matched.contains(term) && is_distinctive(term, df, source_count))
+    {
+        // A word no record contains means part of the sentence is the model's
+        // own addition; that cannot stay a direct citation.
+        support = StatementSupport::Partial;
+    }
+    AttributedClaim {
+        text: text.to_string(),
+        support,
+        source_ids,
+        coverage,
+        matched_terms,
+        unmatched_terms,
+        combined,
+    }
 }
 
 /// Map each summary sentence to the source records whose terms it uses.
 ///
 /// This is a vocabulary check, not factual verification: a sentence can reuse
-/// words and still be wrong. `Unsupported` means the opposite is certain: no
-/// source supports the wording, so it must not be shown as sourced.
+/// words and still be wrong. It works per claim: a sentence assembled from
+/// several records is reported as partial and combined, generic shared words
+/// alone never attribute a source, and conflicting or outdated records are
+/// flagged with both sides kept.
 pub fn attribute_summary(summary: &str, sources: &[Memory]) -> Vec<AttributedStatement> {
-    let source_terms: Vec<(String, BTreeSet<String>)> = sources
-        .iter()
-        .map(|memory| (memory.id.clone(), attribution_terms(&memory.content)))
-        .collect();
+    let profiles: Vec<AttributionSource> = sources.iter().map(attribution_source).collect();
+    let mut df: BTreeMap<String, usize> = BTreeMap::new();
+    for profile in &profiles {
+        for term in &profile.terms {
+            *df.entry(term.clone()).or_insert(0) += 1;
+        }
+    }
     let mut out = Vec::new();
     for sentence in sentences(summary) {
-        let terms = attribution_terms(&sentence);
-        let mut scored: Vec<(String, f64, Vec<String>)> = Vec::new();
-        for (id, stored) in &source_terms {
-            let matched: Vec<String> = terms.intersection(stored).cloned().collect();
-            if matched.is_empty() {
-                continue;
+        let claims: Vec<AttributedClaim> = split_claims(&sentence)
+            .iter()
+            .map(|claim| attribute_claim(claim, &profiles, &df))
+            .collect();
+        let mut source_ids: Vec<String> = Vec::new();
+        for claim in &claims {
+            for id in &claim.source_ids {
+                if !source_ids.contains(id) && source_ids.len() < 5 {
+                    source_ids.push(id.clone());
+                }
             }
-            let coverage = matched.len() as f64 / terms.len().max(1) as f64;
-            scored.push((id.clone(), coverage, matched));
         }
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let best = scored.first().map(|row| row.1).unwrap_or(0.0);
-        let support = if best >= 0.75 {
+        let cited: Vec<&AttributionSource> = profiles
+            .iter()
+            .filter(|profile| source_ids.contains(&profile.id))
+            .collect();
+        let conflicting_sources = sources_conflict(&cited);
+        let outdated_source = cited.iter().any(|profile| profile.outdated);
+        let combined_sources = claims.iter().any(|claim| claim.combined);
+        let mut support = if !claims.is_empty()
+            && claims
+                .iter()
+                .all(|claim| claim.support == StatementSupport::Direct)
+        {
             StatementSupport::Direct
-        } else if best >= 0.4 {
+        } else if claims.iter().any(|claim| !claim.source_ids.is_empty()) {
             StatementSupport::Partial
         } else {
             StatementSupport::Unsupported
         };
-        let chosen: Vec<&(String, f64, Vec<String>)> = scored
+        if support == StatementSupport::Direct
+            && (conflicting_sources
+                || (outdated_source && cited.iter().all(|profile| profile.outdated)))
+        {
+            support = StatementSupport::Partial;
+        }
+        let coverage = if claims.is_empty() {
+            0.0
+        } else {
+            claims.iter().map(|claim| claim.coverage).sum::<f64>() / claims.len() as f64
+        };
+        let mut matched_terms: Vec<String> = claims
             .iter()
-            .filter(|row| row.1 + 0.05 >= best && row.1 >= 0.4)
-            .take(3)
-            .collect();
-        let mut matched_terms: Vec<String> = chosen
-            .iter()
-            .flat_map(|row| row.2.iter().cloned())
+            .flat_map(|claim| claim.matched_terms.iter().cloned())
             .collect();
         matched_terms.sort();
         matched_terms.dedup();
+        matched_terms.truncate(8);
+        let mut unmatched_terms: Vec<String> = claims
+            .iter()
+            .flat_map(|claim| claim.unmatched_terms.iter().cloned())
+            .collect();
+        unmatched_terms.sort();
+        unmatched_terms.dedup();
+        unmatched_terms.truncate(8);
+        let mut explanation = if sources.is_empty() {
+            "Unsupported: no source records were provided.".to_string()
+        } else if support == StatementSupport::Unsupported {
+            format!(
+                "Unsupported: no distinctive term of this sentence occurs in the {} \
+                 source record(s); shared generic words are not evidence.",
+                sources.len()
+            )
+        } else if conflicting_sources {
+            "Records disagree on this statement (opposite polarity or different numbers); \
+             both sides are cited and it is not verified."
+                .to_string()
+        } else if combined_sources {
+            format!(
+                "Partly sourced: the sentence combines claims from {} records; \
+                 no single record covers it.",
+                source_ids.len()
+            )
+        } else if outdated_source {
+            "Partly sourced: the matching record is outside its valid time; treat it \
+             as historical, not current."
+                .to_string()
+        } else if support == StatementSupport::Direct {
+            format!(
+                "Sourced: {:.0}% of weighted claim terms occur in {}.",
+                coverage * 100.0,
+                source_ids.join(", ")
+            )
+        } else {
+            format!(
+                "Partly sourced: {:.0}% of weighted claim terms occur in the cited records.",
+                coverage * 100.0
+            )
+        };
+        if !unmatched_terms.is_empty() {
+            explanation.push_str(&format!(
+                " Unmatched terms: {}.",
+                unmatched_terms.join(", ")
+            ));
+        }
+        let sentence_terms = claim_terms(&sentence);
+        let source_excerpts: Vec<SourceExcerpt> = cited
+            .iter()
+            .filter_map(|profile| {
+                let excerpt = source_excerpt(profile, &sentence_terms);
+                if excerpt.is_empty() {
+                    None
+                } else {
+                    Some(SourceExcerpt {
+                        source_id: profile.id.clone(),
+                        excerpt,
+                    })
+                }
+            })
+            .collect();
         out.push(AttributedStatement {
             text: sentence,
-            source_ids: chosen.iter().map(|row| row.0.clone()).collect(),
+            source_ids,
             support,
-            matched_terms: matched_terms.into_iter().take(8).collect(),
+            matched_terms,
+            coverage,
+            claims,
+            combined_sources,
+            conflicting_sources,
+            outdated_source,
+            source_excerpts,
+            unmatched_terms,
+            explanation,
         });
     }
     out
@@ -381,5 +886,110 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].support, StatementSupport::Partial);
         assert_eq!(rows[0].source_ids, vec!["mem_a"]);
+    }
+
+    #[test]
+    fn generic_shared_vocabulary_alone_never_attributes_a_source() {
+        let sources = vec![
+            memory("mem_a", "The system uses data for backups."),
+            memory("mem_b", "The system uses data for billing."),
+        ];
+        let rows = attribute_summary("The system uses data.", &sources);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].support, StatementSupport::Unsupported);
+        assert!(rows[0].source_ids.is_empty(), "{:?}", rows[0]);
+        assert!(rows[0].explanation.contains("generic"));
+    }
+
+    #[test]
+    fn contradictory_sources_are_both_kept_and_not_called_verified() {
+        let sources = vec![
+            memory("mem_a", "The deploy window is Friday."),
+            memory("mem_b", "The deploy window is not Friday."),
+        ];
+        let rows = attribute_summary("The deploy window is Friday.", &sources);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].support, StatementSupport::Partial);
+        assert!(rows[0].conflicting_sources);
+        assert_eq!(rows[0].source_ids.len(), 2, "{:?}", rows[0]);
+    }
+
+    #[test]
+    fn numeric_disagreement_is_a_conflict_not_a_winner() {
+        let sources = vec![
+            memory("mem_a", "The API limit is 100 requests."),
+            memory("mem_b", "The API limit is 200 requests."),
+        ];
+        let rows = attribute_summary("The API limit is 100 requests.", &sources);
+        assert_eq!(rows[0].support, StatementSupport::Partial);
+        assert!(rows[0].conflicting_sources);
+        assert_eq!(rows[0].source_ids.len(), 2);
+    }
+
+    #[test]
+    fn a_combined_sentence_names_more_than_one_source() {
+        let sources = vec![
+            memory("mem_a", "The release train departs Friday."),
+            memory("mem_b", "The release train leaves from platform four."),
+        ];
+        let rows = attribute_summary(
+            "The release train departs Friday from platform four.",
+            &sources,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].support, StatementSupport::Partial);
+        assert!(rows[0].combined_sources, "{:?}", rows[0]);
+        assert_eq!(rows[0].source_ids.len(), 2);
+        assert!(!rows[0].source_excerpts.is_empty());
+    }
+
+    #[test]
+    fn an_invented_fact_downgrades_an_otherwise_matching_sentence() {
+        let sources = vec![memory(
+            "mem_a",
+            "The release train departs Friday from platform four.",
+        )];
+        let rows = attribute_summary(
+            "The release train departs Friday from platform nine.",
+            &sources,
+        );
+        assert_eq!(rows[0].support, StatementSupport::Partial);
+        assert!(rows[0].unmatched_terms.contains(&"nine".to_string()));
+    }
+
+    #[test]
+    fn thai_and_english_paraphrases_are_not_falsely_attributed() {
+        let thai = vec![memory("mem_th", "รถไฟออกจากสถานีในวันศุกร์")];
+        let english_summary = attribute_summary("The train departs on Friday.", &thai);
+        assert_eq!(english_summary[0].support, StatementSupport::Unsupported);
+        assert!(english_summary[0].source_ids.is_empty());
+
+        let english = vec![memory("mem_en", "The train departs on Friday.")];
+        let thai_summary = attribute_summary("รถไฟออกจากสถานีในวันศุกร์", &english);
+        assert_eq!(thai_summary[0].support, StatementSupport::Unsupported);
+        assert!(thai_summary[0].source_ids.is_empty());
+    }
+
+    #[test]
+    fn thai_punctuation_and_spacing_do_not_break_matching() {
+        let sources = vec![memory("mem_th", "รถไฟออกจากสถานีในวันศุกร์")];
+        let rows = attribute_summary("รถไฟออกจากสถานีฯ ในวันศุกร์", &sources);
+        assert_ne!(
+            rows[0].support,
+            StatementSupport::Unsupported,
+            "{:?}",
+            rows[0]
+        );
+        assert_eq!(rows[0].source_ids, vec!["mem_th"]);
+    }
+
+    #[test]
+    fn an_outdated_source_is_flagged_as_historical() {
+        let mut stale = memory("mem_old", "The server is in Bangkok.");
+        stale.valid_to = Some("2020-01-01T00:00:00Z".to_string());
+        let rows = attribute_summary("The server is in Bangkok.", &[stale]);
+        assert_eq!(rows[0].source_ids, vec!["mem_old"]);
+        assert!(rows[0].outdated_source);
+        assert_eq!(rows[0].support, StatementSupport::Partial);
     }
 }

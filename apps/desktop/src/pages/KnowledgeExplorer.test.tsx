@@ -86,7 +86,13 @@ beforeEach(() => {
     bounded: false,
     classified: 1,
     offset: 0,
-      digest: { topic: "release train", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false },
+    scanLimit: 1000,
+    available: 3,
+    omitted: 0,
+    nextOffset: null,
+    snapshot: "explorer-snapshot",
+    changed: false,
+    digest: { topic: "release train", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false },
   });
   apiMock.graphConnection.mockResolvedValue({
     found: true,

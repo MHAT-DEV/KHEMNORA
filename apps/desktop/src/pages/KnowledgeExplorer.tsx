@@ -6,7 +6,7 @@ import type {
   GraphNeighborhood,
   Memory,
   MemoryConnection,
-  RelatedKnowledge,
+  RelatedKnowledgeReport,
 } from "../types";
 import { Badge, Button, Card, EmptyState, ErrorBanner, Loading } from "../components/ui";
 import { RelatedKnowledgeList } from "../components/RelatedKnowledgeList";
@@ -33,10 +33,13 @@ export default function KnowledgeExplorer({
   const [neighborhood, setNeighborhood] = useState<GraphNeighborhood | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [selectedMemory, setSelectedMemory] = useState<Memory | null>(null);
-  const [related, setRelated] = useState<RelatedKnowledge[] | null>(null);
+  const [related, setRelated] = useState<RelatedKnowledgeReport | null>(null);
   const [relatedBusy, setRelatedBusy] = useState(false);
+  const [relatedChanged, setRelatedChanged] = useState(false);
   const [connection, setConnection] = useState<MemoryConnection | null>(null);
   const [connectionFor, setConnectionFor] = useState<string | null>(null);
+  const [entityExhausted, setEntityExhausted] = useState(false);
+  const [isolatedExhausted, setIsolatedExhausted] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -45,6 +48,7 @@ export default function KnowledgeExplorer({
         if (!live) return;
         setClusters(nextClusters);
         setIsolated(nextIsolated);
+        setIsolatedExhausted(nextIsolated.length < 100);
       })
       .catch((cause) => {
         if (live) setError(String(cause));
@@ -73,6 +77,7 @@ export default function KnowledgeExplorer({
       .then(([memories, graph]) => {
         if (!live) return;
         setEntityMemories(memories);
+        setEntityExhausted(memories.length < 50);
         setNeighborhood(graph);
       })
       .catch((cause) => {
@@ -91,12 +96,13 @@ export default function KnowledgeExplorer({
     let live = true;
     setRelatedBusy(true);
     setRelated(null);
+    setRelatedChanged(false);
     setConnection(null);
     setConnectionFor(null);
     api
       .qualityRelatedMemories(selectedMemory.id, 10, 0)
       .then((report) => {
-        if (live) setRelated(report.rows);
+        if (live) setRelated(report);
       })
       .catch((cause) => {
         if (live) setError(String(cause));
@@ -122,6 +128,57 @@ export default function KnowledgeExplorer({
       setError(String(cause));
     } finally {
       setMemoryBusy(false);
+    }
+  }
+
+  async function loadMoreRelated(): Promise<void> {
+    if (!selectedMemory || !related) return;
+    setRelatedBusy(true);
+    setError(null);
+    try {
+      const next = await api.qualityRelatedMemories(
+        selectedMemory.id,
+        10,
+        related.nextOffset ?? related.rows.length,
+        related.snapshot,
+      );
+      if (next.changed) {
+        setRelated(await api.qualityRelatedMemories(selectedMemory.id, 10, 0));
+        setRelatedChanged(true);
+      } else {
+        setRelated({ ...next, rows: [...related.rows, ...next.rows] });
+        setRelatedChanged(false);
+      }
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setRelatedBusy(false);
+    }
+  }
+
+  async function loadMoreEntityMemories(): Promise<void> {
+    if (!selectedEntityId) return;
+    try {
+      const next = await api.entityMemories(
+        selectedEntityId,
+        50,
+        entityMemories.length,
+      );
+      setEntityMemories((current) => [...current, ...next]);
+      setEntityExhausted(next.length < 50);
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
+  async function loadMoreIsolated(): Promise<void> {
+    if (!isolated) return;
+    try {
+      const next = await api.isolatedMemories(100, isolated.length);
+      setIsolated((current) => [...(current ?? []), ...next]);
+      setIsolatedExhausted(next.length < 100);
+    } catch (cause) {
+      setError(String(cause));
     }
   }
 
@@ -222,6 +279,11 @@ export default function KnowledgeExplorer({
                 ))}
               </ul>
             )}
+            {entityMemories.length > 0 && !entityExhausted ? (
+              <Button variant="ghost" onClick={() => void loadMoreEntityMemories()}>
+                {t("explorer.showMoreMemories")}
+              </Button>
+            ) : null}
           </section>
         ) : (
           <p className="muted small">{t("explorer.selectEntity")}</p>
@@ -235,9 +297,12 @@ export default function KnowledgeExplorer({
             {relatedBusy ? <Loading label={t("quality.relatedLoading")} /> : null}
             {related ? (
               <>
-                <RelatedKnowledgeList rows={related} onOpenMemory={onOpenMemory} />
+                <RelatedKnowledgeList
+                  rows={related.rows}
+                  onOpenMemory={onOpenMemory}
+                />
                 <div className="row-actions">
-                  {related.slice(0, 8).map((row) => (
+                  {related.rows.slice(0, 8).map((row) => (
                     <Button
                       key={`why-${row.memoryId}`}
                       variant="ghost"
@@ -248,6 +313,31 @@ export default function KnowledgeExplorer({
                     </Button>
                   ))}
                 </div>
+                {related.bounded ? (
+                  <p className="muted small">
+                    {t("quality.relatedBounded", {
+                      scanned: String(related.scanned),
+                    })}{" "}
+                    {t("quality.relatedCoverage", {
+                      scanned: String(related.scanned),
+                      available: String(related.available ?? related.scanned),
+                      omitted: String(related.omitted ?? 0),
+                      limit: String(related.scanLimit ?? related.scanned),
+                    })}
+                  </p>
+                ) : null}
+                {relatedChanged ? (
+                  <p className="muted small">{t("quality.relatedChanged")}</p>
+                ) : null}
+                {(related.nextOffset ?? null) !== null ? (
+                  <Button
+                    variant="ghost"
+                    disabled={relatedBusy}
+                    onClick={() => void loadMoreRelated()}
+                  >
+                    {t("quality.showMoreRelated")}
+                  </Button>
+                ) : null}
               </>
             ) : null}
             {connection && connectionFor ? (
@@ -265,6 +355,9 @@ export default function KnowledgeExplorer({
                             : t("explorer.entity")}
                         </Badge>{" "}
                         {step.label}
+                        {step.via ? (
+                          <span className="muted small"> — {step.via.detail}</span>
+                        ) : null}
                       </li>
                     ))}
                   </ol>
@@ -280,6 +373,11 @@ export default function KnowledgeExplorer({
                 {connection.bounded ? (
                   <p className="muted small">{t("explorer.connectionBounded")}</p>
                 ) : null}
+                {(connection.notes ?? []).map((note) => (
+                  <p key={note} className="muted small">
+                    {note}
+                  </p>
+                ))}
               </div>
             ) : null}
           </section>
@@ -294,7 +392,7 @@ export default function KnowledgeExplorer({
             <p className="muted small">{t("explorer.noIsolated")}</p>
           ) : (
             <ul className="list">
-              {isolated.slice(0, 50).map((memory) => (
+              {isolated.map((memory) => (
                 <li key={memory.id}>
                   <div className="row-actions">
                     <Badge tone="neutral">{memory.kind}</Badge>
@@ -310,6 +408,11 @@ export default function KnowledgeExplorer({
               ))}
             </ul>
           )}
+          {isolated && isolated.length > 0 && !isolatedExhausted ? (
+            <Button variant="ghost" onClick={() => void loadMoreIsolated()}>
+              {t("explorer.showMoreMemories")}
+            </Button>
+          ) : null}
         </section>
       </div>
     </Card>

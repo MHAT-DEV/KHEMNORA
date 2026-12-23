@@ -29,8 +29,13 @@ pub fn graph_connection(
 pub fn isolated_memories(
     vault: State<'_, AppState>,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<Vec<Memory>, String> {
-    vault.with_vault(|state| state.store.isolated_memories(limit.unwrap_or(100)))
+    vault.with_vault(|state| {
+        state
+            .store
+            .isolated_memories_page(limit.unwrap_or(100), offset.unwrap_or(0))
+    })
 }
 
 /// Entities ordered by how many active memories they connect.
@@ -48,8 +53,13 @@ pub fn entity_memories(
     vault: State<'_, AppState>,
     entity_id: String,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<Vec<Memory>, String> {
-    vault.with_vault(|state| state.store.entity_memories(&entity_id, limit.unwrap_or(50)))
+    vault.with_vault(|state| {
+        state
+            .store
+            .entity_memories_page(&entity_id, limit.unwrap_or(50), offset.unwrap_or(0))
+    })
 }
 
 /// Map each sentence of a model summary to the source records it uses.

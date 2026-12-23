@@ -4,6 +4,80 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.15] - 2026-12-23
+
+Internal development milestone: knowledge-explorer validation, bounded-scan
+transparency, claim-level evidence attribution and local-model capability
+diagnostics. No schema change (stays v13). Not a public release.
+
+### Added
+
+- Memory connection paths now traverse entity-to-entity relationships and
+  memory links in addition to shared entities. Every step names the stored edge
+  (`memory_entity`, `entity_relationship` or `memory_link`) with relationship
+  id, type, direction, confidence, source memory and validity. Malformed rows
+  are skipped and counted in `notes`; depth and node limits are echoed.
+- Entity-memory and isolated-memory lists have deterministic offset paging.
+- Related-knowledge pages report scan limit, available and omitted memories,
+  next offset and a ranked-list snapshot. A changed snapshot is flagged so the
+  UI restarts paging instead of appending a shifted page.
+- Claim-level summary attribution: Thai-aware tokenization that keeps combining
+  marks, light English folding, IDF-like term weights, per-claim source
+  coverage, combined-source detection, conflict and outdated-source flags,
+  source excerpts, unmatched terms and a readable explanation.
+- GGUF metadata inspection without loading weights, `khem embeddings capability`,
+  and a Desktop embedding capability panel: architecture,
+  prefixes, dimensions, context and multilingual suitability. The embedding
+  runtime refuses a recognized generation architecture before llama.cpp loads
+  it and falls back to lexical hashing.
+- `graph_query` in MCP accepts `from_memory_id`/`to_memory_id` for a read-only
+  connection search; `khem knowledge connection` exposes the same search.
+- Structured-output failure classification (empty, malformed, truncated,
+  unsupported, timeout, runtime, cancelled) and a real-model E5 evaluation
+  fixture that reports BLOCKED when no model is installed.
+
+### Changed
+
+- Related-knowledge paging uses a total ranking order and a snapshot; the
+  Explorer and memory detail show coverage and reload on a changed vault.
+- The Knowledge Explorer shows the evidence line for every connection step and
+  pages entity memories, isolated memories and related knowledge.
+
+### Verified
+
+- Rust workspace: 788 passed, 0 failed, 28 ignored across 61 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 195 passed in 40 files; TypeScript and the production build pass.
+- Related knowledge at 1,000 memories: 84 ms over 1,000 scanned records
+  (baseline 85 ms). At 10,000 memories: 80 ms with 1,000 scanned records,
+  `bounded = true` and 9,000 omitted (baseline 84 ms). Cost does not grow with
+  the whole vault.
+- Packaged desktop UI Automation against the 0.4.15 release executable: 33
+  checks passed. Explorer entity/related paging, connection evidence, forward
+  entity-relationship traversal with its source memory, disconnected search,
+  empty related state, memory navigation, light/dark brightness change and a
+  narrow layout were driven. Supersession undo was driven through the
+  confirmation dialog: cancel kept it, confirm removed the link and decision,
+  and the memories, revisions, sources, database and audit chain verified
+  unchanged afterwards.
+- Multilingual E5 real-model validation: **BLOCKED**, no multilingual E5 GGUF is
+  installed on this machine. Capability detection and the evaluation fixture are
+  in place; no E5 result is claimed.
+- Existing-vault compatibility: a copy of the real 0.4.14 vault (schema v13)
+  opened with the 0.4.15 CLI. It reported 7 memories, 7 revisions and 110 audit
+  entries; `vault verify` returned `database_ok = true` and `audit_ok = true`.
+- No schema change: the vault stays at v13 and no memory, revision, source,
+  link or audit row was migrated or rewritten.
+- Real local embedding check with the installed English-first nomic model:
+  metadata reported `nomic-bert`, 768 dimensions, context 2048, E5/Nomic
+  prefixes resolved correctly and `multilingual = false`; inference verification
+  encoded English, Thai and empty input at 768 dimensions in 272 ms.
+- Real local generation check with `SmolLM2-135M-Instruct-Q4_K_M`: structured
+  output was 0/5 JSON probes. Instruction following and summarization were 1/2,
+  and text generation, memory enrichment, structured extraction and knowledge
+  comparison were 0 probes passed. The model is not described as suitable for
+  structured output.
+
 ## [0.4.14] - 2026-12-23
 
 Internal development milestone: knowledge-graph intelligence, relationship

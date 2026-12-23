@@ -161,6 +161,28 @@ impl NeuralEmbedder {
                 path.display()
             )));
         }
+        // Check the GGUF metadata before loading weights: a generation model
+        // used as an embedder can fail or crash inside llama.cpp.
+        if let Ok(info) = crate::model_capability::read_gguf_info(path) {
+            if let Some(architecture) = info.architecture.as_deref() {
+                if crate::embedding_model::embedding_architecture(architecture) == Some(false) {
+                    return Err(KhemnoraError::Unsupported(format!(
+                        "model architecture `{architecture}` is a generation model, \
+                         not an embedding model"
+                    )));
+                }
+            }
+            if let (Some(expected), Some(actual)) =
+                (config.expected_dimensions, info.embedding_length)
+            {
+                if actual != expected as u64 {
+                    return Err(KhemnoraError::Provider(format!(
+                        "embedding model metadata says {actual} dimensions, \
+                         configuration expects {expected}"
+                    )));
+                }
+            }
+        }
         let backend = backend()?;
         silence_llama_logs();
 

@@ -123,6 +123,82 @@ pub(crate) struct JsonReply {
     /// Provider calls used to obtain this reply: 1, or 2 after a corrective
     /// retry. Reported so a weak result is visible, not smoothed over.
     pub attempts: u32,
+    /// True when prose outside the object was ignored.
+    pub ignored_text: bool,
+}
+
+/// How a structured reply failed, for diagnostics and user-facing messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StructuredOutputFailure {
+    /// The model returned nothing.
+    Empty,
+    /// Text was returned but no usable JSON object could be read.
+    Malformed,
+    /// An object was started but never closed, and repair could not finish it.
+    Truncated,
+    /// The model or runtime does not support structured generation.
+    Unsupported,
+    /// The provider did not answer in time.
+    Timeout,
+    /// The provider failed for another reason.
+    Runtime,
+    /// The caller cancelled the request.
+    Cancelled,
+}
+
+impl StructuredOutputFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Malformed => "malformed",
+            Self::Truncated => "truncated",
+            Self::Unsupported => "unsupported",
+            Self::Timeout => "timeout",
+            Self::Runtime => "runtime",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Classify a raw reply: `None` means it can be read as a JSON object.
+pub fn classify_structured_reply(reply: &str) -> Option<StructuredOutputFailure> {
+    match try_json_reply(reply) {
+        Ok(_) => None,
+        Err(JsonProblem::Empty) => Some(StructuredOutputFailure::Empty),
+        Err(JsonProblem::NoObject) => Some(StructuredOutputFailure::Malformed),
+        Err(JsonProblem::Unterminated) => Some(StructuredOutputFailure::Truncated),
+        Err(JsonProblem::Invalid(_)) => Some(StructuredOutputFailure::Malformed),
+    }
+}
+
+/// Classify an error from a structured-generation call.
+pub fn classify_structured_error(error: &KhemnoraError) -> StructuredOutputFailure {
+    match error {
+        KhemnoraError::Cancelled(_) => StructuredOutputFailure::Cancelled,
+        KhemnoraError::Unsupported(_) | KhemnoraError::Config(_) => {
+            StructuredOutputFailure::Unsupported
+        }
+        KhemnoraError::NotFound(_) => StructuredOutputFailure::Runtime,
+        KhemnoraError::Provider(message) => {
+            let lower = message.to_lowercase();
+            if lower.contains("timeout") || lower.contains("timed out") {
+                StructuredOutputFailure::Timeout
+            } else if lower.contains("empty response") {
+                StructuredOutputFailure::Empty
+            } else if lower.contains("unterminated") {
+                StructuredOutputFailure::Truncated
+            } else if lower.contains("json")
+                || lower.contains("pair relation")
+                || lower.contains("confidence")
+            {
+                StructuredOutputFailure::Malformed
+            } else {
+                StructuredOutputFailure::Runtime
+            }
+        }
+        _ => StructuredOutputFailure::Runtime,
+    }
 }
 
 impl JsonReply {
@@ -138,6 +214,8 @@ impl JsonReply {
 /// Why a model reply could not be read as a JSON object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JsonProblem {
+    /// The reply is blank.
+    Empty,
     /// There is no `{` in the reply at all.
     NoObject,
     /// An object started but never closed, and the structural repair failed.
@@ -149,6 +227,7 @@ enum JsonProblem {
 impl JsonProblem {
     fn message(&self) -> String {
         match self {
+            Self::Empty => "model returned an empty response".to_string(),
             Self::NoObject => "model response did not contain a JSON object".to_string(),
             Self::Unterminated => {
                 "model response contained an unterminated JSON object".to_string()
@@ -279,6 +358,9 @@ fn remove_trailing_commas(text: &str) -> (String, bool) {
 }
 
 fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
+    if reply.trim().is_empty() {
+        return Err(JsonProblem::Empty);
+    }
     let start = reply.find('{').ok_or(JsonProblem::NoObject)?;
     let tail = &reply[start..];
     let Some(length) = balanced_object_len(tail) else {
@@ -289,16 +371,19 @@ fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
                 value,
                 repairs: vec!["closed a truncated JSON object"],
                 attempts: 1,
+                ignored_text: start > 0,
             }),
             Err(_) => Err(JsonProblem::Unterminated),
         };
     };
     let slice = &tail[..length];
+    let trailing_text = !tail[length..].trim().is_empty();
     match serde_json::from_str(slice) {
         Ok(value) => Ok(JsonReply {
             value,
             repairs: Vec::new(),
             attempts: 1,
+            ignored_text: start > 0 || trailing_text,
         }),
         Err(original) => {
             let (cleaned, changed) = remove_trailing_commas(slice);
@@ -308,6 +393,7 @@ fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
                         value,
                         repairs: vec!["removed a trailing comma"],
                         attempts: 1,
+                        ignored_text: start > 0 || trailing_text,
                     });
                 }
             }
@@ -844,5 +930,81 @@ mod tests {
         assert!(error.to_string().contains("unterminated"), "{error}");
         let error = extract_json_object_strict("{\"a\":1,}").unwrap_err();
         assert!(error.to_string().contains("invalid JSON"), "{error}");
+    }
+
+    #[test]
+    fn nested_json_is_read_without_repair() {
+        let parsed =
+            extract_json_object_report("{\"outer\":{\"inner\":[1,{\"deep\":\"value\"}]}}").unwrap();
+        assert_eq!(parsed.value["outer"]["inner"][1]["deep"], "value");
+        assert!(!parsed.was_repaired());
+        assert!(!parsed.ignored_text);
+    }
+
+    #[test]
+    fn extra_text_is_ignored_but_reported() {
+        let parsed =
+            extract_json_object_report("Here is the object: {\"a\":1} Anything else?").unwrap();
+        assert_eq!(parsed.value["a"], 1);
+        assert!(parsed.ignored_text);
+        assert!(!parsed.was_repaired());
+    }
+
+    #[test]
+    fn failures_are_classified_distinctly() {
+        assert_eq!(
+            classify_structured_reply("   "),
+            Some(StructuredOutputFailure::Empty)
+        );
+        assert_eq!(
+            classify_structured_reply("no json here"),
+            Some(StructuredOutputFailure::Malformed)
+        );
+        assert_eq!(
+            classify_structured_reply("{\"a\": "),
+            Some(StructuredOutputFailure::Truncated)
+        );
+        assert_eq!(classify_structured_reply("{\"a\":1}"), None);
+
+        assert_eq!(
+            classify_structured_error(&KhemnoraError::Cancelled("stopped".into())),
+            StructuredOutputFailure::Cancelled
+        );
+        assert_eq!(
+            classify_structured_error(&KhemnoraError::Provider("request timed out".into())),
+            StructuredOutputFailure::Timeout
+        );
+        assert_eq!(
+            classify_structured_error(&KhemnoraError::Unsupported("no decoder".into())),
+            StructuredOutputFailure::Unsupported
+        );
+        assert_eq!(
+            classify_structured_error(&KhemnoraError::Provider(
+                "model returned invalid JSON".into()
+            )),
+            StructuredOutputFailure::Malformed
+        );
+        assert_eq!(
+            classify_structured_error(&KhemnoraError::Provider(
+                "embedding context poisoned".into()
+            )),
+            StructuredOutputFailure::Runtime
+        );
+    }
+
+    #[test]
+    fn confidence_rejects_non_numbers_and_clamps_the_range() {
+        assert_eq!(confidence(None, "confidence").unwrap(), 0.5);
+        assert_eq!(confidence(Some(&Value::Null), "confidence").unwrap(), 0.5);
+        assert!(confidence(Some(&serde_json::json!("high")), "confidence").is_err());
+        assert!(confidence(Some(&serde_json::json!(true)), "confidence").is_err());
+        assert_eq!(
+            confidence(Some(&serde_json::json!(-1)), "confidence").unwrap(),
+            0.0
+        );
+        assert_eq!(
+            confidence(Some(&serde_json::json!(2)), "confidence").unwrap(),
+            1.0
+        );
     }
 }

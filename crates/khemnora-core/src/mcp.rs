@@ -686,6 +686,23 @@ impl McpServer {
     }
 
     fn tool_graph_query(&mut self, args: &Value) -> ToolResult {
+        // Read-only connection search over the same graph. Both endpoints must
+        // be named; nothing is created by this branch.
+        if let (Some(from), Some(to)) = (
+            optional_str(args, "from_memory_id")?,
+            optional_str(args, "to_memory_id")?,
+        ) {
+            let connection = self
+                .store
+                .memory_connection(
+                    &from,
+                    &to,
+                    optional_usize(args, "max_depth")?,
+                    optional_usize(args, "max_nodes")?,
+                )
+                .map_err(tool_error)?;
+            return Ok(json!({ "connection": connection }));
+        }
         let entity_id = required_str(args, "entity_id")?;
         let depth = optional_usize(args, "depth")?
             .unwrap_or(1)
@@ -2603,14 +2620,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": tool_name::GRAPH_QUERY,
-            "description": "Explore the knowledge graph around an entity up to a depth.",
+            "description": "Explore the knowledge graph around an entity, or explain a bounded connection between two memories. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "entity_id": { "type": "string" },
-                    "depth": { "type": "integer", "minimum": 0, "maximum": 8, "default": 1 }
-                },
-                "required": ["entity_id"]
+                    "depth": { "type": "integer", "minimum": 0, "maximum": 8, "default": 1 },
+                    "from_memory_id": { "type": "string", "description": "Start memory for a connection search." },
+                    "to_memory_id": { "type": "string", "description": "Goal memory for a connection search." },
+                    "max_depth": { "type": "integer", "minimum": 1, "maximum": 6 },
+                    "max_nodes": { "type": "integer", "minimum": 2, "maximum": 500 }
+                }
             }
         },
         {

@@ -1297,3 +1297,34 @@ fn serve_jsonrpc_answers_a_buffered_stream() {
     let tools: Value = serde_json::from_str(lines[1]).expect("json");
     assert!(!tools["result"]["tools"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn graph_query_explains_a_memory_connection_without_writing() {
+    let mut server = setup();
+    let first = created_id(&create(&mut server, "The release train departs Friday."));
+    let second = created_id(&create(&mut server, "Friday departures leave from four."));
+    let entity = server
+        .store_mut()
+        .create_entity(&NewEntity::new("Release train", "concept"), "test")
+        .expect("entity")
+        .id;
+    for memory in [&first, &second] {
+        server
+            .store_mut()
+            .link_memory_entity(memory, &entity, "mentioned", "test")
+            .expect("link");
+    }
+    let before = server.store().stats().expect("stats").memories_total;
+    let result = tool_ok(&call(
+        &mut server,
+        "graph_query",
+        json!({ "from_memory_id": first, "to_memory_id": second }),
+    ));
+    assert_eq!(result["connection"]["found"], true);
+    assert!(result["connection"]["path"].as_array().unwrap().len() >= 3);
+    assert_eq!(
+        server.store().stats().expect("stats").memories_total,
+        before,
+        "graph exploration must stay read-only"
+    );
+}

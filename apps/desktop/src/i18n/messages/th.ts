@@ -1,8 +1,9 @@
+import { withEnglishFallback } from "./fallbacks";
 import type { MessageKey } from "./en";
 
 // Thai (th) translation. Thai has no plural inflection, so `.one` and `.other`
 // share the same phrase; both keys exist so no English key is missing.
-export const th: Record<MessageKey, string> = {
+export const th: Record<MessageKey, string> = withEnglishFallback({
   "common.loading": "กำลังโหลด…",
   "common.cancel": "ยกเลิก",
   "common.add": "เพิ่ม",
@@ -1493,4 +1494,4 @@ export const th: Record<MessageKey, string> = {
   "benchmark.failed": "การวัดไม่สำเร็จ",
   "benchmark.modelChanged": "โมเดลฝังตัวเปลี่ยนแล้ว สร้างดัชนีใหม่ก่อนเชื่อถือผลลัพธ์",
   "benchmark.rebuild": "สร้างดัชนีใหม่",
-};
+});

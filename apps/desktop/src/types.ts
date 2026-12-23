@@ -219,6 +219,21 @@ export interface EmbeddingStatus {
   stored_models: StoredEmbeddingModel[];
 }
 
+export interface EmbeddingCapability {
+  model: string;
+  file: string | null;
+  installed: boolean;
+  architecture: string | null;
+  compatible: boolean | null;
+  multilingual: boolean;
+  queryPrefix: string;
+  documentPrefix: string;
+  dimensions: number | null;
+  contextLength: number | null;
+  detail: string;
+  nextStep: string;
+}
+
 export interface EmbeddingInfo {
   configuredProvider: string;
   configuredModel: string;
@@ -226,6 +241,7 @@ export interface EmbeddingInfo {
   installed: boolean;
   fallback: string | null;
   status: EmbeddingStatus;
+  capability?: EmbeddingCapability;
 }
 
 export interface VaultInfo {
@@ -835,6 +851,18 @@ export interface RelatedKnowledgeReport {
   classified: number;
   offset: number;
   digest: TopicDigest;
+  /** Maximum memories one bounded pass can inspect. */
+  scanLimit: number;
+  /** Active memories in the vault when this page was built. */
+  available: number;
+  /** Active memories the bounded pass did not inspect. */
+  omitted: number;
+  /** Offset for the next page, when more candidates exist. */
+  nextOffset: number | null;
+  /** Fingerprint of the full ranked list, for safe paging. */
+  snapshot: string;
+  /** The vault changed since the snapshot the caller passed. */
+  changed: boolean;
 }
 
 export type DigestEvidence = "direct" | "inferred" | "uncertain" | "missing";
@@ -858,12 +886,37 @@ export interface TopicDigest {
 
 export type StatementSupport = "direct" | "partial" | "unsupported";
 
+/** One claim split from a summary sentence. */
+export interface AttributedClaim {
+  text: string;
+  support: StatementSupport;
+  sourceIds: string[];
+  coverage: number;
+  matchedTerms: string[];
+  unmatchedTerms: string[];
+  combined: boolean;
+}
+
+/** Short span from one cited record. */
+export interface SourceExcerpt {
+  sourceId: string;
+  excerpt: string;
+}
+
 /** One AI summary sentence with the records whose vocabulary it uses. */
 export interface AttributedStatement {
   text: string;
   sourceIds: string[];
   support: StatementSupport;
   matchedTerms: string[];
+  coverage?: number;
+  claims?: AttributedClaim[];
+  combinedSources?: boolean;
+  conflictingSources?: boolean;
+  outdatedSource?: boolean;
+  sourceExcerpts?: SourceExcerpt[];
+  unmatchedTerms?: string[];
+  explanation?: string;
 }
 
 export interface QualityDecision {
@@ -1353,10 +1406,21 @@ export interface MemoryLink {
 }
 
 /** One node on an explained path between two memories. */
+export interface ConnectionVia {
+  edge: "memory_entity" | "entity_relationship" | "memory_link";
+  relationshipId?: string;
+  relationType?: string;
+  sourceMemoryId?: string;
+  confidence?: number;
+  direction?: "forward" | "reverse";
+  detail: string;
+}
+
 export interface ConnectionStep {
   node: "memory" | "entity";
   id: string;
   label: string;
+  via?: ConnectionVia;
 }
 
 /** Bounded, explainable connection between two memories. */
@@ -1368,6 +1432,9 @@ export interface MemoryConnection {
   shared_entities: string[];
   visited_nodes: number;
   bounded: boolean;
+  depth_limit?: number;
+  node_limit?: number;
+  notes?: string[];
 }
 
 /** One entity with the number of active memories it connects. */

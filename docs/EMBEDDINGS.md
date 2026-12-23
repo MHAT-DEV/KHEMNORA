@@ -56,6 +56,50 @@ khem embeddings rebuild
 choice, and embeds pending memories in one pass. An invalid model is rejected
 before the configuration is saved.
 
+### Checking a model before using it
+
+```powershell
+khem embeddings capability
+```
+
+This reads only the GGUF metadata header: architecture, embedding width,
+context length, pooling hint and the instruction prefixes (`query: ` /
+`passage: ` for E5, `search_query: ` / `search_document: ` for Nomic). It
+reports three states instead of guessing:
+
+- `compatible = true`: a recognized encoder architecture such as `bert`,
+  `nomic-bert` or `jina-bert-v2`.
+- `compatible = false`: a recognized generation architecture. Loading a
+  decoder-only chat model as an embedder can fail or crash inside llama.cpp,
+  so the embedding runtime refuses it and falls back to lexical hashing.
+- `compatible = null`: the file is absent or the architecture is not
+  recognized. Nothing is claimed.
+
+Your configured model is never replaced automatically. Installing or selecting
+a model is always an explicit command, and no model file is downloaded
+implicitly.
+
+### Thai and English with multilingual E5
+
+`multilingual-e5-small` is the curated cross-language option (384 dimensions,
+`query: ` / `passage: ` prefixes). A Thai/English benchmark with real
+embeddings needs the model file installed locally:
+
+```powershell
+khem embeddings models
+khem embeddings init --path C:\models\multilingual-e5-small.gguf
+khem embeddings capability
+khem embeddings verify
+khem benchmark --corpus v1
+```
+
+The benchmark reports Recall@k, MRR and NDCG and labels the embedding that
+produced it. A run with the lexical hashing provider is a lexical baseline, not
+evidence of multilingual semantic quality. The automated real-model check is
+`cargo test -p khemnora-core --test thai_retrieval multilingual_e5_cross_language_retrieval -- --ignored --nocapture`
+with `KHEM_E5_MODEL` pointing at the GGUF. Without the file it reports
+`BLOCKED` instead of substituting another model.
+
 Environment overrides:
 
 | Variable | Effect |

@@ -1713,6 +1713,42 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_out_model_is_classified_and_not_retried() {
+        #[derive(Debug, Default)]
+        struct TimedOut {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl LanguageProvider for TimedOut {
+            fn name(&self) -> &str {
+                "timeout"
+            }
+            fn model(&self) -> &str {
+                "timeout-1"
+            }
+            fn complete(
+                &self,
+                _request: &crate::provider::CompletionRequest,
+            ) -> Result<CompletionResponse> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(KhemnoraError::Provider("request timed out".to_string()))
+            }
+        }
+        let provider = TimedOut::default();
+        let left = memory("a", "Backups run at noon.");
+        let right = memory("b", "Backups run at midnight.");
+        let error = compare_memory_pair(&provider, &left, &right).unwrap_err();
+        assert_eq!(
+            crate::ai::classify_structured_error(&error),
+            crate::ai::StructuredOutputFailure::Timeout
+        );
+        assert_eq!(
+            provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a transport timeout must not be retried as a JSON problem"
+        );
+    }
+
+    #[test]
     fn pair_budget_shrinks_for_a_small_context_and_keeps_defaults_otherwise() {
         assert_eq!(
             pair_prompt_budget(None),

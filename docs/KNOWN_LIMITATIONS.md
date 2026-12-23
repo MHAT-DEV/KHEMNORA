@@ -665,3 +665,27 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - No graph-assisted retrieval benchmark was added in 0.4.14. The core
   graph-expansion test measures one hit without expansion versus two with it;
   that is a unit-level measurement, not a corpus-level claim.
+
+## Knowledge validation and reliability (0.4.15)
+
+- Multilingual E5 real-model validation remains **BLOCKED** on this machine:
+  no multilingual E5 GGUF is installed. `khem embeddings capability` now reads
+  the GGUF header, reports architecture/prefixes/dimensions and refuses a
+  generation model before llama.cpp loads it. The Thai/English benchmark and an
+  ignored real-inference test are ready; neither is claimed as an E5 result.
+- Summary attribution is still a lexical coverage check. It now works per
+  claim, down-weights generic vocabulary, flags combined, conflicting and
+  outdated sources, and keeps excerpts, but it cannot verify truth and cannot
+  match a Thai/English paraphrase that shares no vocabulary.
+- Related knowledge keeps the 1,000-memory scan bound. Reports now include
+  `available`, `omitted`, `scanLimit`, `nextOffset` and a `snapshot`; a changed
+  snapshot restarts paging instead of appending a shifted page. Results beyond
+  the bound are still not searched.
+- Memory connection paths now traverse memory-entity links, entity
+  relationships and memory links. Only the deterministic shortest path is
+  returned; there is no k-shortest-path list.
+- The packaged desktop checks driven by Windows UI Automation cover the
+  scenarios listed in the 0.4.15 changelog. Native file dialogs and OS-level
+  prompts are outside what the automation can address.
+- `SmolLM2-135M-Instruct-Q4_K_M` is not suitable for structured output. Its
+  measured capability results are reported as evidence, never as a pass.

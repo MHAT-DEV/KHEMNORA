@@ -596,6 +596,13 @@ memory-to-memory connection paths, isolated-memory discovery, undoable
 supersession links, deterministic cited topic digests, attributed AI summaries
 and memory-scoped claim analysis. Internal milestone, no public release
 ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.15 validates that explorer against cyclic, disconnected and malformed
+graphs: connection steps now name the stored relationship, entity relationships
+and memory links are traversable, related-knowledge pages report their bounded
+coverage and detect a changed vault, summary attribution works per claim with
+Thai-aware matching and conflict/outdated flags, and a GGUF capability check
+refuses generation models before they are loaded as embedders. Internal
+milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

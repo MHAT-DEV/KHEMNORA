@@ -225,6 +225,26 @@ vary between runs on this machine. Quality is unchanged.
 Lifecycle: the desktop now stops its supervised MCP server child process on a
 clean exit. A crash or forced kill of the desktop can still orphan the child.
 
+## 0.4.15 knowledge and evidence validation
+
+- Related knowledge stays bounded: 1,000 memories measured 84 ms over 1,000
+  scanned records; 10,000 memories measured 80 ms with 1,000 scanned,
+  `bounded = true` and 9,000 omitted. A relation outside the scanned window is
+  not proof that none exists, and the report now says so with counts.
+- Pages use a total ranking order plus a ranked-list snapshot. A changed
+  snapshot is reported so a client restarts instead of appending a page that
+  might duplicate or skip rows.
+- Packaged desktop UI Automation drove the 0.4.15 release executable through 33
+  checks: Explorer paging, connection evidence, entity-relationship traversal,
+  disconnected and empty results, memory navigation, theme brightness, narrow
+  layout and supersession undo with cancel/confirm and post-undo vault checks.
+- Real local embedding inference with the installed nomic model verified 768
+  dimensions in 272 ms. Real local generation with SmolLM2 passed 0/5 JSON
+  probes, so it is not treated as a structured-output model.
+- Multilingual E5 retrieval is **BLOCKED**: no multilingual E5 GGUF is installed.
+  The prefixes, capability diagnostic and benchmark fixture are ready, but no
+  E5 quality number is claimed.
+
 ## Not qualified
 
 - No multi-hour or multi-day soak test was run. The stress tests above are

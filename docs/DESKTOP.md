@@ -271,6 +271,24 @@ The health tab is composed from live results, not configuration guesses:
 Every check is `healthy`, `warning`, `failed` or `unavailable`, with a
 short explanation and an actionable next step where one exists.
 
+## Knowledge Explorer and supersession undo
+
+The Knowledge area's Explorer is read-only. Entity clusters list how many
+active memories each entity connects. Selecting one shows its memories and
+related entities, with paging for the memory list. Inspecting a memory loads
+related knowledge with the same bounded scan shown in the Quality tab: the
+report states how many memories were scanned, how many the vault holds and how
+many were omitted. **Why connected** runs a bounded memory-to-memory search and
+prints every step with the stored edge that reached it (memory-entity link,
+entity relationship with direction and confidence, or memory link). **Open**
+navigates back to the original memory record.
+
+The Quality tab keeps a supersession decision after **Mark superseded**. The
+**Undo supersession** action opens a confirmation dialog; only after confirming
+does it remove the `supersedes` link and the review decision. Both memories,
+their revisions, sources and the audit history stay. Cancelling changes
+nothing.
+
 ## Packaging and installed application
 
 The Windows package (`scripts/package-windows.ps1`) builds the CLI and copies

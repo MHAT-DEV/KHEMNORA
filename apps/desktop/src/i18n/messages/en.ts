@@ -307,6 +307,10 @@ const quality = {
   "quality.noRelated": "No related memories were found.",
   "quality.relatedBounded":
     "Analysis covered {scanned} memories; the vault is larger, so some relations may be missing.",
+  "quality.relatedCoverage":
+    "Scanned {scanned} of {available} memories ({omitted} not scanned; limit {limit}). Narrow the vault or inspect a more specific memory to continue.",
+  "quality.relatedChanged":
+    "The vault changed while paging. The related list was reloaded from the first page.",
   "quality.showMoreRelated": "Show more related memories",
   "quality.digest": "Deterministic digest",
   "quality.digestGaps": "Gaps",
@@ -361,6 +365,7 @@ const quality = {
     "Memories with no entity or memory link. Open one to organize it.",
   "explorer.noIsolated": "Every memory is connected.",
   "explorer.openMemory": "Open",
+  "explorer.showMoreMemories": "Show more memories",
   "explorer.loading": "Loading the graph…",
   "explorer.relatedEntities": "Related entities",
   "explorer.memory": "Memory",

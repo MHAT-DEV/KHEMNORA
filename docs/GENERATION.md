@@ -186,6 +186,24 @@ tokens, temperature, Generate, Stop and Verify inference. Output streams into
 the panel. Model selection only accepts a file name from the vault model
 directory.
 
+## Structured output
+
+AI features ask for one JSON object. The reader accepts nested JSON, ignores
+prose around the object (reported as `ignoredText`), removes a trailing comma and
+closes a truncated object without inventing values. It retries once with a
+corrective instruction only for shape problems; cancellation and transport
+errors are not retried.
+
+Failures are classified as `empty`, `malformed`, `truncated`, `unsupported`,
+`timeout`, `runtime` or `cancelled`. A model that loads is only runtime
+compatible: `khem ai capability` measures the actual probes and
+`structured output: N/M JSON probes passed` is the evidence to trust.
+
+`SmolLM2-135M-Instruct-Q4_K_M` measured 0/5 JSON probes, 0/1 text generation,
+0/1 memory enrichment, 0/2 structured extraction and 0/1 knowledge comparison.
+It is not suitable for structured output. Instruction following and
+summarization passed 1/2 probes each.
+
 ## Privacy
 
 - Inference is local; there is no remote fallback and no cloud dependency.

@@ -17,10 +17,10 @@ use khemnora_core::organization::{
 };
 use khemnora_core::{
     AssembledContext, AuditEntry, Config, ContextProfile, ContextRequest, Document, Embedder,
-    EmbeddingPlan, EmbeddingStatus, Entity, GraphNeighborhood, HandoffPackage, HandoffRequest,
-    HeuristicTokenizer, IndexReport, KhemnoraError, LoadedEmbedder, Memory, MemoryFilter,
-    MemoryKind, MemoryPatch, MemoryRevision, MemorySource, NewDocument, NewMemory, Relationship,
-    RetrievalQuery, RetrievalResult, SearchMode, Stats, Store, VerificationStatus,
+    EmbeddingCapability, EmbeddingPlan, EmbeddingStatus, Entity, GraphNeighborhood, HandoffPackage,
+    HandoffRequest, HeuristicTokenizer, IndexReport, KhemnoraError, LoadedEmbedder, Memory,
+    MemoryFilter, MemoryKind, MemoryPatch, MemoryRevision, MemorySource, NewDocument, NewMemory,
+    Relationship, RetrievalQuery, RetrievalResult, SearchMode, Stats, Store, VerificationStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -338,6 +338,8 @@ pub struct EmbeddingInfo {
     pub installed: bool,
     pub fallback: Option<String>,
     pub status: EmbeddingStatus,
+    /// Architecture and multilingual check; never downloads or changes a model.
+    pub capability: EmbeddingCapability,
 }
 
 /// Lazily loaded embedding provider for one vault session.
@@ -466,6 +468,7 @@ impl VaultState {
                 .unwrap_or(false),
             fallback: loaded.fallback.clone(),
             status,
+            capability: khemnora_core::embedding_capability(&self.config),
         })
     }
 

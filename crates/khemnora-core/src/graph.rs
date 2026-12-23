@@ -29,18 +29,53 @@ pub const MAX_CONNECTION_NODES: usize = 500;
 /// Maximum path length for one memory-to-memory connection search.
 pub const MAX_CONNECTION_DEPTH: usize = 6;
 
+/// The stored edge used to reach one connection step.
+///
+/// Every field is evidence from a real row: nothing is inferred from text
+/// similarity. `confidence` is copied from the relationship row and is not a
+/// calibrated probability.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionVia {
+    /// `memory_entity`, `entity_relationship` or `memory_link`.
+    pub edge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relationship_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation_type: Option<String>,
+    /// Memory that recorded the relationship, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_memory_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    /// `forward` or `reverse` for a directed entity relationship.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// One-line explanation a user can read.
+    pub detail: String,
+}
+
+/// One outgoing traversal edge from a connection node.
+struct ConnectionEdge {
+    next: String,
+    via: ConnectionVia,
+}
+
 /// One node on an explained path between two memories.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionStep {
     /// `memory` or `entity`.
     pub node: String,
     pub id: String,
     /// Short content excerpt or entity name.
     pub label: String,
+    /// Edge that reached this step. Absent on the first step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<ConnectionVia>,
 }
 
 /// Bounded, explainable connection between two memories.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryConnection {
     pub found: bool,
     pub from_memory_id: String,
@@ -52,6 +87,14 @@ pub struct MemoryConnection {
     pub visited_nodes: usize,
     /// True when a depth or node cap stopped the search before it finished.
     pub bounded: bool,
+    /// Effective search limits, echoed for explainability.
+    #[serde(default)]
+    pub depth_limit: usize,
+    #[serde(default)]
+    pub node_limit: usize,
+    /// Malformed or stale graph rows that were skipped or flagged.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// One entity with the number of active memories it connects.
@@ -457,13 +500,27 @@ impl Store {
 
     /// Active memories linked to an entity.
     pub fn entity_memories(&self, entity_id: &str, limit: usize) -> Result<Vec<Memory>> {
+        self.entity_memories_page(entity_id, limit, 0)
+    }
+
+    /// One deterministic page of active memories linked to an entity.
+    ///
+    /// The order is total (`updated_at` then id), so offsets do not duplicate
+    /// or skip rows while the vault is unchanged.
+    pub fn entity_memories_page(
+        &self,
+        entity_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Memory>> {
+        let limit = limit.clamp(1, 500);
         let mut stmt = self.conn.prepare(
             "SELECT me.memory_id FROM memory_entities me \
              JOIN memories m ON m.id = me.memory_id \
              WHERE me.entity_id = ?1 AND m.archived_at IS NULL \
-             ORDER BY m.updated_at DESC LIMIT ?2",
+             ORDER BY m.updated_at DESC, m.id LIMIT ?2 OFFSET ?3",
         )?;
-        let rows = stmt.query_map(params![entity_id, limit as i64], |row| {
+        let rows = stmt.query_map(params![entity_id, limit as i64, offset as i64], |row| {
             row.get::<_, String>(0)
         })?;
         let mut memories = Vec::new();
@@ -531,11 +588,13 @@ impl Store {
         })
     }
 
-    /// Shortest explainable path between two memories through shared entities.
+    /// Shortest explainable path between two memories.
     ///
-    /// Breadth-first over a bounded memory/entity bipartite graph. Cycles are
-    /// impossible because each node is visited once, and `bounded` says a cap
-    /// stopped the search before it could prove that no path exists.
+    /// Breadth-first over a bounded bipartite graph of memories, entities,
+    /// entity relationships and memory links. Cycles are impossible because
+    /// each node is visited once, neighbours are ordered deterministically, and
+    /// `bounded` says a cap stopped the search before it could prove that no
+    /// path exists. Every step names the stored edge that reached it.
     pub fn memory_connection(
         &self,
         from_memory_id: &str,
@@ -548,10 +607,10 @@ impl Store {
                 return Err(KhemnoraError::NotFound(format!("memory {id}")));
             }
         }
-        let max_depth = max_depth
+        let depth_limit = max_depth
             .unwrap_or(MAX_CONNECTION_DEPTH)
             .clamp(1, MAX_CONNECTION_DEPTH);
-        let max_nodes = max_nodes
+        let node_limit = max_nodes
             .unwrap_or(MAX_CONNECTION_NODES)
             .clamp(2, MAX_CONNECTION_NODES);
         let start = format!("m:{from_memory_id}");
@@ -568,8 +627,11 @@ impl Store {
                 .filter(|name| from.contains(name))
                 .collect()
         };
+        let notes = self.connection_anomaly_notes()?;
 
-        let mut parent: HashMap<String, Option<String>> = HashMap::new();
+        // node -> (parent node, edge used). A visited node is never enqueued
+        // twice, which is both the cycle guard and the duplicate elimination.
+        let mut parent: HashMap<String, Option<(String, ConnectionVia)>> = HashMap::new();
         parent.insert(start.clone(), None);
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
         queue.push_back((start, 0));
@@ -580,20 +642,20 @@ impl Store {
                 found = true;
                 break;
             }
-            if depth >= max_depth {
+            if depth >= depth_limit {
                 bounded = true;
                 continue;
             }
-            for next in self.connection_neighbours(&key)? {
-                if parent.contains_key(&next) {
+            for edge in self.connection_neighbours(&key, node_limit)? {
+                if parent.contains_key(&edge.next) {
                     continue;
                 }
-                if parent.len() >= max_nodes {
+                if parent.len() >= node_limit {
                     bounded = true;
                     break;
                 }
-                parent.insert(next.clone(), Some(key.clone()));
-                queue.push_back((next, depth + 1));
+                parent.insert(edge.next.clone(), Some((key.clone(), edge.via)));
+                queue.push_back((edge.next, depth + 1));
             }
         }
 
@@ -601,10 +663,17 @@ impl Store {
         if found {
             let mut cursor = Some(goal);
             while let Some(key) = cursor {
-                if let Some(step) = self.connection_step(&key)? {
+                let via = parent
+                    .get(&key)
+                    .and_then(|entry| entry.as_ref())
+                    .map(|(_, via)| via.clone());
+                if let Some(step) = self.connection_step(&key, via)? {
                     path.push(step);
                 }
-                cursor = parent.get(&key).cloned().flatten();
+                cursor = parent
+                    .get(&key)
+                    .and_then(|entry| entry.as_ref())
+                    .map(|(parent_key, _)| parent_key.clone());
             }
             path.reverse();
         }
@@ -616,20 +685,136 @@ impl Store {
             shared_entities,
             visited_nodes: parent.len(),
             bounded,
+            depth_limit,
+            node_limit,
+            notes,
         })
     }
 
-    /// Neighbours of one bipartite node (`m:` memory or `e:` entity).
-    fn connection_neighbours(&self, key: &str) -> Result<Vec<String>> {
+    /// Malformed or stale graph rows that a connection search cannot trust.
+    ///
+    /// Counted once per search so the result can say what it skipped instead of
+    /// silently returning a shorter path.
+    fn connection_anomaly_notes(&self) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
+        let count =
+            |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |row| row.get(0))?) };
+        let orphan_relationships = count(
+            "SELECT COUNT(*) FROM relationships r \
+             LEFT JOIN entities f ON f.id = r.from_entity_id \
+             LEFT JOIN entities t ON t.id = r.to_entity_id \
+             WHERE f.id IS NULL OR t.id IS NULL",
+        )?;
+        if orphan_relationships > 0 {
+            notes.push(format!(
+                "skipped {orphan_relationships} relationship(s) with a missing endpoint"
+            ));
+        }
+        let orphan_links = count(
+            "SELECT COUNT(*) FROM memory_entities me \
+             LEFT JOIN memories m ON m.id = me.memory_id \
+             LEFT JOIN entities e ON e.id = me.entity_id \
+             WHERE m.id IS NULL OR e.id IS NULL",
+        )?;
+        if orphan_links > 0 {
+            notes.push(format!(
+                "skipped {orphan_links} memory-entity link(s) with a missing memory or entity"
+            ));
+        }
+        let orphan_memory_links = count(
+            "SELECT COUNT(*) FROM memory_links l \
+             LEFT JOIN memories f ON f.id = l.from_memory_id \
+             LEFT JOIN memories t ON t.id = l.to_memory_id \
+             WHERE f.id IS NULL OR t.id IS NULL",
+        )?;
+        if orphan_memory_links > 0 {
+            notes.push(format!(
+                "skipped {orphan_memory_links} memory link(s) with a missing memory"
+            ));
+        }
+        let self_relationships =
+            count("SELECT COUNT(*) FROM relationships WHERE from_entity_id = to_entity_id")?;
+        if self_relationships > 0 {
+            notes.push(format!(
+                "ignored {self_relationships} relationship(s) from an entity to itself"
+            ));
+        }
+        let invalid_validity = count(
+            "SELECT COUNT(*) FROM relationships \
+             WHERE valid_from IS NOT NULL AND valid_to IS NOT NULL AND valid_from > valid_to",
+        )?;
+        if invalid_validity > 0 {
+            notes.push(format!(
+                "{invalid_validity} relationship(s) have valid_from after valid_to; \
+                 they are traversed with their inconsistent dates shown"
+            ));
+        }
+        Ok(notes)
+    }
+
+    /// Neighbours of one bipartite node (`m:` memory or `e:` entity), with the
+    /// stored edge that reaches each one.
+    fn connection_neighbours(&self, key: &str, max_nodes: usize) -> Result<Vec<ConnectionEdge>> {
         let (kind, id) = key.split_once(':').unwrap_or(("m", key));
-        let mut neighbours = Vec::new();
+        let limit = max_nodes as i64;
+        let mut edges: BTreeMap<String, ConnectionEdge> = BTreeMap::new();
         if kind == "m" {
             let mut stmt = self.conn.prepare(
-                "SELECT entity_id FROM memory_entities WHERE memory_id = ?1 ORDER BY entity_id",
+                "SELECT me.entity_id, me.role FROM memory_entities me \
+                 JOIN entities e ON e.id = me.entity_id \
+                 WHERE me.memory_id = ?1 ORDER BY me.entity_id, me.role",
             )?;
-            let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+            let rows = stmt.query_map([id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
             for row in rows {
-                neighbours.push(format!("e:{}", row?));
+                let (entity_id, role) = row?;
+                edges
+                    .entry(format!("e:{entity_id}"))
+                    .or_insert(ConnectionEdge {
+                        next: format!("e:{entity_id}"),
+                        via: ConnectionVia {
+                            edge: "memory_entity".to_string(),
+                            relationship_id: None,
+                            relation_type: Some(role.clone()),
+                            source_memory_id: Some(id.to_string()),
+                            confidence: None,
+                            direction: None,
+                            detail: format!("memory mentions entity with role `{role}`"),
+                        },
+                    });
+            }
+            let mut stmt = self.conn.prepare(
+                "SELECT l.link_type, l.to_memory_id, l.created_at FROM memory_links l \
+                 JOIN memories m ON m.id = l.to_memory_id AND m.archived_at IS NULL \
+                 WHERE l.from_memory_id = ?1 \
+                 UNION \
+                 SELECT l.link_type, l.from_memory_id, l.created_at FROM memory_links l \
+                 JOIN memories m ON m.id = l.from_memory_id AND m.archived_at IS NULL \
+                 WHERE l.to_memory_id = ?1 \
+                 ORDER BY 2, 1",
+            )?;
+            let rows = stmt.query_map([id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (link_type, other, created_at) = row?;
+                edges.entry(format!("m:{other}")).or_insert(ConnectionEdge {
+                    next: format!("m:{other}"),
+                    via: ConnectionVia {
+                        edge: "memory_link".to_string(),
+                        relationship_id: None,
+                        relation_type: Some(link_type.clone()),
+                        source_memory_id: Some(id.to_string()),
+                        confidence: None,
+                        direction: None,
+                        detail: format!("memory link `{link_type}` recorded {created_at}"),
+                    },
+                });
             }
         } else {
             let mut stmt = self.conn.prepare(
@@ -638,18 +823,102 @@ impl Store {
                  WHERE me.entity_id = ?1 AND m.archived_at IS NULL \
                  ORDER BY me.memory_id LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![id, MAX_CONNECTION_NODES as i64], |row| {
-                row.get::<_, String>(0)
-            })?;
+            let rows = stmt.query_map(params![id, limit], |row| row.get::<_, String>(0))?;
             for row in rows {
-                neighbours.push(format!("m:{}", row?));
+                let memory_id = row?;
+                edges
+                    .entry(format!("m:{memory_id}"))
+                    .or_insert(ConnectionEdge {
+                        next: format!("m:{memory_id}"),
+                        via: ConnectionVia {
+                            edge: "memory_entity".to_string(),
+                            relationship_id: None,
+                            relation_type: Some("mentioned".to_string()),
+                            source_memory_id: Some(memory_id.clone()),
+                            confidence: None,
+                            direction: None,
+                            detail: "entity is mentioned by this memory".to_string(),
+                        },
+                    });
+            }
+            let mut stmt = self.conn.prepare(
+                "SELECT r.id, r.from_entity_id, r.to_entity_id, r.relation_type, \
+                        r.confidence, r.source_memory_id, r.valid_from, r.valid_to \
+                 FROM relationships r \
+                 JOIN entities f ON f.id = r.from_entity_id \
+                 JOIN entities t ON t.id = r.to_entity_id \
+                 WHERE r.from_entity_id = ?1 OR r.to_entity_id = ?1 \
+                 ORDER BY r.to_entity_id, r.from_entity_id, r.relation_type, r.id \
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![id, limit], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })?;
+            let now = now_rfc3339();
+            for row in rows {
+                let (
+                    id_,
+                    from,
+                    to,
+                    relation_type,
+                    confidence,
+                    source_memory_id,
+                    valid_from,
+                    valid_to,
+                ) = row?;
+                let (other, direction) = if from == id {
+                    (to, "forward")
+                } else {
+                    (from, "reverse")
+                };
+                let mut detail = format!(
+                    "entity relationship `{relation_type}` ({direction}) confidence {confidence:.2}"
+                );
+                if let Some(source) = &source_memory_id {
+                    detail.push_str(&format!(", recorded by memory {source}"));
+                }
+                if let Some(from) = &valid_from {
+                    detail.push_str(&format!(", valid from {from}"));
+                }
+                if let Some(to) = &valid_to {
+                    if to.as_str() < now.as_str() {
+                        detail.push_str(&format!(", expired at {to}"));
+                    } else {
+                        detail.push_str(&format!(", valid to {to}"));
+                    }
+                }
+                edges.entry(format!("e:{other}")).or_insert(ConnectionEdge {
+                    next: format!("e:{other}"),
+                    via: ConnectionVia {
+                        edge: "entity_relationship".to_string(),
+                        relationship_id: Some(id_),
+                        relation_type: Some(relation_type),
+                        source_memory_id,
+                        confidence: Some(confidence),
+                        direction: Some(direction.to_string()),
+                        detail,
+                    },
+                });
             }
         }
-        Ok(neighbours)
+        Ok(edges.into_values().collect())
     }
 
-    /// Human-readable label for one path node.
-    fn connection_step(&self, key: &str) -> Result<Option<ConnectionStep>> {
+    /// Human-readable label for one path node plus the edge that reached it.
+    fn connection_step(
+        &self,
+        key: &str,
+        via: Option<ConnectionVia>,
+    ) -> Result<Option<ConnectionStep>> {
         let (kind, id) = key.split_once(':').unwrap_or(("m", key));
         if kind == "m" {
             let Some(memory) = self.get_memory(id)? else {
@@ -659,6 +928,7 @@ impl Store {
                 node: "memory".to_string(),
                 id: id.to_string(),
                 label: crate::ai::truncate_chars(memory.content.trim(), 90),
+                via,
             }))
         } else {
             let Some(entity) = self.get_entity(id)? else {
@@ -668,6 +938,7 @@ impl Store {
                 node: "entity".to_string(),
                 id: id.to_string(),
                 label: entity.name,
+                via,
             }))
         }
     }
@@ -677,15 +948,22 @@ impl Store {
     /// These are the records a graph exploration cannot reach; the list helps
     /// a user connect or archive them deliberately.
     pub fn isolated_memories(&self, limit: usize) -> Result<Vec<Memory>> {
+        self.isolated_memories_page(limit, 0)
+    }
+
+    /// One deterministic page of the isolated-memory list.
+    pub fn isolated_memories_page(&self, limit: usize, offset: usize) -> Result<Vec<Memory>> {
         let limit = limit.clamp(1, 500);
         let mut stmt = self.conn.prepare(
             "SELECT id FROM memories m WHERE m.archived_at IS NULL \
              AND NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.memory_id = m.id) \
              AND NOT EXISTS (SELECT 1 FROM memory_links l \
                  WHERE l.from_memory_id = m.id OR l.to_memory_id = m.id) \
-             ORDER BY m.updated_at DESC, m.id LIMIT ?1",
+             ORDER BY m.updated_at DESC, m.id LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut memories = Vec::new();
         for row in rows {
             if let Some(memory) = read_memory(&self.conn, &row?)? {
@@ -1001,4 +1279,99 @@ fn relationship_from_row(row: &Row<'_>) -> rusqlite::Result<Relationship> {
             )
         })?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{MemoryKind, NewEntity, NewMemory};
+
+    #[test]
+    fn malformed_and_expired_rows_are_reported_not_trusted() {
+        let mut store = Store::open_in_memory().expect("open");
+        store.migrate().expect("migrate");
+        let first_entity = store
+            .create_entity(&NewEntity::new("First", "concept"), "test")
+            .expect("entity")
+            .id;
+        let second_entity = store
+            .create_entity(&NewEntity::new("Second", "concept"), "test")
+            .expect("entity")
+            .id;
+        let first = store
+            .create_memory(
+                &NewMemory::new(MemoryKind::Semantic, "First record."),
+                "test",
+            )
+            .expect("memory")
+            .id;
+        let second = store
+            .create_memory(
+                &NewMemory::new(MemoryKind::Semantic, "Second record."),
+                "test",
+            )
+            .expect("memory")
+            .id;
+        store
+            .link_memory_entity(&first, &first_entity, "mentioned", "test")
+            .expect("link");
+        store
+            .link_memory_entity(&second, &second_entity, "mentioned", "test")
+            .expect("link");
+        let mut expired = NewRelationship::new(&first_entity, "was_related", &second_entity);
+        expired.valid_from = Some("2020-01-01T00:00:00Z".to_string());
+        expired.valid_to = Some("2021-01-01T00:00:00Z".to_string());
+        store
+            .create_relationship(&expired, "test")
+            .expect("relationship");
+
+        // Real databases can hold rows that constraints would reject, for
+        // example after a manual repair or an interrupted copy.
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .expect("pragma");
+        store
+            .conn
+            .execute(
+                "INSERT INTO relationships \
+                     (id, from_entity_id, to_entity_id, relation_type, confidence, \
+                      valid_from, valid_to, source_memory_id, created_at, updated_at, metadata_json) \
+                 VALUES ('broken-relationship', 'missing-from', 'missing-to', 'broken', 0.5, \
+                         NULL, NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '{}')",
+                [],
+            )
+            .expect("orphan relationship");
+        store
+            .conn
+            .execute(
+                "INSERT INTO memory_entities (memory_id, entity_id, role) \
+                 VALUES ('missing-memory', ?1, 'mentioned')",
+                params![first_entity],
+            )
+            .expect("orphan memory entity");
+        store
+            .conn
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("pragma");
+
+        let connection = store
+            .memory_connection(&first, &second, None, None)
+            .expect("connection");
+        assert!(connection.found);
+        let hop = connection
+            .path
+            .iter()
+            .find(|step| step.id == second_entity)
+            .expect("second entity");
+        assert!(hop.via.as_ref().unwrap().detail.contains("expired"));
+        assert!(connection
+            .notes
+            .iter()
+            .any(|note| note.contains("missing endpoint")));
+        assert!(connection
+            .notes
+            .iter()
+            .any(|note| note.contains("memory-entity link")));
+    }
 }

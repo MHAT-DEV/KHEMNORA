@@ -73,11 +73,15 @@ pub fn quality_related_memories(
     memory_id: String,
     limit: Option<usize>,
     offset: Option<usize>,
+    expected_snapshot: Option<String>,
 ) -> Result<RelatedKnowledgeReport, String> {
     vault.with_vault(|state| {
-        state
-            .store
-            .related_knowledge_page(&memory_id, limit.unwrap_or(20), offset.unwrap_or(0))
+        state.store.related_knowledge_page_checked(
+            &memory_id,
+            limit.unwrap_or(20),
+            offset.unwrap_or(0),
+            expected_snapshot.as_deref(),
+        )
     })
 }
 

@@ -358,6 +358,15 @@ enum KnowledgeCommand {
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
+    /// Explain a bounded path between two memories (read-only)
+    Connection {
+        from: String,
+        to: String,
+        #[arg(long)]
+        depth: Option<usize>,
+        #[arg(long)]
+        nodes: Option<usize>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1424,6 +1433,8 @@ enum AnnCommand {
 enum EmbeddingsCommand {
     /// Show the active provider, model file, stored models and pending work
     Status,
+    /// Inspect the configured model's architecture, prefixes and multilingual suitability
+    Capability,
     /// List curated models and the model files installed in this vault
     Models,
     /// Select a model and embed the vault with it
@@ -4173,6 +4184,42 @@ fn run_embeddings(
                 println!("models dir: {}", models_dir(config).display());
             }
         }
+        EmbeddingsCommand::Capability => {
+            let capability = khemnora_core::embedding_capability(config);
+            if json {
+                print_json(&capability)?;
+            } else {
+                println!("model:       {}", capability.model);
+                println!(
+                    "file:        {}",
+                    capability.file.as_deref().unwrap_or("(none)")
+                );
+                println!("installed:   {}", capability.installed);
+                println!(
+                    "architecture: {}",
+                    capability.architecture.as_deref().unwrap_or("(unknown)")
+                );
+                println!(
+                    "compatible:  {}",
+                    capability
+                        .compatible
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "unknown".to_string())
+                );
+                println!("multilingual: {}", capability.multilingual);
+                println!("query prefix:    {:?}", capability.query_prefix);
+                println!("document prefix: {:?}", capability.document_prefix);
+                println!(
+                    "dimensions:  {}",
+                    capability
+                        .dimensions
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "(unknown)".to_string())
+                );
+                println!("detail:      {}", capability.detail);
+                println!("next step:   {}", capability.next_step);
+            }
+        }
         EmbeddingsCommand::Models => {
             let plan = EmbeddingPlan::resolve(config);
             let installed = installed_model_details(config, &plan);
@@ -6162,6 +6209,57 @@ fn run_knowledge(
                         ""
                     }
                 );
+                if report.bounded {
+                    println!(
+                        "scanned {} of {} active memories ({} omitted, limit {}); \
+                         results may be incomplete",
+                        report.scanned, report.available, report.omitted, report.scan_limit
+                    );
+                }
+                if let Some(next) = report.next_offset {
+                    println!("next page: --offset {next} (snapshot {})", report.snapshot);
+                }
+            }
+            Ok(())
+        }
+        KnowledgeCommand::Connection {
+            from,
+            to,
+            depth,
+            nodes,
+        } => {
+            let connection = store.memory_connection(&from, &to, depth, nodes)?;
+            if json {
+                print_json(&connection)?;
+            } else {
+                if connection.found {
+                    println!("path found ({} step(s)):", connection.path.len());
+                    for (index, step) in connection.path.iter().enumerate() {
+                        println!("  {}. {} {}: {}", index + 1, step.node, step.id, step.label);
+                        if let Some(via) = &step.via {
+                            println!("     via {}: {}", via.edge, via.detail);
+                        }
+                    }
+                } else {
+                    println!("no path found between {from} and {to}");
+                }
+                if !connection.shared_entities.is_empty() {
+                    println!("shared entities: {}", connection.shared_entities.join(", "));
+                }
+                println!(
+                    "visited {} node(s); depth limit {}; node limit {}{}",
+                    connection.visited_nodes,
+                    connection.depth_limit,
+                    connection.node_limit,
+                    if connection.bounded {
+                        "; search was bounded"
+                    } else {
+                        ""
+                    }
+                );
+                for note in &connection.notes {
+                    println!("note: {note}");
+                }
             }
             Ok(())
         }

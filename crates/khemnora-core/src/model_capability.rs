@@ -11,12 +11,13 @@
 //! for a task passed its checks, not that the model is good at everything.
 
 use std::collections::BTreeSet;
+use std::io::Read;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ai::{complete, extract_json_object_strict, untrusted_block};
-use crate::error::KhemnoraError;
+use crate::error::{KhemnoraError, Result};
 use crate::generation::CancelToken;
 use crate::memory_ai::{is_placeholder, looks_like_echo, PairRelation};
 use crate::provider::LanguageProvider;
@@ -706,12 +707,237 @@ pub fn level_map(report: &CapabilityReport) -> Vec<(&'static str, &'static str)>
         .collect()
 }
 
+// ------------------------------------------------------------ GGUF inspection
+
+const GGUF_MAGIC: [u8; 4] = *b"GGUF";
+/// Metadata beyond this is not read; model weights are never touched.
+const MAX_GGUF_METADATA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_GGUF_METADATA_COUNT: u64 = 1_000_000;
+const MAX_GGUF_STRING_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_GGUF_ARRAY_ITEMS: u64 = 100_000_000;
+
+/// Scalar facts read from a GGUF header. Tensor data is not loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GgufInfo {
+    pub version: u32,
+    pub architecture: Option<String>,
+    pub context_length: Option<u64>,
+    pub embedding_length: Option<u64>,
+    pub block_count: Option<u64>,
+    pub file_type: Option<u32>,
+    /// Interesting scalar metadata, verbatim.
+    pub metadata: std::collections::BTreeMap<String, String>,
+}
+
+fn gguf_error(detail: impl Into<String>) -> KhemnoraError {
+    KhemnoraError::Invalid(format!("GGUF metadata: {}", detail.into()))
+}
+
+fn read_gguf_exact<const N: usize, R: std::io::Read>(reader: &mut R) -> Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    reader.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_gguf_u32<R: std::io::Read>(reader: &mut R) -> Result<u32> {
+    Ok(u32::from_le_bytes(read_gguf_exact(reader)?))
+}
+
+fn read_gguf_u64<R: std::io::Read>(reader: &mut R) -> Result<u64> {
+    Ok(u64::from_le_bytes(read_gguf_exact(reader)?))
+}
+
+fn read_gguf_string<R: std::io::Read>(reader: &mut R) -> Result<String> {
+    let length = read_gguf_u64(reader)?;
+    if length > MAX_GGUF_STRING_BYTES {
+        return Err(gguf_error(format!(
+            "string of {length} bytes exceeds the metadata limit"
+        )));
+    }
+    let mut bytes = vec![0u8; length as usize];
+    reader.read_exact(&mut bytes)?;
+    String::from_utf8(bytes).map_err(|_| gguf_error("string is not UTF-8"))
+}
+
+fn skip_gguf_bytes<R: std::io::Read>(reader: &mut R, length: u64) -> Result<()> {
+    let copied = std::io::copy(&mut (&mut *reader).take(length), &mut std::io::sink())?;
+    if copied != length {
+        return Err(gguf_error("file ended inside a metadata value"));
+    }
+    Ok(())
+}
+
+fn skip_gguf_value<R: std::io::Read>(reader: &mut R, value_type: u32) -> Result<()> {
+    let size = match value_type {
+        0 | 1 | 7 => 1,
+        2 | 3 => 2,
+        4..=6 => 4,
+        10..=12 => 8,
+        8 => {
+            let length = read_gguf_u64(reader)?;
+            skip_gguf_bytes(reader, length)?;
+            return Ok(());
+        }
+        9 => return Err(gguf_error("nested arrays are not valid GGUF metadata")),
+        other => return Err(gguf_error(format!("unknown value type {other}"))),
+    };
+    skip_gguf_bytes(reader, size)
+}
+
+fn read_gguf_scalar<R: std::io::Read>(reader: &mut R, value_type: u32) -> Result<Option<String>> {
+    let value = match value_type {
+        0 => read_gguf_exact::<1, _>(reader)?[0].to_string(),
+        1 => (read_gguf_exact::<1, _>(reader)?[0] as i8).to_string(),
+        2 => u16::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        3 => i16::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        4 => u32::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        5 => i32::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        6 => f32::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        7 => (read_gguf_exact::<1, _>(reader)?[0] != 0).to_string(),
+        8 => read_gguf_string(reader)?,
+        9 => {
+            let element_type = read_gguf_u32(reader)?;
+            let count = read_gguf_u64(reader)?;
+            if count > MAX_GGUF_ARRAY_ITEMS {
+                return Err(gguf_error(format!(
+                    "array of {count} items exceeds the metadata limit"
+                )));
+            }
+            for _ in 0..count {
+                skip_gguf_value(reader, element_type)?;
+            }
+            return Ok(None);
+        }
+        10 => u64::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        11 => i64::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        12 => f64::from_le_bytes(read_gguf_exact(reader)?).to_string(),
+        other => return Err(gguf_error(format!("unknown value type {other}"))),
+    };
+    Ok(Some(value))
+}
+
+/// Read the metadata header of a GGUF file without loading any weights.
+///
+/// The parser is bounded in bytes, string size, key count and array length, so
+/// a malformed or hostile file cannot make it allocate without limit.
+pub fn read_gguf_info(path: &std::path::Path) -> Result<GgufInfo> {
+    let file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut reader = std::io::BufReader::new(file).take(length.min(MAX_GGUF_METADATA_BYTES));
+    if read_gguf_exact::<4, _>(&mut reader)? != GGUF_MAGIC {
+        return Err(gguf_error("not a GGUF file (missing GGUF magic)"));
+    }
+    let version = read_gguf_u32(&mut reader)?;
+    if version < 2 {
+        return Err(gguf_error(format!(
+            "unsupported GGUF version {version}; version 2 or newer is required"
+        )));
+    }
+    let _tensor_count = read_gguf_u64(&mut reader)?;
+    let kv_count = read_gguf_u64(&mut reader)?;
+    if kv_count > MAX_GGUF_METADATA_COUNT {
+        return Err(gguf_error(format!(
+            "{kv_count} metadata entries exceed the limit"
+        )));
+    }
+    let mut metadata = std::collections::BTreeMap::new();
+    for _ in 0..kv_count {
+        let key = read_gguf_string(&mut reader)?;
+        let value_type = read_gguf_u32(&mut reader)?;
+        let Some(value) = read_gguf_scalar(&mut reader, value_type)? else {
+            continue;
+        };
+        let interesting = key == "general.architecture"
+            || key == "general.file_type"
+            || key.ends_with(".context_length")
+            || key.ends_with(".embedding_length")
+            || key.ends_with(".block_count")
+            || key.ends_with(".pooling_type")
+            || key.ends_with(".attention.head_count")
+            || key.ends_with(".vocab_size");
+        if interesting {
+            metadata.insert(key, value);
+        }
+    }
+    let architecture = metadata.get("general.architecture").cloned();
+    let prefix = architecture.as_ref().map(|value| format!("{value}."));
+    let lookup = |suffix: &str| -> Option<u64> {
+        let prefix = prefix.as_deref()?;
+        metadata.get(&format!("{prefix}{suffix}"))?.parse().ok()
+    };
+    Ok(GgufInfo {
+        version,
+        architecture,
+        context_length: lookup("context_length"),
+        embedding_length: lookup("embedding_length"),
+        block_count: lookup("block_count"),
+        file_type: metadata
+            .get("general.file_type")
+            .and_then(|value| value.parse().ok()),
+        metadata,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::provider::{CompletionRequest, CompletionResponse};
     use crate::Result;
     use std::sync::Mutex;
+
+    fn gguf_string(value: &str) -> Vec<u8> {
+        let mut out = (value.len() as u64).to_le_bytes().to_vec();
+        out.extend(value.as_bytes());
+        out
+    }
+
+    #[test]
+    fn gguf_header_metadata_is_read_without_weights() {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes()); // tensor count
+        bytes.extend(3u64.to_le_bytes()); // metadata entries
+        bytes.extend(gguf_string("general.architecture"));
+        bytes.extend(8u32.to_le_bytes()); // string
+        bytes.extend(gguf_string("bert"));
+        bytes.extend(gguf_string("bert.embedding_length"));
+        bytes.extend(4u32.to_le_bytes()); // u32
+        bytes.extend(384u32.to_le_bytes());
+        bytes.extend(gguf_string("tokenizer.ggml.tokens"));
+        bytes.extend(9u32.to_le_bytes()); // array
+        bytes.extend(8u32.to_le_bytes()); // of strings
+        bytes.extend(2u64.to_le_bytes());
+        bytes.extend(gguf_string("hello"));
+        bytes.extend(gguf_string("world"));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("synthetic.gguf");
+        std::fs::write(&path, bytes).expect("write");
+        let info = read_gguf_info(&path).expect("metadata");
+        assert_eq!(info.version, 3);
+        assert_eq!(info.architecture.as_deref(), Some("bert"));
+        assert_eq!(info.embedding_length, Some(384));
+        assert!(!info.metadata.contains_key("tokenizer.ggml.tokens"));
+    }
+
+    #[test]
+    fn gguf_rejects_non_gguf_and_truncated_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad = dir.path().join("bad.gguf");
+        std::fs::write(&bad, b"NOPE").expect("write");
+        assert!(read_gguf_info(&bad).is_err());
+
+        let truncated = dir.path().join("truncated.gguf");
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(gguf_string("general.architecture"));
+        bytes.extend(8u32.to_le_bytes());
+        std::fs::write(&truncated, bytes).expect("write");
+        assert!(read_gguf_info(&truncated).is_err());
+    }
 
     /// A provider that returns scripted replies in probe order.
     #[derive(Debug)]
@@ -970,6 +1196,7 @@ mod tests {
             &CancelToken::new(),
         );
         assert_eq!(report.probes_run, 0);
+        assert_eq!(report.structured_output.probes, 0);
         assert!(report
             .tasks
             .iter()

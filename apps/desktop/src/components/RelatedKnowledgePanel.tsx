@@ -57,8 +57,16 @@ export function RelatedKnowledgePanel({
       const next = await api.qualityRelatedMemories(
         memoryId,
         PAGE_SIZE,
-        report.rows.length,
+        report.nextOffset ?? report.rows.length,
+        report.snapshot,
       );
+      if (next.changed) {
+        // The ranked list moved between requests: restart instead of appending
+        // a page that could duplicate or skip rows.
+        setReport(await api.qualityRelatedMemories(memoryId, PAGE_SIZE, 0));
+        setError(t("quality.relatedChanged"));
+        return;
+      }
       setReport({ ...next, rows: [...report.rows, ...next.rows] });
     } catch (cause) {
       setError(String(cause));
@@ -68,7 +76,7 @@ export function RelatedKnowledgePanel({
   }
 
   const rows = report?.rows ?? [];
-  const canShowMore = report ? report.rows.length < report.classified : false;
+  const canShowMore = report ? (report.nextOffset ?? null) !== null : false;
 
   return (
     <details>
@@ -118,6 +126,12 @@ export function RelatedKnowledgePanel({
               <p className="muted small">
                 {t("quality.relatedBounded", {
                   scanned: String(report.scanned),
+                })}{" "}
+                {t("quality.relatedCoverage", {
+                  scanned: String(report.scanned),
+                  available: String(report.available ?? report.scanned),
+                  omitted: String(report.omitted ?? 0),
+                  limit: String(report.scanLimit ?? report.scanned),
                 })}
               </p>
             ) : null}

@@ -316,6 +316,26 @@ pub struct RelatedKnowledgeReport {
     pub offset: usize,
     /// Deterministic overview of the inspected record and its neighbours.
     pub digest: crate::topic_summary::TopicDigest,
+    /// Maximum memories one pass can inspect.
+    #[serde(default)]
+    pub scan_limit: usize,
+    /// Active memories in the vault when this page was built.
+    #[serde(default)]
+    pub available: usize,
+    /// Active memories the bounded scan did not inspect.
+    #[serde(default)]
+    pub omitted: usize,
+    /// Offset for the next page, when more candidates exist.
+    #[serde(default)]
+    pub next_offset: Option<usize>,
+    /// Fingerprint of the full ranked candidate list. Pass it to the next
+    /// request to detect a changed vault instead of appending a shifted page.
+    #[serde(default)]
+    pub snapshot: String,
+    /// True when the caller expected a different snapshot: this page is still
+    /// correct for the current data, but it may not continue the older list.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 impl Store {
@@ -514,6 +534,22 @@ impl Store {
         memory_id: &str,
         limit: usize,
         offset: usize,
+    ) -> Result<RelatedKnowledgeReport> {
+        self.related_knowledge_page_checked(memory_id, limit, offset, None)
+    }
+
+    /// One page plus snapshot checking across requests.
+    ///
+    /// The ranking is a total order, so offsets are stable for an unchanged
+    /// vault. If data changes between pages, the returned `snapshot` differs
+    /// from `expected_snapshot` and `changed` is true: the caller should restart
+    /// from offset 0 instead of appending rows that may duplicate or skip.
+    pub fn related_knowledge_page_checked(
+        &self,
+        memory_id: &str,
+        limit: usize,
+        offset: usize,
+        expected_snapshot: Option<&str>,
     ) -> Result<RelatedKnowledgeReport> {
         let target = self
             .get_memory(memory_id)?
@@ -753,6 +789,9 @@ impl Store {
             &conflicts,
             10,
         );
+        let snapshot = candidate_snapshot(&rows);
+        let changed = expected_snapshot.is_some_and(|expected| expected != snapshot);
+        let next_offset = offset.checked_add(limit).filter(|next| *next < classified);
         let rows = rows.into_iter().skip(offset).take(limit).collect();
         Ok(RelatedKnowledgeReport {
             rows,
@@ -761,6 +800,12 @@ impl Store {
             classified,
             offset,
             digest,
+            scan_limit: MAX_PROVENANCE_MEMORIES,
+            available: total_memories.max(0) as usize,
+            omitted: (total_memories.max(0) as usize).saturating_sub(memories.len()),
+            next_offset,
+            snapshot,
+            changed,
         })
     }
 
@@ -1055,6 +1100,29 @@ fn read_decision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDecision> {
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
     })
+}
+
+/// Stable fingerprint of the ranked candidate list.
+///
+/// Ids, relations and confidence bits are hashed in rank order with FNV-1a, so
+/// a page request can tell whether the list it continues is still the same.
+fn candidate_snapshot(rows: &[RelatedKnowledge]) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for row in rows {
+        feed(row.memory_id.as_bytes());
+        feed(b"\n");
+        feed(row.relation.as_str().as_bytes());
+        feed(b"\n");
+        feed(&row.confidence.to_bits().to_le_bytes());
+        feed(b"\n");
+    }
+    format!("{hash:016x}")
 }
 
 fn pair_ids(memories: &[crate::models::Memory]) -> Vec<String> {

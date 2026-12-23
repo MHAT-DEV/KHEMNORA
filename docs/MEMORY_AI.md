@@ -94,10 +94,28 @@ echo is rejected with an explicit error rather than shown or stored as a
 summary.
 
 The desktop summary dialog also attributes each sentence of the summary against
-the covered memories (`attribute_summary`). A sentence is shown as sourced,
-partly sourced or unsupported with the source ids whose vocabulary it matched.
+the covered memories (`attribute_summary`). Attribution works per claim, not per
+whole sentence:
+
+- Terms are folded and weighted; a word that appears in most records carries
+  little weight, and shared generic vocabulary alone never attributes a source.
+- Long Thai runs are compared by character bigrams that keep combining marks,
+  so punctuation and spacing differences do not break a match.
+- A sentence whose claims are only covered by combining several records is
+  reported as partly sourced with `combinedSources = true` and every source id.
+- Opposite polarity or different numbers between cited records set
+  `conflictingSources = true`; both sides stay cited and the sentence is not
+  marked direct.
+- A record outside its valid time sets `outdatedSource = true` and is described
+  as historical.
+- Every result keeps short `sourceExcerpts`, matched and unmatched terms, a
+  coverage value and a one-line `explanation`.
+
 This is a coverage check, not factual verification: it can flag an unsupported
-sentence, but a sourced label does not prove the sentence true.
+sentence, but a sourced label does not prove the sentence true. Cross-language
+paraphrases with no shared vocabulary are reported unsupported rather than
+guessed. The deterministic topic digest in related knowledge stays available
+when no model is configured.
 
 ## Desktop
 

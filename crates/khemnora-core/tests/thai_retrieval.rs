@@ -27,3 +27,66 @@ fn thai_and_english_retrieval_is_measured() {
     assert!(lexical.overall.recall_at_10 > 0.0);
     assert!(hybrid.overall.recall_at_10 > 0.0);
 }
+
+/// Real multilingual E5 inference, only when the model is installed.
+///
+/// No model is downloaded here. Without `KHEM_E5_MODEL` the test reports the
+/// gap and stops; it never substitutes the lexical hashing embedder for a
+/// multilingual model result.
+#[test]
+#[ignore = "needs a local multilingual E5 GGUF; set KHEM_E5_MODEL"]
+fn multilingual_e5_cross_language_retrieval() {
+    let Ok(path) = std::env::var("KHEM_E5_MODEL") else {
+        eprintln!("BLOCKED: KHEM_E5_MODEL is not set; no multilingual E5 GGUF is installed.");
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let info = khemnora_core::model_capability::read_gguf_info(&path).expect("GGUF metadata");
+    let architecture = info.architecture.as_deref().unwrap_or("");
+    assert_eq!(
+        khemnora_core::embedding_model::embedding_architecture(architecture),
+        Some(true),
+        "not a supported embedder architecture: {architecture}"
+    );
+    eprintln!(
+        "model={} architecture={architecture} file_type={:?} dimensions={:?} context={:?}",
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        info.file_type,
+        info.embedding_length,
+        info.context_length
+    );
+    let embedder = khemnora_core::NeuralEmbedder::load(
+        &path,
+        &khemnora_core::NeuralConfig::default(),
+        "query: ",
+        "passage: ",
+    )
+    .expect("load multilingual E5");
+    let benchmark = khemnora_core::builtin_thai_english_benchmark();
+    let report =
+        khemnora_core::evaluate_retrieval_benchmark(&benchmark, &embedder, SearchMode::Hybrid)
+            .expect("benchmark");
+    eprintln!(
+        "queries={} recall@10={:.3} mrr={:.3} ndcg@10={:.3}",
+        report.overall.queries,
+        report.overall.recall_at_10,
+        report.overall.mrr,
+        report.overall.ndcg_at_10
+    );
+    for (language, metrics) in &report.by_language {
+        eprintln!(
+            "  {language}: queries={} recall@10={:.3} mrr={:.3} ndcg@10={:.3}",
+            metrics.queries, metrics.recall_at_10, metrics.mrr, metrics.ndcg_at_10
+        );
+    }
+    assert!(
+        report
+            .embedding
+            .as_ref()
+            .is_some_and(|embedding| embedding.semantic),
+        "a real model run must be reported as semantic"
+    );
+    assert_eq!(report.overall.queries, benchmark.cases.len());
+}

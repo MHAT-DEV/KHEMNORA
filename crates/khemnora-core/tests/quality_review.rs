@@ -3,8 +3,8 @@
 
 use khemnora_core::quality_review::{QualityDecisionStatus, QualityIssueKind, QualityScanOptions};
 use khemnora_core::{
-    CompletionRequest, CompletionResponse, KhemnoraError, LanguageProvider, MemoryKind, NewClaim,
-    NewMemory, Store, VerificationStatus,
+    CompletionRequest, CompletionResponse, KhemnoraError, LanguageProvider, MemoryKind,
+    MemoryPatch, NewClaim, NewMemory, Store, VerificationStatus,
 };
 
 fn setup() -> Store {
@@ -726,14 +726,20 @@ fn related_knowledge_scales_to_a_large_vault() {
         .expect("related");
     let elapsed = started.elapsed();
     println!(
-        "memories={count} scanned={} bounded={} classified={} elapsed_ms={}",
+        "memories={count} scanned={} available={} omitted={} bounded={} classified={} elapsed_ms={}",
         report.scanned,
+        report.available,
+        report.omitted,
         report.bounded,
         report.classified,
         elapsed.as_millis()
     );
-    assert!(report.scanned <= 1000);
-    assert_eq!(report.bounded, count > 1000);
+    assert_eq!(report.scan_limit, 1000);
+    assert!(report.scanned <= report.scan_limit);
+    assert_eq!(report.available, count);
+    assert_eq!(report.omitted, count.saturating_sub(report.scanned));
+    assert_eq!(report.bounded, count > report.scan_limit);
+    assert!(!report.snapshot.is_empty());
     assert!(elapsed.as_secs() < 60, "took {elapsed:?}");
 }
 
@@ -792,6 +798,91 @@ fn undo_supersession_removes_only_the_link_and_the_decision() {
 }
 
 #[test]
+fn undo_supersession_preserves_sources_revisions_and_audit() {
+    let mut store = setup();
+    let old = add(&mut store, "The deploy window is Friday at 10:00.");
+    let new = add(&mut store, "The deploy window is Friday at 14:00.");
+    store
+        .update_memory(
+            &old,
+            &MemoryPatch {
+                content: Some("The deploy window is Friday at 10:00 sharp.".to_string()),
+                change_note: Some("clarified".to_string()),
+                ..Default::default()
+            },
+            "test",
+        )
+        .expect("update");
+    let old_source = store
+        .attach_source(&old, None, Some("runbook.md"), Some("window 10:00"), "test")
+        .expect("source");
+    let new_source = store
+        .attach_source(&new, None, None, Some("window 14:00"), "test")
+        .expect("source");
+
+    let report = store
+        .scan_quality_issues(&QualityScanOptions {
+            near_duplicate_threshold: 0.4,
+            ..Default::default()
+        })
+        .expect("scan");
+    let issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.memory_ids.contains(&old) && issue.memory_ids.contains(&new))
+        .expect("pair issue");
+    store
+        .record_supersession(
+            &issue.id,
+            issue.kind,
+            &issue.memory_ids,
+            &old,
+            &new,
+            Some("moved the window"),
+            "test",
+        )
+        .expect("supersede");
+
+    let before_old = store.get_memory(&old).expect("read").expect("exists");
+    let before_new = store.get_memory(&new).expect("read").expect("exists");
+    let before_old_revisions = store.memory_revisions(&old).expect("revisions");
+    let before_new_revisions = store.memory_revisions(&new).expect("revisions");
+    let before_audit = store.audit_entries(1_000).expect("audit").len();
+
+    store
+        .undo_supersession(&issue.id, 0.4, "test")
+        .expect("undo");
+
+    assert_eq!(
+        store.memory_sources(&old).expect("sources"),
+        vec![old_source]
+    );
+    assert_eq!(
+        store.memory_sources(&new).expect("sources"),
+        vec![new_source]
+    );
+    assert_eq!(
+        store.memory_revisions(&old).expect("revisions"),
+        before_old_revisions
+    );
+    assert_eq!(
+        store.memory_revisions(&new).expect("revisions"),
+        before_new_revisions
+    );
+    let after_old = store.get_memory(&old).expect("read").expect("exists");
+    let after_new = store.get_memory(&new).expect("read").expect("exists");
+    assert_eq!(before_old, after_old);
+    assert_eq!(before_new, after_new);
+
+    let audit = store.audit_entries(1_000).expect("audit");
+    assert!(audit.len() > before_audit);
+    assert!(audit.iter().any(|entry| entry.action == "memory.unlink"));
+    assert!(audit
+        .iter()
+        .any(|entry| entry.action == "memory.quality.decision.clear"));
+}
+
+#[test]
 fn related_knowledge_uses_claim_relations_between_different_texts() {
     let mut store = setup();
     let left = add(&mut store, "The API limit is one hundred requests.");
@@ -808,4 +899,97 @@ fn related_knowledge_uses_claim_relations_between_different_texts() {
         .expect("claim-related memory");
     assert_eq!(row.relation.as_str(), "possible_conflict");
     assert!(!row.claim_ids.is_empty());
+}
+
+#[test]
+fn related_knowledge_reports_coverage_and_stable_paging() {
+    let mut store = setup();
+    let target = add(
+        &mut store,
+        "The release train departs Friday from platform four.",
+    );
+    let mut related_ids = Vec::new();
+    for index in 0..5 {
+        related_ids.push(add(
+            &mut store,
+            &format!("The release train departs Friday from platform four, variant {index}."),
+        ));
+    }
+    add(&mut store, "Espresso needs a fine grind.");
+
+    let first = store
+        .related_knowledge_page(&target, 2, 0)
+        .expect("first page");
+    assert_eq!(first.scanned, 7);
+    assert_eq!(first.available, 7);
+    assert_eq!(first.omitted, 0);
+    assert!(!first.bounded);
+    assert_eq!(
+        first.scan_limit,
+        khemnora_core::quality_review::MAX_PROVENANCE_MEMORIES
+    );
+    assert_eq!(first.rows.len(), 2);
+    assert_eq!(first.next_offset, Some(2));
+    assert!(!first.snapshot.is_empty());
+
+    let mut seen: Vec<String> = first.rows.iter().map(|row| row.memory_id.clone()).collect();
+    let mut offset = 2;
+    let mut previous = first.snapshot.clone();
+    loop {
+        let page = store
+            .related_knowledge_page_checked(&target, 2, offset, Some(&previous))
+            .expect("next page");
+        assert!(!page.changed, "unchanged vault must keep the snapshot");
+        assert_eq!(page.snapshot, previous);
+        seen.extend(page.rows.iter().map(|row| row.memory_id.clone()));
+        match page.next_offset {
+            Some(next) => {
+                offset = next;
+                previous = page.snapshot;
+            }
+            None => break,
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 5, "paging duplicated or skipped rows");
+
+    // A new candidate changes the snapshot: the old next page is not appended.
+    add(
+        &mut store,
+        "The release train departs Friday from platform four, a new record.",
+    );
+    let stale = store
+        .related_knowledge_page_checked(&target, 2, 2, Some(&first.snapshot))
+        .expect("stale page");
+    assert!(stale.changed);
+    assert_ne!(stale.snapshot, first.snapshot);
+}
+
+#[test]
+fn related_knowledge_deduplicates_a_memory_reachable_many_ways() {
+    let mut store = setup();
+    let target = add(&mut store, "Deployment checklist for the release train.");
+    let other = add(&mut store, "Release train deployment checklist.");
+    let topic = store
+        .resolve_entity("Release train", Some("concept"), "test")
+        .expect("entity");
+    for role in ["mentioned", "subject", "context"] {
+        store
+            .link_memory_entity(&other, &topic.id, role, "test")
+            .expect("link");
+        store
+            .link_memory_entity(&target, &topic.id, role, "test")
+            .expect("link");
+    }
+    let report = store
+        .related_knowledge_page(&target, 10, 0)
+        .expect("related");
+    let matching = report
+        .rows
+        .iter()
+        .filter(|row| row.memory_id == other)
+        .count();
+    assert_eq!(matching, 1, "one row per neighbour memory");
+    assert!(report.classified >= 1);
 }

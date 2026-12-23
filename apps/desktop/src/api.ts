@@ -197,11 +197,17 @@ export const api = {
     invoke<MemoryLink>("quality_unsupersede", { issueId }),
   qualityAiCompare: (issueId: string) =>
     invoke<MemoryPairAssessment>("quality_ai_compare", { issueId }),
-  qualityRelatedMemories: (memoryId: string, limit?: number, offset?: number) =>
+  qualityRelatedMemories: (
+    memoryId: string,
+    limit?: number,
+    offset?: number,
+    expectedSnapshot?: string,
+  ) =>
     invoke<RelatedKnowledgeReport>("quality_related_memories", {
       memoryId,
       limit: limit ?? null,
       offset: offset ?? null,
+      expectedSnapshot: expectedSnapshot ?? null,
     }),
   qualitySupersede: (
     issueId: string,
@@ -251,13 +257,17 @@ export const api = {
     }),
   entityClusters: (limit?: number) =>
     invoke<EntityCluster[]>("entity_clusters", { limit: limit ?? null }),
-  entityMemories: (entityId: string, limit?: number) =>
+  entityMemories: (entityId: string, limit?: number, offset?: number) =>
     invoke<Memory[]>("entity_memories", {
       entityId,
       limit: limit ?? null,
+      offset: offset ?? null,
     }),
-  isolatedMemories: (limit?: number) =>
-    invoke<Memory[]>("isolated_memories", { limit: limit ?? null }),
+  isolatedMemories: (limit?: number, offset?: number) =>
+    invoke<Memory[]>("isolated_memories", {
+      limit: limit ?? null,
+      offset: offset ?? null,
+    }),
   attributeSummary: (summary: string, memoryIds: string[]) =>
     invoke<AttributedStatement[]>("attribute_summary", {
       summary,

@@ -414,6 +414,12 @@ describe("MemoryQualityPanel", () => {
       bounded: false,
       classified: 2,
       offset: 0,
+      scanLimit: 1000,
+      available: 7,
+      omitted: 0,
+      nextOffset: null,
+      snapshot: "quality-snapshot",
+      changed: false,
       digest: { topic: "release train", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false },
     });
     apiMock.memoryAiSummarize.mockResolvedValue({
