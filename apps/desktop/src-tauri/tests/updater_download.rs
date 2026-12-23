@@ -81,7 +81,7 @@ impl Stub {
     }
 
     fn manifest(&self, payload_path: &str, signature: &str) {
-        self.manifest_version(payload_path, signature, "0.1.0");
+        self.manifest_version(payload_path, signature, "0.4.18");
     }
 
     fn manifest_version(&self, payload_path: &str, signature: &str, version: &str) {
@@ -120,7 +120,7 @@ fn updater(stub: &Stub) -> (tauri::App<tauri::test::MockRuntime>, Updater) {
         .endpoints(vec![stub.url("/latest.json").parse().unwrap()])
         .unwrap()
         .pubkey(embedded_pubkey())
-        // The fixture is signed for the current 0.1.0 version; accept it so the
+        // The fixture is signed for 0.4.18; accept it so the
         // download/verification path can be exercised without a newer release.
         .version_comparator(|_, _| true)
         .no_proxy()
@@ -144,7 +144,7 @@ fn signed_payload_downloads_and_verifies_with_progress() {
     let update = tauri::async_runtime::block_on(updater.check())
         .expect("check")
         .expect("update available");
-    assert_eq!(update.version, "0.1.0");
+    assert_eq!(update.version, "0.4.18");
     assert_eq!(
         update.body.as_deref(),
         Some("local updater integration test")
@@ -252,9 +252,9 @@ fn truncated_payload_is_rejected() {
 #[test]
 fn manifest_version_must_match_the_signed_version() {
     let stub = Stub::start();
-    // The fixture signature is bound to 0.1.0; a manifest claiming 0.2.0 must
-    // not be able to reuse it.
-    stub.manifest_version("/payload.bin", SIGNATURE_B64.trim(), "0.2.0");
+    // The fixture signature is bound to 0.4.18; a manifest claiming 0.4.17
+    // must not be able to reuse it.
+    stub.manifest_version("/payload.bin", SIGNATURE_B64.trim(), "0.4.17");
     stub.route(
         "/payload.bin",
         200,
@@ -281,7 +281,7 @@ fn manifest_version_must_match_the_signed_version() {
 fn manifest_without_the_current_platform_is_rejected() {
     let stub = Stub::start();
     let manifest = json!({
-        "version": "0.1.0",
+        "version": "0.4.18",
         "platforms": {
             "linux-x86_64": { "url": stub.url("/payload.bin"), "signature": SIGNATURE_B64.trim() }
         }

@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -290,14 +289,14 @@ impl TemporalRelation {
 }
 
 /// Parse one RFC 3339 instant, or a date interpreted as its UTC midnight.
-pub fn parse_instant(value: &str) -> Result<DateTime<Utc>> {
+pub fn parse_instant(value: &str) -> Result<jiff::Timestamp> {
     let value = value.trim();
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
-        return Ok(parsed.with_timezone(&Utc));
+    if let Ok(parsed) = value.parse::<jiff::Timestamp>() {
+        return Ok(parsed);
     }
-    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        if let Some(midnight) = date.and_hms_opt(0, 0, 0) {
-            return Ok(DateTime::from_naive_utc_and_offset(midnight, Utc));
+    if let Ok(date) = value.parse::<jiff::civil::Date>() {
+        if let Ok(zoned) = date.to_zoned(jiff::tz::TimeZone::UTC) {
+            return Ok(zoned.timestamp());
         }
     }
     Err(KhemnoraError::Invalid(format!(
@@ -2797,5 +2796,37 @@ mod tests {
         let result = evaluate_claim_confidence(&inputs);
         assert!(result.value.unwrap() <= 0.75);
         assert!(result.unknowns.iter().any(|u| u.contains("unknown")));
+    }
+
+    #[test]
+    fn parse_instant_accepts_rfc3339_offsets_and_dates() {
+        let utc = parse_instant("2026-12-23T03:00:00Z").unwrap();
+        let offset = parse_instant("2026-12-23T10:00:00+07:00").unwrap();
+        assert_eq!(utc, offset);
+        let midnight = parse_instant("2026-12-23").unwrap();
+        assert_eq!(midnight, parse_instant("2026-12-23T00:00:00Z").unwrap());
+        // Existing vault rows may carry sub-millisecond precision.
+        let precise = parse_instant("2026-12-23T03:00:00.123456789Z").unwrap();
+        assert_eq!(
+            crate::format_rfc3339_millis(precise),
+            "2026-12-23T03:00:00.123Z"
+        );
+        assert!(parse_instant("not a timestamp").is_err());
+        assert!(parse_instant("2026-13-40").is_err());
+    }
+
+    #[test]
+    fn formatting_keeps_the_persisted_millisecond_utc_shape() {
+        let parsed = parse_instant("2026-12-23T03:00:00.123456Z").unwrap();
+        assert_eq!(
+            crate::format_rfc3339_millis(parsed),
+            "2026-12-23T03:00:00.123Z"
+        );
+        let shifted = crate::shift_rfc3339(
+            "2026-12-23T03:00:00.123Z",
+            jiff::SignedDuration::from_hours(-1),
+        )
+        .unwrap();
+        assert_eq!(shifted, "2026-12-23T02:00:00.123Z");
     }
 }

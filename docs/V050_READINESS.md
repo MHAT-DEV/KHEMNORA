@@ -1,64 +1,107 @@
 # v0.5.0 readiness matrix
 
-**Candidate:** KHEMNORA 0.4.18 (internal milestone, schema v13)
-**Baseline:** 0.4.17 at `9d1dbb0b38e0f0cd3c589e7494b5e41fb85756cd`
-**Decision:** **NOT a v0.5.0 release candidate yet.** No public release, tag or
-installer publication was performed.
+**Candidate:** KHEMNORA 0.4.19 (internal milestone, schema v13)
+**Baseline:** 0.4.18 at `56e0d011716d007a915db534a3befe63c01da683`
+**Decision:** **NOT a v0.5.0 release candidate.** No tag, GitHub Release,
+installer publication or updater manifest was produced.
 
-Status meanings:
+Status meanings (used exactly):
 
-- **PASS**: implemented and verified by the named evidence in this tree.
+- **PASS**: implemented and verified by the evidence named in this tree.
 - **PARTIAL**: some real evidence exists, but a material part is missing.
 - **BLOCKED**: depends on external infrastructure, a disposable machine/user,
-  or a model that is not available here.
-- **NOT TESTED**: locally possible in principle, but not executed.
-- **FAIL**: a real defect or security gap was found.
+  a certificate, or a model that is not available here.
+- **NOT TESTED**: possible in principle, but not executed.
+- **NOT APPLICABLE**: the requirement does not apply to this product/package.
 
-| Area | Status | Evidence | Remaining gap |
-| --- | --- | --- | --- |
-| SQLite advisory RUSTSEC-2026-0459 | **PASS** | `rusqlite 0.44` / `libsqlite3-sys 0.41`; `cargo audit --no-fetch` reports no vulnerability; runtime version pin in `crates/khemnora-sqlite/tests/encryption.rs` | None for this advisory. |
-| `chrono` unmaintained warning | **PARTIAL** | `RUSTSEC-2026-0543` documented; no patched release exists | Migrate to `jiff`/`time`, or record a written long-term acceptance. |
-| Secure first launch / no plaintext auto-creation | **PASS** | Desktop startup inspects vault state and shows setup; `open_session` refuses to create; unit tests cover uninitialized, encrypted, legacy plaintext, interrupted and needs-recovery states | Plaintext compatibility remains an explicit advanced opt-in. |
-| Encrypted vault creation and recovery key | **PASS** | Key envelope written before the database; recovery key shown once; wrong key rejected; recovery key unlocks (`vault.rs` tests); packaged first-launch E2E | None known. |
-| Legacy plaintext detection and conversion | **PASS** | Explicit warning and consent; verified backup and original preserved; capacity/write preflight; interrupted conversion keeps the original usable | Real large-vault conversion time is not benchmarked. |
-| Desktop claim-history workflow | **PASS** | `ClaimHistoryPanel.tsx`, Tauri commands, `integrations.rs`, packaged restart E2E undo | None known. |
-| Desktop entity-review workflow | **PASS** | `entity-review.ps1`: 29 checks, 0 failed, driving aliases, candidate discovery, preview, proposal, approval, confirmed apply, restart history and confirmed snapshot revert in the packaged UI; DB and audit verified after both directions | Incompatible-type rejection is covered by backend tests, not the packaged UI. |
-| Packaged restart persistence | **PASS** | `restart-persistence.ps1`: 29 checks, 0 failed, two normal closes/relaunches | Settings persistence beyond the isolated vault path/WebView profile is not separately asserted. |
-| Packaged Desktop UI Automation | **PASS** | `packaged-tests.ps1`: 33 checks, 0 failed against 0.4.18 | Native file dialogs and OS prompts remain outside UI Automation. |
-| Installer artifact creation | **PASS** | 0.4.18 MSI (23,465,984 B) and NSIS setup (15,057,687 B) built locally | Unsigned. |
-| Packaged first launch from the MSI payload | **PASS** | `installer-validation.ps1`: 33 checks, 0 failed, 5 blocked; administrative extraction, isolated vault/WebView, encrypted setup, store/search, restart and vault verification | Administrative extraction is not a fresh installation. |
-| Fresh-install runtime E2E (registry, shortcuts, uninstall registration) | **BLOCKED** | Isolated harness built in `scripts/installer/` | A disposable Windows VM/Sandbox or separate test user is required. |
-| Uninstall preserves user data | **BLOCKED** | Documented policy: vault, master credential, recovery material and PATH entry are preserved | Runtime not executed: it would uninstall the only shared-profile installation. |
-| Upgrade from the previous supported version | **BLOCKED** | Core migration/backup tests pass; previous MSI exists historically | Runtime not executed: it would overwrite the only shared-profile installation. |
-| Installer rollback / interrupted transaction | **PARTIAL** | Supervisor rollback suite: crash, wrong version, hang, tampered snapshot, interrupted rollback idempotence, vault untouched | MSI/NSIS-level failure injection is **NOT TESTED**. |
-| Signed updater artifact | **BLOCKED** | Public updater key configured; `TAURI_SIGNING_PRIVATE_KEY` absent; workflow refuses without it | External signing secret and a signed updater E2E. |
-| Updater trust rejection matrix | **PASS** | `release_trust.rs` (16 tests), `updater_signature.rs`, `updater_download.rs`, local `khem-release-trust` run accepted the fixture and rejected tampering | The full workflow has not run on GitHub Actions. |
-| Authenticode / code signing | **BLOCKED** | Local installers unsigned; `sign-windows.ps1` supports a store certificate | Publicly trusted certificate, timestamp authority and a signing order that precedes updater signing. |
-| 1K/10K/100K performance | **PASS** | Measured in 0.4.17 (search p50 2.0/13.7/99.0 ms, Recall@10 0.90/0.95/0.95) | No retrieval change this round, so not rerun; 1M remains **NOT TESTED**. |
-| Multilingual E5 model validation | **BLOCKED** | Capability detection, prefixes and Thai/English fixture exist | No multilingual E5 GGUF is installed, or explicitly scope v0.5.0 to English-first embeddings. |
-| Vault backup/restore and portability hardening | **PASS** | Corrupted encrypted backup, fresh restore plus audit verification, malformed imports, missing link endpoints, export/import determinism | Physical power loss and multi-hour soak remain untested. |
-| Release workflow preflight | **PARTIAL** | Validates tag/version/changelog, now verifies draft artifacts before publication | Not executed on GitHub Actions because no tag or signing secret exists. |
-| Security review | **PARTIAL** | First-launch plaintext gap fixed; threat model and risk register updated in `SECURITY.md` | No formal penetration test or certification; installer privileges and Authenticode remain externally blocked. |
+## P0 gates
 
-## Release blockers for v0.5.0
+| Gate | Status | Evidence | Remaining limitation / prerequisite | Blocks v0.5.0 |
+| --- | --- | --- | --- | --- |
+| Secure first launch; no implicit plaintext vault | **PASS** | Desktop startup inspects vault state; `open_session` refuses creation; unit and packaged first-launch tests | Plaintext creation remains an explicit advanced opt-in | No |
+| Encrypted vault creation and recovery key | **PASS** | Envelope written before the database; one-time recovery key; wrong key rejected; recovery key unlocks (`vault.rs` tests) | None known | No |
+| Legacy plaintext detection and conversion | **PASS** | Explicit warning/consent, verified backup, original preserved, interrupted conversion recoverable | Large-vault conversion time is not benchmarked | No |
+| Schema version | **PASS** | v13 unchanged; no migration added in 0.4.19 | None | No |
+| Installer isolation guard | **PASS** | `scripts/installer/preflight.ps1` exits 2 on this shared profile and changes nothing; `run-isolated.ps1` refuses without Windows Sandbox | None for the guard itself | No |
+| Isolated Windows environment established | **BLOCKED** | No Windows Sandbox executable, no disposable VM, no administrator rights (`TheFactoORG`, Windows 11 Pro N for Workstations 10.0.26200) | A disposable Windows VM or Windows Sandbox with the installer artifacts | Yes |
+| Fresh install, uninstall, reinstall runtime | **BLOCKED** | Harness implemented in `scripts/installer/isolated-lifecycle.ps1`; refuses this profile | Must run in the disposable environment above | Yes |
+| Upgrade from previous supported MSI | **BLOCKED** | Harness now uninstalls the current build, installs 0.4.18, creates a vault, upgrades and rechecks data | Same disposable environment; previous MSI is present locally | Yes |
+| Interrupted install / MSI rollback | **PARTIAL** | Supervisor rollback suite covers crash, hang, wrong version, tampered snapshot and interrupted rollback | Deliberate msiexec termination and MSI rollback inspection are **NOT TESTED** | Yes |
+| MSI payload first-launch E2E | **PASS** | `installer-validation.ps1` on 0.4.19: 33 checks, 0 failed, 4 blocked, 0 not tested. Encrypted setup, recovery key, store/search, restart, vault/audit verify; existing user installation unchanged | Administrative extraction is not a fresh installation | No |
+| MSI metadata and upgrade guards | **PASS** | Opened the built 0.4.19 MSI read-only: `ProductVersion=0.4.19`, pinned UpgradeCode, `WIX_UPGRADE_DETECTED`/`WIX_DOWNGRADE_DETECTED` rows and the NSIS coexistence launch condition | Static inspection only; upgrade runtime remains blocked | No |
+| Packaged Desktop UI Automation | **PASS** | `packaged-tests.ps1` on 0.4.19: 33 checks, 0 failed, driving the real release binary (Explorer paging, connection paths, themes, narrow layout, supersession undo with database/audit verification) | Native OS dialogs are outside UI Automation | No |
+| Packaged restart persistence | **PASS** | `restart-persistence.ps1` on 0.4.19: 29 checks, 0 failed; two normal closes/reopens, encrypted vault, audit chain, search and byte-equivalent memory record | Settings beyond the isolated vault/WebView path are not separately asserted | No |
+| Entity merge and revert | **PASS** | `entity-review.ps1` on 0.4.19: 29 checks, 0 failed; alias add/remove, preview, proposal, approval, confirmed apply, restart history, confirmed revert, database/audit verification after both directions | Incompatible-type rejection is a backend test, not this UI path | No |
+| Updater public key matches signing key | **PASS** | Decoded `tauri.conf.json` public key equals the local `.pub` key (boolean comparison only; no key contents printed) | Local key presence only; GitHub secret not inspectable | No |
+| Genuine signed updater artifact | **PASS** | `KHEMNORA_0.4.19_x64-setup.exe` signed with the real key; `khem-release-trust` accepted it after the package was Authenticode-signed | An installed in-app update is still not run | No |
+| Updater rejection matrix | **PASS** | `release_trust.rs` 18, `release_trust_cli.rs` 7, `updater_signature.rs` 3, `updater_download.rs` 10 tests; tamper, wrong key, wrong version, wrong host, missing signature, invalid metadata, checksum mismatch | The full GitHub Actions workflow has not run | No |
+| In-app update install and rollback | **NOT TESTED** | Tauri download/verify path is tested against a local stub; supervisor rollback is tested | Needs an installed build in the disposable environment | Yes |
+| Production Authenticode signing | **BLOCKED** | Only a self-signed `CN=KHEMNORA` development certificate exists; no timestamp authority is reachable | Publicly trusted OV/EV certificate with secure key access and a reachable RFC 3161 TSA | Yes |
+| Authenticode development tooling | **PARTIAL** | 0.4.19 MSI and NSIS signed with the self-signed development certificate; `verify-windows-signature.ps1` confirmed both signers and the updater signature still verified afterwards; strict trust/timestamp verification failed closed | No timestamp (all tried TSAs unreachable) and no trusted chain; the GitHub Actions path is unexecuted | No |
+| Release workflow fail-closed enforcement | **PARTIAL** | `release.yml` requires Authenticode unless explicitly opted out, signs during bundling, verifies the draft, then verifies updater trust; YAML parses | Not executed on GitHub Actions: no tag was created and secrets/variables cannot be verified here | Yes |
 
-1. Run installer fresh-install, uninstall and upgrade E2E on a disposable
-   Windows VM/Sandbox or separate user, including failure injection.
-2. Configure updater signing and execute a signed updater E2E; publish only
-   after the draft-verification gate.
-3. Configure a publicly trusted code-signing certificate with a reachable
-   timestamp authority, in the correct order relative to updater signing.
-4. Validate a real multilingual embedding model, or explicitly scope v0.5.0 to
-   English-first embeddings.
-5. Decide whether to migrate `chrono` or accept its unmaintained status in
-   writing.
+## P1 gates
 
-Resolved since 0.4.17: the plaintext-first-launch gap and the packaged
-entity-review merge/revert gap.
+| Gate | Status | Evidence | Remaining limitation / prerequisite | Blocks v0.5.0 |
+| --- | --- | --- | --- | --- |
+| Multilingual text preparation | **PASS** | NFKC applied to derived index and query; Thai/CJK bigram FTS; eight-language retrieval fixture; full-width/decomposed/Hangul tests | Existing vaults need one `khem index --rebuild` | No |
+| Multilingual neural retrieval | **BLOCKED** | `multilingual-e5-small` is a curated target with prefixes and capability checks; `scripts/validate-multilingual.ps1` exits 2 without a model | A multilingual E5 GGUF and a measured benchmark run | Yes |
+| Multilingual documentation | **PASS** | `docs/MULTILINGUAL.md` records the language matrix, model decision and reproducible procedure | UI translations remain AI first passes | No |
+| `chrono` unmaintained dependency | **PASS** | Migrated to `jiff`; RFC 3339 compatibility tests; `cargo audit --no-fetch` reports no warning | None | No |
+| Regression suite | **PASS** | Rust 866 passed / 0 failed / 28 ignored in 67 suites; frontend 208 passed in 43 files; Clippy, fmt, doc build and production frontend build pass | `--all-features` was not run: cuda/vulkan/metal need GPU toolchains. Packaged desktop runs are listed separately above | No |
+| Security review | **PARTIAL** | Threat model and findings updated (K-26, K-27, K-28) | No independent penetration test or cryptographic audit |
+
+## Isolation preflight evidence
+
+`scripts/installer/preflight.ps1` was executed read-only on this machine and
+exited 2:
+
+- Session `TheFacto\TheFactoORG`, `administrator=false`, Windows 11 Pro N for
+  Workstations 10.0.26200.
+- The Windows Sandbox executable is absent. Hyper-V services are running but
+  the session is not a detected VM (`looks_like_vm=false`).
+- An existing KHEMNORA 0.4.0 installation is registered at
+  `C:\Users\TheFactoORG\AppData\Local\KHEMNORA`; the vault, WebView and updater
+  configuration paths exist.
+- `run-isolated.ps1` also refuses: Windows Sandbox is not available.
+
+Nothing was installed, uninstalled, migrated or written to the user's vault by
+this preflight.
+
+The packaged automation runs used a random in-process `KHEMNORA_MASTER_KEY`
+because Windows Credential Manager returned OS error 8 in this automation
+session. Production vaults use Credential Manager; that storage path is covered
+by unit tests, but this particular packaged run did not exercise it.
+
+## Release risk summary
+
+The release trust chain is materially stronger: the updater gate now checks
+checksums, artifact origin, and the version bound into each signature, and a
+real signed installer passes it while tampered variants fail. Timestamp
+handling no longer depends on an unmaintained crate. Multilingual *lexical*
+handling is tested; multilingual *semantic* quality is still unmeasured.
+
+The remaining P0 risks are environmental, not code-level: no disposable
+Windows machine for install/uninstall/upgrade verification, and no publicly
+trusted Authenticode certificate or timestamp authority. Neither can be
+honestly claimed as passed from this machine.
+
+## Remaining blockers for v0.5.0
+
+1. Run `scripts/installer/isolated-lifecycle.ps1` in a disposable Windows
+   VM/Sandbox, including fresh install, uninstall data preservation, reinstall,
+   upgrade from 0.4.18, and interrupted-install recovery.
+2. Configure a publicly trusted code-signing certificate, a secure key
+   mechanism and a reachable RFC 3161 timestamp authority; then execute the
+   release workflow once.
+3. Install a multilingual E5 GGUF and run `scripts/validate-multilingual.ps1`
+   (or explicitly scope v0.5.0 to lexical/English-first embeddings).
+4. Run a real in-app update and rollback from an installed build.
 
 ## Not claimed
 
 - No v0.5.0 tag, GitHub Release, installer publication or updater manifest.
-- No claim that every listed blocker is resolved.
-- No signed installer or updater artifact.
-- No security certification or penetration-test completion.
+- No production Authenticode signature or timestamp.
+- No multilingual semantic retrieval result.
+- No independent security certification or penetration test.
+- No full installer lifecycle E2E. The MSI payload test is not a fresh install.

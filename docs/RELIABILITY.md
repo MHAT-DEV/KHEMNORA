@@ -319,7 +319,8 @@ clean exit. A crash or forced kill of the desktop can still orphan the child.
   `libsqlite3-sys` from 0.30 to 0.41, clearing RUSTSEC-2026-0459. The runtime C
   library remains the SQLite3 Multiple Ciphers amalgamation (SQLite 3.54.1);
   a test in `khemnora-sqlite` asserts the linked runtime is at least 3.54.0.
-  `chrono` remains an unmaintained-crate warning (RUSTSEC-2026-0543).
+  The `chrono` unmaintained warning (RUSTSEC-2026-0543) was resolved in 0.4.19
+  by migrating to `jiff`; `cargo audit` is clean.
 - Entity-channel fusion was measured, not guessed: at weight 0.8 an entity-only
   hit ranked above an exact lexical hit. Weight 0.5 makes the lexical hit win;
   the retrieval-quality corpus stayed at Recall@10 0.819 / MRR 0.944.

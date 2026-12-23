@@ -1,12 +1,13 @@
 //! Verify signed updater artifacts before a release is published.
 //!
 //! Usage:
-//!   khem-release-trust --manifest latest.json --version 0.4.18 \
-//!       --artifacts DIR [--checksums SHA256SUMS.txt] [--config tauri.conf.json]
+//!   khem-release-trust --manifest latest.json --version 0.4.19 \
+//!       --artifacts DIR --checksums SHA256SUMS.txt [--config tauri.conf.json]
 //!
 //! Exit code 0 means every Windows platform entry in the manifest has an
 //! existing artifact, a valid signature from the configured public key and a
-//! matching checksum when one is required.
+//! matching checksum. Checksums are required: a release verifier must not be
+//! able to pass with only one source of truth.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,7 +18,7 @@ use khemnora_desktop_lib::release_trust::{embedded_public_key, parse_checksums, 
 fn usage() -> ! {
     eprintln!(
         "usage: khem-release-trust --manifest <latest.json> --version <version> \
-         --artifacts <dir> [--checksums <SHA256SUMS.txt>] [--config <tauri.conf.json>]"
+         --artifacts <dir> --checksums <SHA256SUMS.txt> [--config <tauri.conf.json>]"
     );
     std::process::exit(2)
 }
@@ -60,21 +61,17 @@ fn run() -> Result<(), String> {
     let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
         .map_err(|error| format!("invalid {}: {error}", manifest.display()))?;
 
-    let checksums: Option<BTreeMap<String, String>> = match checksums {
-        Some(path) => {
-            let text = std::fs::read_to_string(&path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-            Some(parse_checksums(&text))
-        }
-        None => None,
-    };
+    let checksum_path = checksums.ok_or_else(|| "--checksums is required".to_string())?;
+    let text = std::fs::read_to_string(&checksum_path)
+        .map_err(|error| format!("cannot read {}: {error}", checksum_path.display()))?;
+    let checksums: BTreeMap<String, String> = parse_checksums(&text);
 
     let verified = verify_manifest(
         &manifest,
         &version,
         &artifacts,
-        checksums.as_ref(),
-        checksums.is_some(),
+        Some(&checksums),
+        true,
         &public_key,
     )?;
     for artifact in verified {

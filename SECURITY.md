@@ -73,6 +73,9 @@ with the same prominence as fixes.
 | K-23 | Low | Accepted | An ANN rebuild holds one immediate write transaction while training and assigning. It delays other writers but cannot corrupt data; it is an explicit local or admin-gated operation. |
 | K-24 | Info | Accepted | ANN centroids and assignments are derived from embeddings and live in the same (encrypted) vault. On an unencrypted vault they add no plaintext class that embeddings did not already expose. |
 | K-25 | Medium | Fixed | Desktop first launch silently created a plaintext vault. Startup now inspects the vault directory and shows setup instead: encrypted creation is primary, plaintext creation needs explicit confirmation, legacy plaintext is opened only explicitly, and conversion keeps a verified backup and the original. `open_session` refuses to create a database. |
+| K-26 | Medium | Fixed | The pre-publication updater gate verified the artifact signature but not the application version bound into its trusted comment, so `latest.json` could announce a different version than the signed artifact. The gate now requires a matching `version:` and rejects signatures without one. |
+| K-27 | Info | Fixed | `chrono` became unmaintained (RUSTSEC-2026-0543). RFC 3339 timestamp handling migrated to `jiff` with format-compatibility tests; `cargo audit` reports no remaining warning. |
+| K-28 | Medium | Blocked | Windows installer and executable Authenticode is not production-signed: no publicly trusted certificate exists here and no timestamp authority is reachable. The release workflow now fails closed unless signing is configured, or an explicit unsigned non-production flag is set. |
 
 ## Controls implemented
 
@@ -254,6 +257,10 @@ both files is required.
   IVF-Flat and has not yet beaten the bounded exact path at the measured sizes;
   retrieval quality and latency limits are documented in
   `KNOWN_LIMITATIONS.md` and `PHASE10.md`.
+- Windows installers and executables are not production-Authenticode-signed in
+  this environment. Only a self-signed development certificate exists, and no
+  timestamp authority was reachable. Fresh-install/uninstall/upgrade runtime
+  testing is also blocked without a disposable Windows environment.
 - Prompt-injection defense reduces risk; it cannot prove a model will never be
   swayed by hostile data.
 - The heuristic tokenizer is an estimate.

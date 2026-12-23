@@ -61,11 +61,8 @@ impl ClientRecord {
     pub fn is_expired(&self, now: &str) -> bool {
         match &self.expires_at {
             None => false,
-            Some(expires) => match (
-                chrono::DateTime::parse_from_rfc3339(expires),
-                chrono::DateTime::parse_from_rfc3339(now),
-            ) {
-                (Ok(expires), Ok(now)) => now >= expires,
+            Some(expires) => match (crate::parse_rfc3339(expires), crate::parse_rfc3339(now)) {
+                (Some(expires), Some(now)) => now >= expires,
                 // Fail closed on an unparseable expiry.
                 _ => true,
             },
@@ -196,7 +193,7 @@ pub fn create_client(
         ));
     }
     if let Some(expires) = &expires_at {
-        chrono::DateTime::parse_from_rfc3339(expires).map_err(|_| {
+        crate::parse_rfc3339(expires).ok_or_else(|| {
             KhemnoraError::Invalid(format!("expiry is not an RFC 3339 timestamp: {expires}"))
         })?;
     }
@@ -314,10 +311,10 @@ pub fn authenticate(store: &Store, token: &str) -> Result<McpPrincipal> {
     }
     if let Some(expires) = &expires_at {
         let expired = match (
-            chrono::DateTime::parse_from_rfc3339(expires),
-            chrono::DateTime::parse_from_rfc3339(&now_rfc3339()),
+            crate::parse_rfc3339(expires),
+            crate::parse_rfc3339(&now_rfc3339()),
         ) {
-            (Ok(expires), Ok(now)) => now >= expires,
+            (Some(expires), Some(now)) => now >= expires,
             _ => true,
         };
         if expired {

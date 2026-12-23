@@ -160,9 +160,8 @@ pub struct CognitiveRetrievalResult {
 }
 
 fn age_days(instant: &str, now: &str) -> f64 {
-    let parse = |value: &str| chrono::DateTime::parse_from_rfc3339(value).ok();
-    match (parse(instant), parse(now)) {
-        (Some(then), Some(now)) => (now - then).num_seconds().max(0) as f64 / 86_400.0,
+    match (crate::parse_rfc3339(instant), crate::parse_rfc3339(now)) {
+        (Some(then), Some(now)) => now.duration_since(then).as_secs().max(0) as f64 / 86_400.0,
         _ => 0.0,
     }
 }

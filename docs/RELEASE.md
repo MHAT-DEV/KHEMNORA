@@ -2,7 +2,7 @@
 
 > Historical release record for 0.2.0. Current status is in
 > [`V050_READINESS.md`](V050_READINESS.md) and
-> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md). No 0.4.18
+> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md). No 0.4.19
 > release has been published.
 
 Release notes and verification record for KHEMNORA 0.2.0, the first stable

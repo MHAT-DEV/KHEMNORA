@@ -30,11 +30,12 @@ zeroize = { version = "1", features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 thiserror = "1"
 toml = "0.8"
 sha2 = "0.10"
 hex = "0.4"
+unicode-normalization = "0.1"
 ureq = { version = "2", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]

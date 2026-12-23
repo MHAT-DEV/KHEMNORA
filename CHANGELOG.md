@@ -4,6 +4,75 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.19] - 2026-12-23
+
+Internal release-readiness and reliability milestone. No schema change (stays
+v13). Not a public release.
+
+### Security
+
+- The updater release gate now requires `SHA256SUMS.txt`, restricts artifact
+  URLs to the KHEMNORA GitHub release channel, and rejects a signature whose
+  trusted-comment version differs from `latest.json` (or has no signed
+  version). A manifest can no longer pair a new version with an older signed
+  artifact.
+- The release workflow performs Authenticode signing during bundling, verifies
+  the signature, timestamp and trusted chain on the drafted installers, and
+  fails closed when production signing is not configured.
+  `KHEMNORA_ALLOW_UNSIGNED_RELEASE=true` is the explicit non-production
+  opt-out.
+- Migrated timestamp handling from unmaintained `chrono`
+  (RUSTSEC-2026-0543) to `jiff`. `cargo audit` now reports no warning.
+- The derived FTS index and queries apply NFKC, so compatibility and
+  decomposed Unicode forms match their canonical form. Authoritative memories
+  are unchanged.
+
+### Added
+
+- `scripts/installer/preflight.ps1`: read-only isolation report that refuses a
+  shared profile or an existing installation.
+- `scripts/verify-windows-signature.ps1`,
+  `scripts/import-signing-certificate.ps1`,
+  `scripts/sign-tauri-bundle.ps1`, `scripts/signing-lib.ps1` and
+  `scripts/build-updater-manifest.ps1`.
+- `scripts/validate-multilingual.ps1` and `docs/MULTILINGUAL.md`, which report
+  the missing multilingual model as BLOCKED instead of substituting one.
+- `khem-release-trust` CLI integration tests and version-binding rejection
+  tests for the updater manifest.
+
+### Changed
+
+- The isolated lifecycle harness now checks WebView2, shortcuts, the audit
+  chain and vault integrity, and uninstalls the current build before the
+  previous-version upgrade baseline. `run-isolated.ps1` maps external installer
+  and previous-MSI directories read-only into Windows Sandbox.
+- `signtool.exe` discovery now covers the Windows SDK and the App
+  Certification Kit in one shared helper.
+- Version bumped to 0.4.19 in the workspace, Tauri, frontend manifests and
+  documentation.
+
+### Verified
+
+- Rust workspace: 866 passed, 0 failed, 28 ignored across 67 suites;
+  `cargo fmt --check`, Clippy with `-D warnings` and `cargo doc` pass.
+- Frontend: 208 passed in 43 files; TypeScript and the production build pass.
+- `cargo audit --no-fetch`: no warnings after the `jiff` migration.
+- Packaged MSI-payload first-launch E2E on 0.4.19: 33 checks, 0 failed,
+  4 blocked (fresh install, uninstall, upgrade and NSIS runtime).
+- Packaged Desktop UI Automation on 0.4.19: 33 checks, 0 failed.
+- Packaged restart persistence: 29 checks, 0 failed. Packaged entity
+  merge/revert: 29 checks, 0 failed, with database and audit verification
+  after both directions.
+- A Windows installer signed with the real updater key verifies through
+  `khem-release-trust`; a flipped byte, wrong version, wrong host and missing
+  signature are rejected.
+- A self-signed development certificate produced a verifiable Authenticode
+  signature on a copy of the MSI. Strict trust and timestamp verification
+  failed closed; no timestamp authority was reachable.
+- Fresh-install, uninstall and upgrade runtime testing remains **BLOCKED**:
+  this shared profile has an existing 0.4.0 installation and vault, and no
+  disposable Windows Sandbox/VM is available.
+
 ## [0.4.18] - 2026-12-23
 
 Internal security and release-readiness milestone. No schema change (stays

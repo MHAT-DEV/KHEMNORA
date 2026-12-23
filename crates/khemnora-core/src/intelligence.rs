@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -53,10 +52,8 @@ impl TemporalState {
     }
 }
 
-fn instant(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value.trim())
-        .ok()
-        .map(|parsed| parsed.with_timezone(&Utc))
+fn instant(value: &str) -> Option<jiff::Timestamp> {
+    value.trim().parse().ok()
 }
 
 /// Temporal state of `memory` at `at` (RFC 3339).
@@ -229,10 +226,10 @@ fn round4(value: f64) -> f64 {
 
 /// Score one memory for utility, freshness and calibrated confidence.
 pub fn score_memory(memory: &Memory, policy: &ScoringPolicy) -> MemoryScore {
-    let now = instant(&policy.now).unwrap_or_else(Utc::now);
+    let now = instant(&policy.now).unwrap_or_else(jiff::Timestamp::now);
     let updated = instant(&memory.updated_at);
     let age_days = updated
-        .map(|updated| (now - updated).num_seconds().max(0) as f64 / 86_400.0)
+        .map(|updated| now.duration_since(updated).as_secs().max(0) as f64 / 86_400.0)
         .unwrap_or(0.0);
 
     let half_life = policy.half_life_days.max(0.0);

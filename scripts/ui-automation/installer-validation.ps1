@@ -64,10 +64,16 @@ try {
     $nsisInfo = Get-Item $nsis
     Check 'Installer names carry the release version' ($msiInfo.Name.Contains($version) -and $nsisInfo.Name.Contains($version))
     Check 'Installer artifacts are non-empty' ($msiInfo.Length -gt 1MB -and $nsisInfo.Length -gt 1MB) "msi=$($msiInfo.Length) nsis=$($nsisInfo.Length)"
-    Check 'Installers are not Authenticode-signed' (
-        (Get-AuthenticodeSignature $msi).Status -ne 'Valid' -and
-        (Get-AuthenticodeSignature $nsis).Status -ne 'Valid'
-    ) 'expected in this unsigned local build' 'PARTIAL'
+    $msiSignature = Get-AuthenticodeSignature $msi
+    $nsisSignature = Get-AuthenticodeSignature $nsis
+    if ($msiSignature.Status -eq 'Valid' -and $nsisSignature.Status -eq 'Valid') {
+        Check 'Installers are Authenticode-signed' $true 'trusted chain'
+    } elseif ($msiSignature.SignerCertificate -and $nsisSignature.SignerCertificate) {
+        Check 'Installers carry an Authenticode signature' $true `
+            "untrusted chain: $($msiSignature.Status)/$($nsisSignature.Status)" 'PARTIAL'
+    } else {
+        Check 'Installers are Authenticode-signed' $false 'unsigned local build' 'PARTIAL'
+    }
 
     # Administrative install extracts the MSI payload without registering a
     # product or modifying the user's installation. It is not a fresh install.
@@ -189,7 +195,10 @@ try {
     Check 'Uninstall preserves user data' $false 'not run: it would uninstall the only shared-profile installation' 'BLOCKED'
     Check 'Upgrade from the previous supported version' $false 'not run: it would overwrite the only shared-profile installation' 'BLOCKED'
     Check 'NSIS installer runtime' $false 'not run: silent install would rewrite the shared HKCU uninstall record and shortcuts' 'BLOCKED'
-    Check 'Signed updater artifact and signature' $false 'TAURI_SIGNING_PRIVATE_KEY is absent; updater artifacts were intentionally not produced' 'BLOCKED'
+    $updaterSigned = (Test-Path "$nsis.sig") -and (Test-Path "$msi.sig")
+    $updaterStatus = if ($updaterSigned) { '' } else { 'BLOCKED' }
+    Check 'Signed updater artifact and signature' $updaterSigned `
+        $(if ($updaterSigned) { 'both installer signatures are present' } else { 'updater artifacts were not produced for this build' }) $updaterStatus
 } catch {
     $fatal = $_.Exception.Message
     Check 'Installer harness completed without a fatal error' $false $fatal

@@ -9,6 +9,13 @@
 //!
 //! The authoritative memory text is never changed: this only shapes derived
 //! FTS data.
+//!
+//! Both sides of the index use the same Unicode compatibility normalization
+//! (NFKC), so a full-width or decomposed form of a character matches its
+//! canonical form. Existing derived FTS rows written before this rule need one
+//! `khem index --rebuild`; authoritative memories are untouched.
+
+use unicode_normalization::UnicodeNormalization;
 
 /// One searchable unit produced from user text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +103,7 @@ pub(crate) fn search_units(text: &str) -> Vec<SearchUnit> {
         }
     }
 
-    for c in text.chars() {
+    for c in text.nfkc() {
         if is_unsegmented(c) {
             flush_word(&mut word, &mut units);
             run.push(c);
@@ -138,7 +145,7 @@ pub(crate) fn segment_for_fts(text: &str) -> String {
         }
     }
 
-    for c in text.chars() {
+    for c in text.nfkc() {
         if is_unsegmented(c) {
             flush_word(&mut word, &mut tokens);
             run.push(c);
@@ -193,11 +200,39 @@ mod tests {
     fn mixed_scripts_keep_both_sides() {
         let segmented = segment_for_fts("ใช้ SQLite เก็บความจำ");
         assert!(segmented.starts_with("ใช ช้ sqlite "), "{segmented}");
-        assert!(segmented.contains("จำ"), "{segmented}");
+        // NFKC decomposes SARA AM into NIKHAHIT + SARA AA; both sides of the
+        // index use the same form, so the Thai content remains searchable.
+        assert!(
+            segmented.contains("จ\u{0E4D} \u{0E4D}\u{0E32}"),
+            "{segmented}"
+        );
         assert!(!segmented.contains("SQLite"), "{segmented}");
 
         let mixed = segment_for_fts("KHEMNORA 知识 库");
         assert!(mixed.contains("khemnora"), "{mixed}");
         assert!(mixed.contains("知识"), "{mixed}");
+    }
+
+    #[test]
+    fn compatibility_forms_match_their_canonical_form() {
+        // Full-width Latin letters fold to ASCII.
+        assert_eq!(segment_for_fts("ＫＨＥＭＮＯＲＡ"), "khemnora");
+        // Half-width Katakana folds to full-width; both index identically.
+        assert_eq!(segment_for_fts("ｶﾀｶﾅ"), segment_for_fts("カタカナ"));
+        // A decomposed Latin accent composes before tokenization.
+        assert_eq!(segment_for_fts("e\u{301}"), segment_for_fts("é"));
+        // Hangul Jamo compose into syllables.
+        assert_eq!(
+            segment_for_fts("\u{1112}\u{1161}\u{11AB}"),
+            segment_for_fts("한")
+        );
+    }
+
+    #[test]
+    fn query_and_index_apply_the_same_normalization() {
+        assert_eq!(
+            search_units("Ｃａｆｅ\u{301} 日本語"),
+            search_units("Café 日本語")
+        );
     }
 }

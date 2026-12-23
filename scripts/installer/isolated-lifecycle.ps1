@@ -53,6 +53,21 @@ function Find-KhemnoraInstall {
     return $null
 }
 
+function Get-WebView2Version {
+    $keys = @(
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    )
+    foreach ($key in $keys) {
+        $version = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+        if ($version) { return $version }
+    }
+    $application = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeWebView\Application'
+    if (Test-Path $application) { return 'application directory present' }
+    return $null
+}
+
 function Install-Msi {
     param([string]$Path, [string]$Label)
     $log = Join-Path $OutputDir "$Label-msi.log"
@@ -115,8 +130,13 @@ try {
     if ($install.ExitCode -ne 0 -and $install.ExitCode -ne 3010) { throw 'fresh install failed' }
     $registered = Find-KhemnoraInstall
     Check 'Fresh install is registered' ($null -ne $registered) $(if ($registered) { $registered.DisplayVersion } else { '' })
-    $installDir = if ($registered -and $registered.InstallLocation -and (Test-Path $registered.InstallLocation)) {
-        $registered.InstallLocation
+    $registeredLocation = if ($registered -and $registered.InstallLocation) {
+        $registered.InstallLocation.Trim('"')
+    } else {
+        ''
+    }
+    $installDir = if ($registeredLocation -and (Test-Path $registeredLocation)) {
+        $registeredLocation
     } elseif (Test-Path (Join-Path $env:LOCALAPPDATA 'KHEMNORA\khemnora-desktop.exe')) {
         Join-Path $env:LOCALAPPDATA 'KHEMNORA'
     } else {
@@ -127,6 +147,23 @@ try {
     Check 'Installed desktop executable exists' (Test-Path $exe) $exe
     Check 'Installed CLI sidecar exists' (Test-Path $cli) $cli
     if (-not (Test-Path $exe)) { throw 'installed executable missing' }
+    $webView2 = Get-WebView2Version
+    Check 'WebView2 runtime prerequisite is available' ($null -ne $webView2) $(if ($webView2) { $webView2 } else { 'not installed' })
+    $startMenu = @(
+        Get-ChildItem (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs') -Recurse -Filter 'KHEMNORA*.lnk' -ErrorAction SilentlyContinue
+        Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Recurse -Filter 'KHEMNORA*.lnk' -ErrorAction SilentlyContinue
+    )
+    Check 'Start menu shortcut exists' ($startMenu.Count -gt 0) (($startMenu | ForEach-Object FullName) -join '; ')
+    $desktopShortcuts = @(
+        Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter 'KHEMNORA*.lnk' -ErrorAction SilentlyContinue
+        Get-ChildItem (Join-Path $env:PUBLIC 'Desktop') -Filter 'KHEMNORA*.lnk' -ErrorAction SilentlyContinue
+    )
+    if ($desktopShortcuts.Count -gt 0) {
+        Check 'Desktop shortcut exists' $true (($desktopShortcuts | ForEach-Object FullName) -join '; ')
+    } else {
+        Check 'Desktop shortcut' $false 'the installer did not create one' 'NOT APPLICABLE'
+    }
+    if (-not $webView2) { throw 'WebView2 runtime is required to launch the desktop app' }
 
     New-Item -ItemType Directory -Force -Path $vault, $webview | Out-Null
     $app = Start-InstalledApp -Executable $exe -Vault $vault -WebView $webview
@@ -151,6 +188,10 @@ try {
     Check 'Restart does not repeat setup' (-not (Test-TextLike -Root $app.Window -Pattern 'Set up your vault'))
     Check 'App closes normally' (Close-TestApp -App $app -TimeoutSeconds 30)
     $app = $null
+    $audit = (& $cli --vault $vault audit --verify 2>&1 | Out-String)
+    Check 'Audit chain verifies after restart' ($LASTEXITCODE -eq 0) $audit.Trim()
+    $vaultCheck = (& $cli --vault $vault vault verify 2>&1 | Out-String)
+    Check 'Vault database verifies after restart' ($LASTEXITCODE -eq 0) $vaultCheck.Trim()
 
     # -------------------------------------------------------------- uninstall
     $uninstall = Uninstall-Msi -Path $msi -Label 'fresh'
@@ -173,14 +214,31 @@ try {
 
     # ----------------------------------------------------------------- upgrade
     if ($PreviousMsi -and (Test-Path $PreviousMsi)) {
+        $preUpgrade = Uninstall-Msi -Path $msi -Label 'pre-upgrade'
+        Check 'Current version uninstalls before the upgrade baseline' ($preUpgrade.ExitCode -eq 0 -or $preUpgrade.ExitCode -eq 3010) "exit=$($preUpgrade.ExitCode)"
+        if ($preUpgrade.ExitCode -ne 0 -and $preUpgrade.ExitCode -ne 3010) { throw 'pre-upgrade uninstall failed' }
+
         $old = Install-Msi -Path $PreviousMsi -Label 'upgrade-base'
         Check 'Previous version installs' ($old.ExitCode -eq 0 -or $old.ExitCode -eq 3010) "exit=$($old.ExitCode)"
+        if ($old.ExitCode -ne 0 -and $old.ExitCode -ne 3010) { throw 'previous version install failed' }
+        $oldRegistration = Find-KhemnoraInstall
+        $oldLocation = if ($oldRegistration -and $oldRegistration.InstallLocation) {
+            $oldRegistration.InstallLocation.Trim('"')
+        } else {
+            ''
+        }
+        $oldDir = if ($oldLocation -and (Test-Path $oldLocation)) { $oldLocation } else { $installDir }
+        $oldCli = Join-Path $oldDir 'binaries\khem.exe'
+        Check 'Previous-version CLI is available' (Test-Path $oldCli) $oldCli
+        if (-not (Test-Path $oldCli)) { throw 'previous-version CLI missing' }
         $upgradeVault = Join-Path $OutputDir 'upgrade-vault'
         New-Item -ItemType Directory -Force -Path $upgradeVault | Out-Null
-        & $cli --vault $upgradeVault init | Out-Null
-        & $cli --vault $upgradeVault mem add semantic 'Survives the installer upgrade' | Out-Null
+        & $oldCli --vault $upgradeVault init | Out-Null
+        & $oldCli --vault $upgradeVault mem add semantic 'Survives the installer upgrade' | Out-Null
         $upgrade = Install-Msi -Path $msi -Label 'upgrade'
         Check 'Upgrade to this version succeeds' ($upgrade.ExitCode -eq 0 -or $upgrade.ExitCode -eq 3010) "exit=$($upgrade.ExitCode)"
+        $upgradedRegistration = Find-KhemnoraInstall
+        Check 'Upgrade registers the new version' ($upgradedRegistration -and $upgradedRegistration.DisplayVersion -eq $version) $(if ($upgradedRegistration) { $upgradedRegistration.DisplayVersion } else { 'not registered' })
         $after = (& $cli --vault $upgradeVault --json search 'Survives the installer upgrade' 2>&1 | Out-String)
         Check 'Upgrade preserves the vault and its data' ($LASTEXITCODE -eq 0 -and $after -match 'Survives the installer upgrade')
         $app = Start-InstalledApp -Executable $exe -Vault $upgradeVault -WebView $webview

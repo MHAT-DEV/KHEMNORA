@@ -1629,6 +1629,81 @@ mod tests {
     }
 
     #[test]
+    fn multilingual_queries_retrieve_their_own_memory() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        // Escaped literals keep the fixture readable in any source encoding.
+        let memories = [
+            // Thai: Krung Thep is the capital.
+            "\u{0E01}\u{0E23}\u{0E38}\u{0E07}\u{0E40}\u{0E17}\u{0E1E}\u{0E40}\u{0E1B}\u{0E47}\u{0E19}\u{0E40}\u{0E21}\u{0E37}\u{0E2D}\u{0E07}\u{0E2B}\u{0E25}\u{0E27}\u{0E07}",
+            // Japanese: Tokyo is the capital of Japan.
+            "\u{6771}\u{4EAC}\u{306F}\u{65E5}\u{672C}\u{306E}\u{9996}\u{90FD}\u{3067}\u{3059}",
+            // Korean: Seoul is the capital of Korea.
+            "\u{C11C}\u{C6B8}\u{C740} \u{B300}\u{D55C}\u{BBFC}\u{AD6D}\u{C758} \u{C218}\u{B3C4}\u{C785}\u{B2C8}\u{B2E4}",
+            // Chinese: Beijing is the capital of China.
+            "\u{5317}\u{4EAC}\u{662F}\u{4E2D}\u{56FD}\u{7684}\u{9996}\u{90FD}",
+            "Madrid es la capital de Espa\u{F1}a",
+            "Berlin ist die Hauptstadt von Deutschland",
+            "Paris est la capitale de la France",
+        ];
+        let ids: Vec<String> = memories
+            .iter()
+            .map(|content| semantic(&mut store, content).id)
+            .collect();
+        store.reindex(&embedder).unwrap();
+
+        let queries = [
+            // Thai: capital city.
+            "\u{0E40}\u{0E21}\u{0E37}\u{0E2D}\u{0E07}\u{0E2B}\u{0E25}\u{0E27}\u{0E07}",
+            // Japanese: the capital of Japan.
+            "\u{65E5}\u{672C}\u{306E}\u{9996}\u{90FD}",
+            // Korean: capital of Korea.
+            "\u{B300}\u{D55C}\u{BBFC}\u{AD6D} \u{C218}\u{B3C4}",
+            // Chinese: the capital of China (contiguous in the memory).
+            "\u{4E2D}\u{56FD}\u{7684}\u{9996}\u{90FD}",
+            "capital Espa\u{F1}a",
+            "Hauptstadt Deutschland",
+            "capitale France",
+        ];
+        for (query, expected) in queries.iter().zip(&ids) {
+            let result = store
+                .hybrid_search(&RetrievalQuery::for_text(*query), &embedder)
+                .expect("multilingual search");
+            assert!(
+                result.hits.iter().any(|hit| &hit.memory.id == expected),
+                "query {query:?} did not retrieve its memory; got {:?}",
+                result
+                    .hits
+                    .iter()
+                    .map(|hit| hit.memory.content.clone())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn compatibility_forms_match_in_fts_retrieval() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let memory = semantic(&mut store, "\u{FF2B}\u{FF28}\u{FF25}\u{FF2D}\u{FF2E}\u{FF2F}\u{FF32}\u{FF21} \u{FF56}\u{FF41}\u{FF55}\u{FF4C}\u{FF54} note");
+        store.reindex(&embedder).unwrap();
+
+        let result = store
+            .hybrid_search(&RetrievalQuery::for_text("KHEMNORA vault"), &embedder)
+            .expect("search");
+        let hit = result
+            .hits
+            .iter()
+            .find(|hit| hit.memory.id == memory.id)
+            .expect("full-width memory must be found through its canonical form");
+        assert!(
+            hit.channels.iter().any(|channel| channel == "fts"),
+            "expected the FTS channel, got {:?}",
+            hit.channels
+        );
+    }
+
+    #[test]
     fn single_thai_character_query_is_safe() {
         let mut store = setup();
         let embedder = HashingEmbedder::default();

@@ -641,6 +641,13 @@ It also hardens the release trust chain (fail-closed updater artifact
 verification before publication) and adds isolated installer lifecycle
 infrastructure. Internal milestone, no public release
 ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.19 tightens that trust chain: the updater gate now requires checksums,
+pins artifact URLs to the KHEMNORA release channel and checks the version bound
+into each signature; the release workflow Authenticode-signs installers during
+bundling and fails closed without production signing. It also migrates from
+unmaintained `chrono` to `jiff`, normalizes multilingual text with NFKC, and
+adds a read-only installer isolation preflight. Internal milestone, no public
+release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

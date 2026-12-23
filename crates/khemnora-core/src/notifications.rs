@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::db::Store;
 use crate::error::{KhemnoraError, Result};
-use crate::now_rfc3339;
+use crate::{format_rfc3339_millis, now_rfc3339};
 
 /// Maximum actions attached to one notification.
 pub const MAX_NOTIFICATION_ACTIONS: usize = 4;
@@ -814,8 +814,9 @@ impl Store {
     /// Active entries, including every unresolved critical one, are kept.
     pub fn clear_notifications(&mut self, older_than_days: u32) -> Result<usize> {
         let days = i64::from(older_than_days.clamp(1, 3_650));
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(days))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let cutoff = format_rfc3339_millis(
+            jiff::Timestamp::now() - jiff::SignedDuration::from_hours(days * 24),
+        );
         let tx = self.transaction()?;
         let changed = tx.execute(
             "DELETE FROM notifications WHERE created_at < ?1 \

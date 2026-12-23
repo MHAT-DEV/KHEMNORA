@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use khemnora_desktop_lib::release_trust::{
-    embedded_public_key, parse_checksums, verify_artifact, verify_manifest,
+    allowed_artifact_url, embedded_public_key, parse_checksums, signed_version, verify_artifact,
+    verify_manifest,
 };
 use minisign_verify::PublicKey;
 use serde_json::{json, Value};
@@ -16,6 +17,11 @@ use tempfile::TempDir;
 const CONFIG: &str = include_str!("../tauri.conf.json");
 const PAYLOAD: &[u8] = include_bytes!("fixtures/update-payload.txt");
 const SIGNATURE: &str = include_str!("fixtures/update-payload.txt.sig");
+/// The same payload signed for 0.1.0, kept to prove the version binding.
+const OLD_SIGNATURE: &str = include_str!("fixtures/update-payload-0.1.0.txt.sig");
+/// The version bound into the committed signature fixtures. It is intentionally
+/// independent of the current application version: re-signing is a release-key
+/// operation, not part of a version bump.
 const VERSION: &str = "0.4.18";
 const ARTIFACT: &str = "KHEMNORA_0.4.18_x64-setup.exe";
 
@@ -93,6 +99,19 @@ fn a_version_mismatch_is_rejected() {
 }
 
 #[test]
+fn a_signature_bound_to_another_version_is_rejected() {
+    assert_eq!(signed_version(SIGNATURE.trim()).as_deref(), Some(VERSION));
+    assert_eq!(
+        signed_version(OLD_SIGNATURE.trim()).as_deref(),
+        Some("0.1.0")
+    );
+    let (dir, _, checksums) = fixture();
+    let manifest = manifest(OLD_SIGNATURE.trim(), VERSION, &url());
+    let error = verify(&dir, &manifest, Some(&checksums), true, &public_key()).unwrap_err();
+    assert!(error.contains("bound to version 0.1.0"), "{error}");
+}
+
+#[test]
 fn a_missing_signature_is_rejected() {
     let (dir, _, checksums) = fixture();
     let mut manifest = manifest(SIGNATURE.trim(), VERSION, &url());
@@ -158,6 +177,25 @@ fn a_non_https_url_is_rejected() {
     );
     let error = verify(&dir, &manifest, Some(&checksums), true, &public_key()).unwrap_err();
     assert!(error.contains("https"), "{error}");
+}
+
+#[test]
+fn an_https_url_outside_the_release_channel_is_rejected() {
+    let (dir, _, checksums) = fixture();
+    let manifest = manifest(
+        SIGNATURE.trim(),
+        VERSION,
+        &format!("https://example.test/{ARTIFACT}"),
+    );
+    let error = verify(&dir, &manifest, Some(&checksums), true, &public_key()).unwrap_err();
+    assert!(error.contains("release channel"), "{error}");
+    assert!(allowed_artifact_url(&url()));
+    assert!(!allowed_artifact_url(&format!(
+        "https://example.test/{ARTIFACT}"
+    )));
+    assert!(!allowed_artifact_url(&format!(
+        "http://github.com/MHAT-DEV/KHEMNORA/releases/download/v{VERSION}/{ARTIFACT}"
+    )));
 }
 
 #[test]

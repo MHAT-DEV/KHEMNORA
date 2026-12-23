@@ -1,7 +1,7 @@
-# KHEMNORA 0.4.18 - Known Limitations
+# KHEMNORA 0.4.19 - Known Limitations
 
-Honest limits of the 0.4.18 development milestone (schema version 13, unchanged
-from 0.4.17), observed or documented in this repository as of 2026-12-23.
+Honest limits of the 0.4.19 development milestone (schema version 13, unchanged
+from 0.4.18), observed or documented in this repository as of 2026-12-23.
 Sections below keep their original version headings as a record. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
@@ -728,11 +728,9 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   carry claims, consolidation history, cognitive/working state or the audit
   chain; use a vault backup for a complete copy. Import is additive and bounded
   to 100,000 memories and 64 MB, and it re-embeds/reindexes the imported rows.
-- `cargo audit` reports only the unmaintained-crate warning for
-  `chrono 0.4.46` (RUSTSEC-2026-0543); no fixed release exists. Its uses here are
-  RFC 3339 parsing/formatting and timestamps, not untrusted calendar arithmetic.
-  Migrating to `jiff` or `time` is a tracked follow-up, not a 0.4.17 release
-  blocker. RUSTSEC-2026-0459 was resolved by upgrading to `rusqlite 0.44` /
+- The `chrono` unmaintained-crate warning (RUSTSEC-2026-0543) was resolved in
+  0.4.19 by migrating RFC 3339 parsing/formatting and timestamps to `jiff`.
+  `cargo audit` now reports no warning. RUSTSEC-2026-0459 was resolved by upgrading to `rusqlite 0.44` /
   `libsqlite3-sys 0.41`; KHEMNORA's runtime SQLite remains the
   `sqlite3mc-src 2.8.0` amalgamation (SQLite 3.54.1) compiled by
   `khemnora-sqlite`, and a runtime test pins the linked version above the
@@ -741,3 +739,8 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   multilingual E5 GGUF is installed. Capability detection, prefixes and the
   Thai/English benchmark fixture exist, but no cross-language E5 quality number
   is claimed. Hashing and nomic embeddings are not substitutes for that test.
+  `scripts/validate-multilingual.ps1` reports the block and runs the real test
+  only when a model is provided. See [`MULTILINGUAL.md`](MULTILINGUAL.md).
+- The derived FTS index and queries are NFKC-normalized. Existing vaults
+  indexed before 0.4.19 should run `khem index --rebuild` once; authoritative
+  memories are unaffected.

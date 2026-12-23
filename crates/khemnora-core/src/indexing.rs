@@ -825,7 +825,13 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert!(stored_content.starts_with("จด ดจ จำ"), "{stored_content}");
+        // NFKC decomposes SARA AM into NIKHAHIT + SARA AA, so the bigrams of
+        // the last syllable are "จํ" and "ํา".
+        assert!(
+            stored_content
+                .starts_with("\u{0E08}\u{0E14} \u{0E14}\u{0E08} \u{0E08}\u{0E4D} \u{0E4D}\u{0E32}"),
+            "{stored_content}"
+        );
         assert!(stored_content.contains("memory persists across sessions"));
         assert_eq!(stored_tags, "");
     }

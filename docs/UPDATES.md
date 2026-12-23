@@ -81,10 +81,12 @@ for existing installations. Keep a protected copy.
 ## One-time GitHub setup
 
 1. The repository secret `TAURI_SIGNING_PRIVATE_KEY` must hold the updater
-   private key. **Status 2026-12-23: not available in this environment**, so no
-   updater artifact was produced for 0.4.17 and the release workflow would stop
-   at its "Require updater signing key" step. Never print or commit the value.
-   When an authorized operator has the key, configure it with:
+   private key. **Status 2026-12-23:** the key exists outside the repository at
+   `%USERPROFILE%\.khemnora-updater\khemnora.key`, and its public key matches
+   `plugins.updater.pubkey`. The GitHub repository secret itself cannot be
+   checked from this machine. A 0.4.18 NSIS installer was signed locally and
+   verified with `khem-release-trust`; an installed in-app update was not run.
+   Never print or commit the value. Configure it with:
 
    ```powershell
    gh secret set TAURI_SIGNING_PRIVATE_KEY --repo MHAT-DEV/KHEMNORA < "$env:USERPROFILE\.khemnora-updater\khemnora.key"
@@ -113,14 +115,18 @@ for existing installations. Keep a protected copy.
   disables updater artifacts when the key is absent.
 - Public key: `plugins.updater.pubkey` in `tauri.conf.json`; the private key
   must correspond to it.
+- Manual signing must pass `--app-version <version>` to
+  `tauri signer sign`. The release gate rejects a signature with no signed
+  version or one that differs from `latest.json`.
 - Endpoint: `plugins.updater.endpoints` points at the GitHub `latest.json`
   release asset.
 - Verification: `apps/desktop/src-tauri/tests/updater_signature.rs`,
-  `updater_download.rs` and `release_trust.rs` prove valid, tampered, truncated,
-  missing, unsigned, wrong-key, wrong-version and checksum-mismatched payloads
-  are rejected. `khem-release-trust` verifies a downloaded `latest.json` and its
-  artifacts against the embedded public key before the draft release is
-  published.
+  `updater_download.rs`, `release_trust.rs` and `release_trust_cli.rs` prove
+  valid, tampered, truncated, missing, unsigned, wrong-key, wrong-version,
+  out-of-channel and checksum-mismatched payloads are rejected.
+  `khem-release-trust` verifies a downloaded `latest.json` and its artifacts
+  against the embedded public key and the version bound into each signature
+  before the draft release is published.
 - External configuration still required: repository secret, a publicly trusted
   code-signing certificate if SmartScreen trust is required, and a reachable
   RFC 3161 timestamp authority.

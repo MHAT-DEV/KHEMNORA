@@ -602,10 +602,7 @@ fn new_generation() -> String {
     let mut bytes = [0u8; 8];
     // A generation id only distinguishes credential entries; fall back to time.
     if getrandom::getrandom(&mut bytes).is_err() {
-        return format!(
-            "{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        );
+        return jiff::Timestamp::now().as_nanosecond().to_string();
     }
     hex::encode(bytes)
 }
@@ -1063,8 +1060,8 @@ pub fn status(directory: &Path) -> Result<VaultStatus> {
 }
 
 fn stamp() -> String {
-    chrono::Utc::now()
-        .format("%Y%m%dT%H%M%S%.3fZ")
+    jiff::Timestamp::now()
+        .strftime("%Y%m%dT%H%M%S%.3fZ")
         .to_string()
         .replace([':', '.'], "-")
 }

@@ -1,7 +1,7 @@
 # Security and Privacy
 
 **Product:** KHEMNORA
-**Version documented:** 0.4.18 (internal milestone)
+**Version documented:** 0.4.19 (internal milestone)
 **Date:** 2026-12-23
 
 This is a product-level summary. The detailed review, findings and residual
@@ -113,8 +113,9 @@ where only the user can read it.
   runtime blocker. It is recorded rather than silently waived.
 - Rust advisories (`cargo audit`, advisory database of 2026-12-23): the
   `RUSTSEC-2026-0459` finding in `libsqlite3-sys` is cleared by the upgrade to
-  `rusqlite 0.44` / `libsqlite3-sys 0.41`. `chrono 0.4.46` remains flagged as
-  unmaintained (`RUSTSEC-2026-0543`, warning only; no fixed release). The
+  `rusqlite 0.44` / `libsqlite3-sys 0.41`. The `chrono` unmaintained warning
+  (`RUSTSEC-2026-0543`) is cleared: timestamp handling migrated to `jiff` in
+  0.4.19, and `cargo audit` reports no remaining warning. The
   workspace links SQLite3 Multiple Ciphers 2.8.0 based on SQLite 3.54.1
   (`sqlite3mc-src 208`) for its actual SQL execution, and a runtime test asserts
   the linked SQLite is at least 3.54.0, the CVE fix. This is dependency

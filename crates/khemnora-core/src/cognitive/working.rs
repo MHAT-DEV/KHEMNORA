@@ -362,12 +362,7 @@ impl Store {
             ));
         }
         let now = now_rfc3339();
-        let expires_at = chrono::DateTime::parse_from_rfc3339(&now)
-            .map(|instant| {
-                (instant + chrono::Duration::minutes(ttl))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-            })
-            .ok();
+        let expires_at = crate::shift_rfc3339(&now, jiff::SignedDuration::from_mins(ttl));
         let id = Uuid::new_v4().to_string();
         let metadata = serde_json::to_string(&new.metadata)?;
         let tx = self.conn.transaction()?;

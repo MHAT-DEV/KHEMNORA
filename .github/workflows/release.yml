@@ -36,6 +36,43 @@ jobs:
         run: |
           ./scripts/verify-release-trust.ps1 -RequireSigningKey
 
+      - name: Configure Authenticode signing
+        id: authenticode
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+          KHEMNORA_TIMESTAMP_URL: ${{ vars.KHEMNORA_TIMESTAMP_URL }}
+          KHEMNORA_SIGNING_THUMBPRINT: ${{ vars.KHEMNORA_SIGNING_THUMBPRINT }}
+          KHEMNORA_ALLOW_UNSIGNED_RELEASE: ${{ vars.KHEMNORA_ALLOW_UNSIGNED_RELEASE }}
+        run: |
+          if ($env:KHEMNORA_ALLOW_UNSIGNED_RELEASE -eq 'true') {
+            Write-Warning 'Authenticode is explicitly disabled (KHEMNORA_ALLOW_UNSIGNED_RELEASE=true). This is not a production-trusted release.'
+            "config_arg=" >> $env:GITHUB_OUTPUT
+            "thumbprint=" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if (-not $env:WINDOWS_SIGNING_PFX_BASE64 -or -not $env:WINDOWS_SIGNING_PFX_PASSWORD) {
+            throw 'A tagged release requires WINDOWS_SIGNING_PFX_BASE64 and WINDOWS_SIGNING_PFX_PASSWORD. Set KHEMNORA_ALLOW_UNSIGNED_RELEASE=true only for a deliberate non-production build.'
+          }
+          if (-not $env:KHEMNORA_TIMESTAMP_URL) {
+            throw 'KHEMNORA_TIMESTAMP_URL repository variable is required: an untimestamped production signature expires with its certificate.'
+          }
+          ./scripts/import-signing-certificate.ps1
+          $certificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+            Sort-Object NotAfter -Descending | Select-Object -First 1
+          if (-not $certificate) { throw 'No code-signing certificate was imported.' }
+          if ($env:KHEMNORA_SIGNING_THUMBPRINT -and $certificate.Thumbprint -ne $env:KHEMNORA_SIGNING_THUMBPRINT) {
+            throw "Imported certificate $($certificate.Thumbprint) does not match KHEMNORA_SIGNING_THUMBPRINT $env:KHEMNORA_SIGNING_THUMBPRINT."
+          }
+          $script = Join-Path $env:GITHUB_WORKSPACE 'scripts\sign-tauri-bundle.ps1'
+          $command = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$script`" -Thumbprint $($certificate.Thumbprint) -TimestampUrl $env:KHEMNORA_TIMESTAMP_URL"
+          $override = @{ bundle = @{ windows = @{ signCommand = $command } } }
+          $path = Join-Path $env:RUNNER_TEMP 'tauri-authenticode.json'
+          $override | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding ascii
+          "config_arg=--config $path" >> $env:GITHUB_OUTPUT
+          "thumbprint=$($certificate.Thumbprint)" >> $env:GITHUB_OUTPUT
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -105,7 +142,7 @@ jobs:
           releaseDraft: true
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           includeUpdaterJson: true
-          args: --bundles nsis,msi
+          args: --bundles nsis,msi ${{ steps.authenticode.outputs.config_arg }}
 
       - name: Verify draft artifacts, checksum and publish
         shell: pwsh
@@ -120,9 +157,25 @@ jobs:
           if (-not (Test-Path (Join-Path $dir 'latest.json'))) {
             throw "the draft release has no latest.json updater manifest"
           }
+          $authenticodeThumbprint = '${{ steps.authenticode.outputs.thumbprint }}'
+          if ($authenticodeThumbprint) {
+            $signed = @(Get-ChildItem -LiteralPath $dir -File |
+              Where-Object { $_.Extension -in @('.exe', '.msi') } |
+              Select-Object -ExpandProperty FullName)
+            if ($signed.Count -eq 0) { throw 'the draft release has no Windows installer to verify' }
+            ./scripts/verify-windows-signature.ps1 -Path $signed -Thumbprint $authenticodeThumbprint -RequireTimestamp -RequireTrusted
+          }
+          else {
+            Write-Warning 'Authenticode verification skipped: this release was explicitly marked unsigned and is not production-trusted.'
+          }
           cargo build --release -p khemnora-desktop --bin khem-release-trust
           ./scripts/verify-release-trust.ps1 -Manifest (Join-Path $dir 'latest.json') -Artifacts $dir -Version $version
           gh release upload $tag (Join-Path $dir 'SHA256SUMS.txt') --repo $env:GITHUB_REPOSITORY --clobber
           # Nothing above this line is public: the release stays a draft until
           # every updater artifact has a valid signature and checksum.
           gh release edit $tag --draft=false --repo $env:GITHUB_REPOSITORY
+
+      - name: Remove the imported signing certificate
+        if: always() && steps.authenticode.outputs.thumbprint != ''
+        shell: pwsh
+        run: ./scripts/import-signing-certificate.ps1 -Remove -Thumbprint "${{ steps.authenticode.outputs.thumbprint }}"

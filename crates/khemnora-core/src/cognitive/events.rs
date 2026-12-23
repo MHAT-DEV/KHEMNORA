@@ -189,12 +189,8 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryEvent> {
 }
 
 fn shift_minutes(instant: &str, minutes: i64) -> String {
-    chrono::DateTime::parse_from_rfc3339(instant)
-        .map(|parsed| {
-            (parsed + chrono::Duration::minutes(minutes))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        })
-        .unwrap_or_else(|_| instant.to_string())
+    crate::shift_rfc3339(instant, jiff::SignedDuration::from_mins(minutes))
+        .unwrap_or_else(|| instant.to_string())
 }
 
 /// Insert one event idempotently on an existing connection or transaction.

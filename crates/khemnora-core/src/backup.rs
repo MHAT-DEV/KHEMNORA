@@ -306,8 +306,8 @@ fn schema_version_of(path: &Path, key: Option<&[u8; 32]>) -> Result<i64> {
 }
 
 fn preservation_path(database: &Path) -> PathBuf {
-    let stamp = chrono::Utc::now()
-        .format("%Y%m%dT%H%M%S%.3fZ")
+    let stamp = jiff::Timestamp::now()
+        .strftime("%Y%m%dT%H%M%S%.3fZ")
         .to_string()
         .replace([':', '.'], "-");
     let name = database

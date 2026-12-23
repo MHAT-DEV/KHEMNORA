@@ -246,12 +246,8 @@ impl LimitDecision {
 }
 
 fn hour_ago(now: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(now)
-        .map(|parsed| {
-            (parsed - chrono::Duration::hours(1))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        })
-        .unwrap_or_else(|_| now.to_string())
+    crate::shift_rfc3339(now, jiff::SignedDuration::from_hours(-1))
+        .unwrap_or_else(|| now.to_string())
 }
 
 const LIMIT_COLUMNS: &str = "id, scope_kind, scope_id, max_creations_per_hour, \

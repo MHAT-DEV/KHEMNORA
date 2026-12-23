@@ -210,5 +210,20 @@ pub use vault::{
 
 /// RFC 3339 timestamp in UTC, millisecond precision.
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    format_rfc3339_millis(jiff::Timestamp::now())
+}
+
+/// Format an instant as RFC 3339 in UTC with millisecond precision.
+pub fn format_rfc3339_millis(timestamp: jiff::Timestamp) -> String {
+    timestamp.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// Parse an RFC 3339 instant. Returns `None` instead of guessing on bad input.
+pub fn parse_rfc3339(value: &str) -> Option<jiff::Timestamp> {
+    value.trim().parse().ok()
+}
+
+/// Shift an RFC 3339 instant, keeping the persisted millisecond UTC format.
+pub fn shift_rfc3339(value: &str, duration: jiff::SignedDuration) -> Option<String> {
+    parse_rfc3339(value).map(|timestamp| format_rfc3339_millis(timestamp + duration))
 }

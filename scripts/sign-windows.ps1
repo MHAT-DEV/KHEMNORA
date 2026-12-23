@@ -46,20 +46,7 @@ if (-not $certificate -or -not $certificate.HasPrivateKey) {
     throw "The code-signing certificate $Thumbprint with a private key is not in Cert:\CurrentUser\My."
 }
 
-function Find-SignTool {
-    $command = Get-Command signtool.exe -ErrorAction SilentlyContinue
-    if ($command) { return $command.Source }
-    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-    if (Test-Path -LiteralPath $kits) {
-        return Get-ChildItem -LiteralPath $kits -Directory |
-            Sort-Object Name -Descending |
-            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
-            Where-Object { Test-Path -LiteralPath $_ } |
-            Select-Object -First 1
-    }
-    return $null
-}
-
+. (Join-Path $PSScriptRoot 'signing-lib.ps1')
 $signTool = Find-SignTool
 if (-not $signTool) {
     throw "signtool.exe was not found. Install the Windows SDK signing tools."
@@ -89,7 +76,13 @@ foreach ($file in $Path) {
         throw "$resolved has no timestamp; the signature would expire with the certificate."
     }
     Write-Host ("    Publisher: {0}" -f $signature.SignerCertificate.Subject)
-    Write-Host ("    Status:    {0} (a self-signed chain is expected to be untrusted)" -f $signature.Status)
+    $chainNote = if ($signature.Status -eq 'Valid') {
+        'trusted chain'
+    }
+    else {
+        'chain is not publicly trusted; a self-signed development certificate is expected here'
+    }
+    Write-Host ("    Status:    {0} ({1})" -f $signature.Status, $chainNote)
     if ($signature.TimeStamperCertificate) {
         Write-Host ("    Timestamp: {0}" -f $signature.TimeStamperCertificate.Subject)
     }

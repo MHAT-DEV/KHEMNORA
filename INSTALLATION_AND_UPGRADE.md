@@ -1,14 +1,14 @@
 # Installation and Upgrade
 
 **Product:** KHEMNORA
-**Documented version:** 0.4.18 (internal milestone)
+**Documented version:** 0.4.19 (internal milestone)
 **Platforms:** Windows x64 (desktop + CLI), Linux x64 (CLI only)
 **Vault schema:** 13
 
 This document describes the installation identities, upgrade paths, data
 preservation and recovery procedures. The 0.2.1 packages described in later
-sections are historical. **No 0.4.18 installer or release is published**; the
-0.4.18 build exists only as local artifacts. The current readiness gaps are in
+sections are historical. **No 0.4.19 installer or release is published**; the
+0.4.19 build exists only as local artifacts. The current readiness gaps are in
 [`docs/V050_READINESS.md`](docs/V050_READINESS.md). Local installers are not
 signed with a publicly trusted certificate, so SmartScreen warnings remain
 expected.
@@ -194,22 +194,36 @@ backup, and remove the PATH entry first.
 Verified in this repository:
 
 - NSIS and MSI configuration compile (static inspection and disposable builds).
-- The compiled MSI contains the coexistence guard, the downgrade launch
-  condition and the pinned UpgradeCode.
+- The compiled 0.4.19 MSI contains the coexistence guard, the downgrade launch
+  condition and the pinned UpgradeCode
+  (`{A16574CE-C0A8-55B3-896E-B264A29BAA82}`); its `ProductVersion` is 0.4.19.
 - The generated NSIS script uses `INSTALLMODE "currentUser"` and
   `ALLOWDOWNGRADES "false"`.
 - PATH ownership logic is unit-tested.
 - Vault backup/restore and audit verification pass in the automated suites.
+- The isolation preflight refuses this shared profile: an existing KHEMNORA
+  0.4.0 installation and vault are present, and no disposable Sandbox/VM
+  session exists. It changes nothing.
+- A 0.4.18 NSIS updater artifact signed with the real updater key is accepted
+  by `khem-release-trust`; tampered, wrong-version, wrong-host and
+  unsigned-signature variants are rejected.
+- A copy of the 0.4.18 MSI signed with the self-signed development certificate
+  verifies structurally. Strict trust and timestamp verification fails closed.
 
 Not verified:
 
 - Actual install, upgrade, downgrade rejection, uninstall, cross-user
-  coexistence and PATH behavior on Windows. No disposable Windows VM is
-  available, and installing on the primary machine is not authorized. The
-  sandbox harness in `scripts/installer/` is ready for a disposable machine;
-  this machine reports those runtime paths as **BLOCKED**.
-- Signed updater installation and rollback end to end.
+  coexistence and PATH behavior on Windows. No disposable Windows VM/Sandbox
+  is available, and installing on the primary machine is not authorized. The
+  harness in `scripts/installer/` is ready for a disposable machine; this
+  machine reports those runtime paths as **BLOCKED**.
+- Signed updater *installation* and rollback end to end. The artifact signing
+  and pre-publication verification path is tested; running the update inside an
+  installed app is not.
+- Production Authenticode: there is no publicly trusted certificate and no
+  reachable timestamp authority here.
 - Interactive Snap, DPI, multi-monitor and screen-reader behavior.
 
-See `RELEASE_READINESS_REPORT.md` for the gate status and
-`INSTALLER_COEXISTENCE_AND_MIGRATION.md` for the detailed installer audit.
+See [`docs/V050_READINESS.md`](docs/V050_READINESS.md) for the gate status and
+[`scripts/installer/README.md`](scripts/installer/README.md) for the isolated
+lifecycle procedure.

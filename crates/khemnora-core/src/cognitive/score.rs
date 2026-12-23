@@ -239,12 +239,10 @@ fn context_relevance(content: &str, context: &ScoreContext) -> f64 {
 fn temporal_freshness(memory: &Memory, now: &str) -> f64 {
     match temporal_state(memory, now) {
         TemporalState::Active => {
-            let days = chrono::DateTime::parse_from_rfc3339(&memory.updated_at)
-                .ok()
+            let days = crate::parse_rfc3339(&memory.updated_at)
                 .and_then(|then| {
-                    chrono::DateTime::parse_from_rfc3339(now)
-                        .ok()
-                        .map(|now| (now - then).num_seconds().max(0) as f64 / 86_400.0)
+                    crate::parse_rfc3339(now)
+                        .map(|now| now.duration_since(then).as_secs().max(0) as f64 / 86_400.0)
                 })
                 .unwrap_or(0.0);
             (-days / 90.0 * std::f64::consts::LN_2)

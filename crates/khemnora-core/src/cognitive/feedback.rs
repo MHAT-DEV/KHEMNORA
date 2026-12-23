@@ -261,12 +261,8 @@ impl Store {
         let id = Uuid::new_v4().to_string();
         let now = now_rfc3339();
         if apply {
-            let cutoff = chrono::DateTime::parse_from_rfc3339(&now)
-                .map(|instant| {
-                    (instant - chrono::Duration::hours(1))
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                })
-                .unwrap_or_else(|_| now.clone());
+            let cutoff = crate::shift_rfc3339(&now, jiff::SignedDuration::from_hours(-1))
+                .unwrap_or_else(|| now.clone());
             let agent = input.agent_id.as_deref().unwrap_or("anonymous");
             let recent: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM task_feedback \

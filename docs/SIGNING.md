@@ -1,9 +1,12 @@
 # Release signing and trust chain
 
-Status in this environment (2026-12-23): updater signing credentials are
-**absent**, Authenticode is **not configured**, and no release is authorized.
-The verification code and fail-closed workflow are implemented and tested; no
-signed artifact is claimed.
+Status in this environment (2026-12-23, 0.4.19): the updater private key is
+present outside the repository and its public key matches the embedded key. A
+0.4.19 NSIS installer was signed locally and verified against the real release
+trust gate; an installed in-app update is still **NOT TESTED**. Production
+Authenticode is **BLOCKED**: only a self-signed development certificate exists
+and no timestamp authority is reachable from this network. No release, tag or
+public artifact was produced.
 
 ## Updater signing (Tauri / minisign)
 
@@ -15,13 +18,23 @@ signed artifact is claimed.
 - Artifacts: the NSIS/MSI updater packages plus their `.sig` files and
   `latest.json`.
 - Verification: `khem-release-trust` checks each Windows platform entry in
-  `latest.json` against the embedded public key and a generated
-  `SHA256SUMS.txt` before the draft release is published.
+  `latest.json` against the embedded public key and a **required**
+  `SHA256SUMS.txt` before the draft release is published. The artifact URL must
+  stay inside the KHEMNORA GitHub release channel.
 - Rejection matrix: missing key, malformed key, wrong public key, tampered
   artifact, invalid signature, unsigned payload, version mismatch, missing
-  artifact, non-HTTPS URL, missing checksum and checksum mismatch
-  (`apps/desktop/src-tauri/tests/release_trust.rs`,
-  `tests/updater_signature.rs`, `tests/updater_download.rs`).
+  artifact, non-HTTPS URL, URL outside the release channel, missing checksum
+  and checksum mismatch (`apps/desktop/src-tauri/tests/release_trust.rs`,
+  `tests/release_trust_cli.rs`, `tests/updater_signature.rs`,
+  `tests/updater_download.rs`).
+- Local evidence: `KHEMNORA_0.4.19_x64-setup.exe` was signed with the real
+  updater key. `khem-release-trust` accepted it and rejected a flipped byte, a
+  wrong version, a non-channel URL and a missing signature. The private key was
+  passed by path, never printed. The same package run Authenticode-signed the
+  MSI and NSIS installer first, and the updater signature still verified, which
+  confirms the required ordering.
+- `scripts/build-updater-manifest.ps1` builds `latest.json` from an existing
+  `.sig` for reproducible local verification. It never reads the private key.
 - Never print, commit, upload or paste the private key. A temporary key used
   for local experiments must be labelled TEST ONLY and destroyed; it is never
   the production key.
@@ -36,12 +49,23 @@ signed artifact is claimed.
 - Timestamping: RFC 3161 (`/tr <url> /td SHA256`). Without a timestamp the
   signature expires with the certificate. A reachable timestamp authority is
   required.
-- Local support: `scripts/sign-windows.ps1` signs files from the current user's
-  certificate store by thumbprint (`KHEMNORA_SIGNING_THUMBPRINT`,
-  `KHEMNORA_TIMESTAMP_URL`) and verifies signer and timestamp afterwards.
-- CI secret names (when a certificate is available): a base64 PFX in
-  `KHEMNORA_SIGNING_PFX`, its password in `KHEMNORA_SIGNING_PFX_PASSWORD`, and
-  the timestamp URL as a repository variable.
+- Local support: `scripts/sign-windows.ps1` signs files from the current
+  user's certificate store by thumbprint (`KHEMNORA_SIGNING_THUMBPRINT`,
+  `KHEMNORA_TIMESTAMP_URL`). `scripts/verify-windows-signature.ps1` checks the
+  signer, optional timestamp and optional trusted chain.
+  `scripts/sign-tauri-bundle.ps1` is the Tauri `signCommand` entry point.
+  `scripts/signing-lib.ps1` finds `signtool.exe` in the Windows SDK or the App
+  Certification Kit.
+- CI secret names: a base64 PFX in `WINDOWS_SIGNING_PFX_BASE64`, its password in
+  `WINDOWS_SIGNING_PFX_PASSWORD`, and `KHEMNORA_TIMESTAMP_URL` plus an optional
+  expected `KHEMNORA_SIGNING_THUMBPRINT` as repository variables.
+  `scripts/import-signing-certificate.ps1` imports the PFX into the ephemeral
+  runner store and deletes the temporary file; the certificate is removed after
+  the workflow.
+- Workflow enforcement: a tagged release fails unless the PFX secrets and
+  timestamp URL are configured. `KHEMNORA_ALLOW_UNSIGNED_RELEASE=true` is the
+  explicit, documented opt-out for a deliberate non-production build; such a
+  release is never described as production-trusted.
 - Ordering: Authenticode must be applied **before** the updater signature is
   generated. Signing the installer afterwards would invalidate the updater
   `.sig`, so the release pipeline must build bundles, sign them, then generate
@@ -49,8 +73,17 @@ signed artifact is claimed.
 - Expiry and renewal: record the certificate expiry in the release checklist;
   renew before it lapses and re-sign the final artifacts. A timestamp keeps old
   releases verifiable after expiry.
-- Current status: **BLOCKED** - no certificate, no timestamp authority
-  confirmation. Local installers are unsigned.
+- Local evidence: a self-signed `CN=KHEMNORA` development certificate in
+  `Cert:\CurrentUser\My` signed the 0.4.19 MSI and NSIS installer. Both
+  signatures verified structurally against the expected thumbprint. Strict
+  verification (`-RequireTimestamp -RequireTrusted`) failed closed, as it
+  must: the chain is untrusted and no timestamp was obtained. The timestamp
+  authorities tried (DigiCert and Sectigo, HTTP and HTTPS) were unreachable
+  from this network.
+- Current status: **BLOCKED** for production - no publicly trusted
+  certificate and no reachable timestamp authority. Local installers carry
+  only a self-signed development signature; the updater packages are
+  minisign-signed.
 
 ## Fail-closed release flow
 
@@ -58,12 +91,22 @@ signed artifact is claimed.
    CHANGELOG section.
 2. `scripts/verify-release-trust.ps1 -RequireSigningKey` refuses to build when
    the updater secret is missing or malformed.
-3. `tauri-action` builds and uploads a **draft** release.
-4. The workflow downloads the draft assets, builds `khem-release-trust`,
-   verifies every updater signature and checksum, uploads `SHA256SUMS.txt` and
-   only then publishes the draft.
-5. Any failure leaves the release as a draft; nothing becomes public.
+3. The Authenticode step imports the PFX, derives the signer thumbprint and
+   passes a Tauri config override whose `signCommand` signs each installer
+   during bundling. Unless `KHEMNORA_ALLOW_UNSIGNED_RELEASE=true` is set, a
+   missing PFX, password or timestamp URL stops the workflow.
+4. `tauri-action` builds and uploads a **draft** release. Tauri creates the
+   updater `.sig` after `signCommand`, so the updater signature covers the
+   Authenticode-signed installer.
+5. The workflow downloads the draft assets and verifies Authenticode
+   (signer, timestamp and trusted chain) with
+   `scripts/verify-windows-signature.ps1`.
+6. It then builds `khem-release-trust`, verifies every updater signature and
+   checksum, uploads `SHA256SUMS.txt` and only then publishes the draft.
+7. Any failure leaves the release as a draft; nothing becomes public. The
+   imported certificate is removed in an `always()` step.
 
-The workflow has not been executed on GitHub Actions in this environment
-because no tag or signing secret exists. The verifier and the rejection matrix
-were executed locally.
+The workflow has not been executed on GitHub Actions in this environment:
+no tag was created, and the GitHub repository secrets/variables cannot be
+inspected from this machine. The verifier and the rejection matrix were
+executed locally.

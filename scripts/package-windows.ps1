@@ -124,16 +124,14 @@ if (-not $updaterArtifacts) {
     $configOverride.bundle.createUpdaterArtifacts = $false
 }
 if ($Sign) {
-    $signTool = Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin') -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-        Where-Object FullName -like '*\x64\signtool.exe' |
-        Sort-Object FullName -Descending |
-        Select-Object -First 1
+    . (Join-Path $PSScriptRoot 'signing-lib.ps1')
+    $signTool = Find-SignTool
     if (-not $signTool) {
-        throw "Signing was requested but signtool.exe was not found in the Windows SDK."
+        throw "Signing was requested but signtool.exe was not found (Windows SDK or App Certification Kit)."
     }
     # Tauri invokes signtool during bundling, before it creates the updater
     # signature. The updater signature therefore covers the signed installer.
-    $env:PATH = "$($signTool.DirectoryName);$env:PATH"
+    $env:PATH = "$(Split-Path -Parent $signTool);$env:PATH"
     $windowsSigning = @{
         certificateThumbprint = $SigningThumbprint
         digestAlgorithm       = 'sha256'

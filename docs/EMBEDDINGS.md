@@ -98,7 +98,9 @@ produced it. A run with the lexical hashing provider is a lexical baseline, not
 evidence of multilingual semantic quality. The automated real-model check is
 `cargo test -p khemnora-core --test thai_retrieval multilingual_e5_cross_language_retrieval -- --ignored --nocapture`
 with `KHEM_E5_MODEL` pointing at the GGUF. Without the file it reports
-`BLOCKED` instead of substituting another model.
+`BLOCKED` instead of substituting another model. `scripts/validate-multilingual.ps1`
+wraps that check and refuses to run without a model. See
+[`MULTILINGUAL.md`](MULTILINGUAL.md) for the language matrix and decisions.
 
 Environment overrides:
 
@@ -106,6 +108,7 @@ Environment overrides:
 | --- | --- |
 | `KHEMNORA_MODEL_DIR` | Model directory instead of `<vault>/models` |
 | `KHEMNORA_EMBED_MODEL` | Model file for this process |
+| `KHEM_E5_MODEL` | Multilingual E5 GGUF used by the opt-in cross-language test |
 | `KHEMNORA_LLAMA_LOGS` | Keep llama.cpp loader output on stderr |
 
 `config.toml` holds optional settings. Every field has a default, so the
@@ -152,7 +155,9 @@ Channels are fused with reciprocal rank fusion. The lexical channel is
 weighted 0.6 against 1.0 for dense/graph/cue because an OR-joined FTS query
 returns every memory sharing one token. English function words are dropped
 from the FTS expression unless the whole query is stopwords. Thai runs are
-still bigram-expanded.
+still bigram-expanded. Index and query text both go through NFKC, so
+full-width, half-width and decomposed forms match their canonical form; run
+`khem index --rebuild` once after upgrading an existing vault.
 
 Asymmetric models get their instruction prefixes: documents are embedded with
 `search_document: ` and queries with `search_query: ` for Nomic; E5 uses
