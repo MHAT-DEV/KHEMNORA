@@ -59,6 +59,7 @@ export const memoryExplorer = {
   "memories.ai.overlap": "Possible overlap",
   "memories.ai.kindHint": "Suggested kind: {kind}",
   "memories.ai.coverage": "Covered {included}, omitted {omitted}, truncated {truncated}.",
+  "memories.ai.sources": "Source memories",
   "memories.ai.saveSummary": "Save as memory",
   "memories.ai.summarySaved": "Summary saved as a memory.",
   "memories.ai.concepts": "Concepts",

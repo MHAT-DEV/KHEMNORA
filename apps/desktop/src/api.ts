@@ -79,6 +79,7 @@ import type {
   QualityDecision,
   QualityDecisionStatus,
   MemoryPairAssessment,
+  RelatedKnowledge,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
@@ -190,6 +191,23 @@ export const api = {
     invoke<boolean>("quality_reopen", { issueId }),
   qualityAiCompare: (issueId: string) =>
     invoke<MemoryPairAssessment>("quality_ai_compare", { issueId }),
+  qualityRelatedMemories: (memoryId: string, limit?: number) =>
+    invoke<RelatedKnowledge[]>("quality_related_memories", {
+      memoryId,
+      limit: limit ?? null,
+    }),
+  qualitySupersede: (
+    issueId: string,
+    byMemoryId: string,
+    supersededMemoryId?: string,
+    note?: string,
+  ) =>
+    invoke<QualityDecision>("quality_supersede", {
+      issueId,
+      byMemoryId,
+      supersededMemoryId: supersededMemoryId ?? null,
+      note: note ?? null,
+    }),
   createMemory: (input: NewMemoryArgs) =>
     invoke<Memory>("create_memory", { input }),
   updateMemory: (id: string, patch: MemoryPatchArgs) =>

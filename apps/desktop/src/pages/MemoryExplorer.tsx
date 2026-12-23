@@ -28,6 +28,7 @@ import { parseScore, shortId } from "../components/format";
 import { JsonBlock } from "../components/JsonBlock";
 import { MemoryAiAssist } from "../components/MemoryAiAssist";
 import { MemoryCollectionSummary } from "../components/MemoryCollectionSummary";
+import { RelatedKnowledgePanel } from "../components/RelatedKnowledgePanel";
 import { MemoryOrganization } from "../components/MemoryOrganization";
 import { Pagination } from "../components/Pagination";
 import { SavedViews } from "../components/SavedViews";
@@ -939,6 +940,11 @@ export default function MemoryExplorer({
             ) : null}
 
             <MemoryOrganization itemKind="memory" itemId={memory.id} />
+
+            <RelatedKnowledgePanel
+              memoryId={memory.id}
+              onOpenMemory={(id) => void openMemory(id)}
+            />
 
             <div className="detail-section">
               <h3 className="section-title">{t("memories.provenance")}</h3>

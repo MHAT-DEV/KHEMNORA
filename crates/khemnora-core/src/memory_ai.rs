@@ -47,6 +47,34 @@ const MAX_TAGS: usize = 12;
 /// claims, not a whole document, and a bounded prompt keeps a small context
 /// model from failing before it answers.
 const PAIR_PROMPT_CONTENT_LIMIT: usize = 1_500;
+/// Output cap for one pair comparison.
+const PAIR_MAX_TOKENS: usize = 512;
+/// Rough prompt characters per context token for chat models.
+const CHARS_PER_TOKEN: usize = 3;
+/// Prompt space reserved for instructions, ids and context lines.
+const PAIR_PROMPT_RESERVE_CHARS: usize = 1_400;
+
+/// Content limit and output cap for one pair comparison.
+///
+/// Without a known context the fixed defaults apply. With a small configured
+/// window the prompt shrinks instead of silently overflowing it; the output cap
+/// is a quarter of the window, never below what a short JSON object needs.
+fn pair_prompt_budget(context_length: Option<u32>) -> (usize, usize) {
+    let Some(context) = context_length
+        .map(|value| value as usize)
+        .filter(|value| *value > 0)
+    else {
+        return (PAIR_PROMPT_CONTENT_LIMIT, PAIR_MAX_TOKENS);
+    };
+    let max_tokens = PAIR_MAX_TOKENS.min((context / 4).max(128));
+    let prompt_chars = context.saturating_sub(max_tokens) * CHARS_PER_TOKEN;
+    let content = prompt_chars
+        .saturating_sub(PAIR_PROMPT_RESERVE_CHARS)
+        .checked_div(2)
+        .unwrap_or(0)
+        .clamp(200, PAIR_PROMPT_CONTENT_LIMIT);
+    (content, max_tokens)
+}
 const MAX_ENTITIES: usize = 20;
 const MAX_FACTS: usize = 20;
 const MAX_MISSING_CONTEXT: usize = 8;
@@ -162,6 +190,17 @@ pub struct MemoryPairAssessment {
     #[serde(default)]
     pub quotes: Vec<PairQuote>,
     pub model: String,
+    /// Provider calls used: 1, or 2 after the corrective retry.
+    #[serde(default = "one_attempt")]
+    pub attempts: u32,
+    /// True when the reply was structurally repaired or retried, so the
+    /// relation and confidence are weaker evidence.
+    #[serde(default)]
+    pub repaired: bool,
+}
+
+fn one_attempt() -> u32 {
+    1
 }
 
 /// Reviewable enrichment of one stored memory.
@@ -601,6 +640,7 @@ pub fn compare_memory_pair(
             "memory content to compare must not be empty".to_string(),
         ));
     }
+    let (content_limit, max_tokens) = pair_prompt_budget(provider.context_length());
     let prompt = format!(
         "Compare memory A and memory B. Decide how they relate.\n\
          Return exactly one JSON object and no prose:\n\
@@ -622,7 +662,7 @@ pub fn compare_memory_pair(
         left.tags.join(", "),
         untrusted_block(&truncate_chars(
             left_content,
-            PAIR_PROMPT_CONTENT_LIMIT
+            content_limit
         )),
         right.id,
         right.kind.as_str(),
@@ -631,39 +671,39 @@ pub fn compare_memory_pair(
         right.tags.join(", "),
         untrusted_block(&truncate_chars(
             right_content,
-            PAIR_PROMPT_CONTENT_LIMIT
+            content_limit
         ))
     );
-    let parsed = complete_json(provider, COMPARE_SYSTEM, prompt, 512)?;
+    let parsed = complete_json(provider, COMPARE_SYSTEM, prompt, max_tokens)?;
     let value = &parsed.value;
-    let relation = value
-        .get("relation")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|relation| !relation.is_empty() && !is_placeholder(relation))
-        .ok_or_else(|| provider_error("model returned no pair relation"))?;
+    let relation =
+        relation_field(value).ok_or_else(|| provider_error("model returned no pair relation"))?;
     let relation = PairRelation::parse(relation)?;
 
-    // Evidence may be an array, one string, or a reason/explanation field.
-    let mut evidence: Vec<String> = match value.get("evidence") {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !is_placeholder(line))
-            .map(|line| truncate_chars(line, 300))
-            .take(5)
-            .collect(),
-        Some(Value::String(line)) => {
-            let line = line.trim();
-            if line.is_empty() || is_placeholder(line) {
-                Vec::new()
-            } else {
-                vec![truncate_chars(line, 300)]
+    // Evidence may be an array of strings or objects, one string, or a
+    // reason/explanation field. Objects are read for their text field so a
+    // common structured reply is not thrown away.
+    let mut evidence: Vec<String> = Vec::new();
+    match value.get("evidence") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                if let Some(line) = evidence_line(item) {
+                    if !evidence.iter().any(|existing| existing == &line) {
+                        evidence.push(truncate_chars(&line, 300));
+                    }
+                }
+                if evidence.len() >= 5 {
+                    break;
+                }
             }
         }
-        _ => Vec::new(),
-    };
+        Some(other) => {
+            if let Some(line) = evidence_line(other) {
+                evidence.push(truncate_chars(&line, 300));
+            }
+        }
+        None => {}
+    }
     if evidence.is_empty() {
         for field in ["reason", "explanation", "rationale"] {
             if let Some(line) = value.get(field).and_then(Value::as_str) {
@@ -692,7 +732,17 @@ pub fn compare_memory_pair(
             0.5
         }
         Some(raw) => match numeric(raw) {
-            Some(number) if number.is_finite() => number.clamp(0.0, 1.0),
+            Some(number) if number.is_finite() => {
+                if number > 1.0 && number <= 100.0 {
+                    evidence.push(format!(
+                        "model returned confidence {number} as a percentage; read as {:.2}",
+                        number / 100.0
+                    ));
+                    (number / 100.0).clamp(0.0, 1.0)
+                } else {
+                    number.clamp(0.0, 1.0)
+                }
+            }
             _ => {
                 evidence.push(
                     "model confidence was not a number; treat the result as weak".to_string(),
@@ -707,6 +757,9 @@ pub fn compare_memory_pair(
         );
         confidence = confidence.min(0.5);
     }
+    if parsed.was_retried() {
+        evidence.push("model needed one corrective retry; treat the result as weaker".to_string());
+    }
     if evidence_missing {
         evidence.push("model returned no evidence; treat the result as weak".to_string());
         confidence = confidence.min(0.5);
@@ -720,7 +773,52 @@ pub fn compare_memory_pair(
         evidence,
         quotes,
         model: provider.model().to_string(),
+        attempts: parsed.attempts,
+        repaired: parsed.was_repaired() || parsed.was_retried(),
     })
+}
+
+/// First non-empty string among the common relation field shapes.
+fn relation_field(value: &Value) -> Option<&str> {
+    for field in ["relation", "relationship", "label", "type"] {
+        if let Some(text) = non_empty_str(value.get(field)) {
+            return Some(text);
+        }
+        if let Some(inner) = value.get(field).and_then(Value::as_object) {
+            for key in ["type", "relation", "label", "value"] {
+                if let Some(text) = non_empty_str(inner.get(key)) {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn non_empty_str(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && !is_placeholder(text))
+}
+
+/// One evidence line from a string or an object with a text-like field.
+fn evidence_line(item: &Value) -> Option<String> {
+    match item {
+        Value::String(text) => {
+            let text = text.trim();
+            (!text.is_empty() && !is_placeholder(text)).then(|| text.to_string())
+        }
+        Value::Object(map) => {
+            for key in ["text", "quote", "reason", "evidence", "explanation"] {
+                if let Some(text) = non_empty_str(map.get(key)) {
+                    return Some(text.to_string());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Keep only evidence spans that can be checked: quoted fragments or whole
@@ -1612,5 +1710,74 @@ mod tests {
             1,
             "a cancelled request must not be retried"
         );
+    }
+
+    #[test]
+    fn pair_budget_shrinks_for_a_small_context_and_keeps_defaults_otherwise() {
+        assert_eq!(
+            pair_prompt_budget(None),
+            (PAIR_PROMPT_CONTENT_LIMIT, PAIR_MAX_TOKENS)
+        );
+        assert_eq!(
+            pair_prompt_budget(Some(0)),
+            (PAIR_PROMPT_CONTENT_LIMIT, PAIR_MAX_TOKENS)
+        );
+        let (content, max_tokens) = pair_prompt_budget(Some(1_024));
+        assert!(max_tokens <= 512);
+        assert!(content < PAIR_PROMPT_CONTENT_LIMIT);
+        assert!(content >= 200);
+        // A tiny window still leaves a usable prompt and output.
+        let (content, max_tokens) = pair_prompt_budget(Some(512));
+        assert_eq!(content, 200);
+        assert_eq!(max_tokens, 128);
+    }
+
+    #[test]
+    fn pair_comparison_reads_object_relation_and_nested_evidence() {
+        let left = memory("a", "The release train departs Friday at 12:00.");
+        let right = memory("b", "The release train departs Friday at noon.");
+        let provider = ScriptedProvider::new(&[
+            r#"{"relation":{"type":"same fact"},"confidence":0.7,
+                "evidence":[{"text":"Both name the Friday departure"},{"quote":"release train"}]}"#,
+        ]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert_eq!(assessment.relation, PairRelation::SameFact);
+        assert_eq!(assessment.evidence.len(), 2);
+        assert!(assessment
+            .quotes
+            .iter()
+            .any(|quote| quote.text == "release train"));
+    }
+
+    #[test]
+    fn pair_comparison_converts_percentage_confidence_with_a_note() {
+        let left = memory("a", "Backups run at noon.");
+        let right = memory("b", "Backups run at midnight.");
+        let provider = ScriptedProvider::new(&[
+            r#"{"relation":"conflict","confidence":82,"evidence":["The times differ"]}"#,
+        ]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert!((assessment.confidence - 0.82).abs() < 1e-9);
+        assert!(assessment
+            .evidence
+            .iter()
+            .any(|line| line.contains("percentage")));
+    }
+
+    #[test]
+    fn a_corrective_retry_is_visible_in_the_assessment() {
+        let left = memory("a", "Backups run at noon.");
+        let right = memory("b", "Backups run at midnight.");
+        let provider = ScriptedProvider::new(&[
+            "I think these differ.",
+            r#"{"relation":"conflict","confidence":0.7,"evidence":["The times differ"]}"#,
+        ]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert_eq!(assessment.attempts, 2);
+        assert!(assessment.repaired);
+        assert!(assessment
+            .evidence
+            .iter()
+            .any(|line| line.contains("corrective retry")));
     }
 }

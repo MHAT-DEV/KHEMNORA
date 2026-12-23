@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useI18n, type MessageKey } from "../i18n";
 import type {
+  CollectionSummary,
   MemoryAiStatus,
   MemoryDetail,
   MemoryPairAssessment,
@@ -9,8 +10,10 @@ import type {
   QualityIssue,
   QualityIssueKind,
   QualityScanReport,
+  RelatedKnowledge,
 } from "../types";
 import { Badge, Button, Card, EmptyState, ErrorBanner, Loading } from "./ui";
+import { RelatedKnowledgeList } from "./RelatedKnowledgeList";
 
 const KINDS: QualityIssueKind[] = [
   "duplicate",
@@ -158,6 +161,16 @@ export function MemoryQualityPanel({
   const [assessments, setAssessments] = useState<
     Record<string, MemoryPairAssessment>
   >({});
+  // Related-knowledge inspection for the memory selected with "Related issues".
+  const [related, setRelated] = useState<RelatedKnowledge[] | null>(null);
+  const [relatedLoading, setRelatedLoading] = useState(false);
+  const [relatedError, setRelatedError] = useState<string | null>(null);
+  const [relatedSummary, setRelatedSummary] =
+    useState<CollectionSummary | null>(null);
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  // Inline supersession form for one two-memory issue.
+  const [supersedeIssue, setSupersedeIssue] = useState<string | null>(null);
+  const [supersededChoice, setSupersededChoice] = useState("");
   const scanId = useRef(0);
 
   useEffect(() => {
@@ -174,6 +187,35 @@ export function MemoryQualityPanel({
       live = false;
     };
   }, []);
+
+  // Related knowledge is fetched only when a memory is selected, and a late
+  // reply for an older selection is dropped.
+  useEffect(() => {
+    setRelatedSummary(null);
+    setRelatedError(null);
+    if (!relatedTo) {
+      setRelated(null);
+      setRelatedLoading(false);
+      return;
+    }
+    let live = true;
+    setRelated(null);
+    setRelatedLoading(true);
+    api
+      .qualityRelatedMemories(relatedTo, 20)
+      .then((rows) => {
+        if (live) setRelated(rows);
+      })
+      .catch((cause) => {
+        if (live) setRelatedError(String(cause));
+      })
+      .finally(() => {
+        if (live) setRelatedLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [relatedTo]);
 
   const load = useCallback(async (showDecided: boolean) => {
     const id = ++scanId.current;
@@ -326,6 +368,47 @@ export function MemoryQualityPanel({
     }
   }
 
+  /** Summarize the inspected memory and its strongest related records. */
+  async function summarizeRelated(): Promise<void> {
+    if (!relatedTo) return;
+    const ids = [relatedTo];
+    for (const row of (related ?? []).slice(0, 8)) {
+      if (!ids.includes(row.memoryId)) ids.push(row.memoryId);
+    }
+    setSummaryBusy(true);
+    setRelatedError(null);
+    try {
+      setRelatedSummary(await api.memoryAiSummarize(ids));
+    } catch (cause) {
+      setRelatedError(String(cause));
+    } finally {
+      setSummaryBusy(false);
+    }
+  }
+
+  /** Link the chosen memory as superseded by the other one and resolve. */
+  async function supersede(issue: QualityIssue): Promise<void> {
+    if (issue.memoryIds.length !== 2) return;
+    const superseded = issue.memoryIds.includes(supersededChoice)
+      ? supersededChoice
+      : issue.memoryIds[0];
+    const by = issue.memoryIds.find((id) => id !== superseded);
+    if (!by) return;
+    setBusyIssue(issue.id);
+    setError(null);
+    try {
+      const note = notes[issue.id]?.trim();
+      await api.qualitySupersede(issue.id, by, superseded, note || undefined);
+      setNotes((current) => ({ ...current, [issue.id]: "" }));
+      setSupersedeIssue(null);
+      await load(includeDecided);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusyIssue(null);
+    }
+  }
+
   return (
     <Card title={t("quality.title")}>
       <p className="muted">{t("quality.subtitle")}</p>
@@ -419,6 +502,52 @@ export function MemoryQualityPanel({
                 {t("quality.clearRelated")}
               </Button>
             </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {relatedTo ? (
+        <div className="stack-tight">
+          <div className="row-actions">
+            <strong>{t("quality.relatedKnowledge")}</strong>
+            <code>{relatedTo.slice(0, 8)}</code>
+            {relatedLoading ? (
+              <span className="muted small">{t("quality.relatedLoading")}</span>
+            ) : null}
+            <Button
+              variant="ghost"
+              disabled={summaryBusy || aiStatus?.available === false}
+              onClick={() => void summarizeRelated()}
+            >
+              {summaryBusy
+                ? t("quality.summarizing")
+                : t("quality.summarizeRelated")}
+            </Button>
+          </div>
+          {relatedError ? <ErrorBanner message={relatedError} /> : null}
+          {related ? (
+            <RelatedKnowledgeList
+              rows={related}
+              onOpenMemory={onOpenMemory}
+              onExplore={(id) => setRelatedTo(id)}
+            />
+          ) : null}
+          {relatedSummary ? (
+            <div className="stack-tight">
+              <p>{relatedSummary.summary}</p>
+              <p className="muted small">
+                {t("quality.summarySources", {
+                  included: String(relatedSummary.includedIds.length),
+                  omitted: String(relatedSummary.omittedIds.length),
+                  truncated: String(relatedSummary.truncatedIds.length),
+                })}
+              </p>
+              <p className="muted small">
+                {relatedSummary.includedIds
+                  .map((id) => id.slice(0, 8))
+                  .join(", ")}
+              </p>
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -571,6 +700,9 @@ export function MemoryQualityPanel({
                           model: assessment.model,
                         })}
                       </span>
+                      {assessment.repaired ? (
+                        <Badge tone="warn">{t("quality.aiRepaired")}</Badge>
+                      ) : null}
                     </div>
                     <ul className="list">
                       {assessment.evidence.map((line, index) => (
@@ -694,9 +826,59 @@ export function MemoryQualityPanel({
                       >
                         {t("quality.resolve")}
                       </Button>
+                      {issue.memoryIds.length === 2 ? (
+                        <Button
+                          variant="ghost"
+                          disabled={busyIssue === issue.id}
+                          onClick={() => {
+                            setSupersedeIssue(issue.id);
+                            setSupersededChoice(issue.memoryIds[0]);
+                          }}
+                        >
+                          {t("quality.supersede")}
+                        </Button>
+                      ) : null}
                     </>
                   )}
                 </div>
+                {supersedeIssue === issue.id && issue.memoryIds.length === 2 ? (
+                  <div className="row-actions">
+                    <label className="muted small">
+                      {t("quality.supersedeWhich")}{" "}
+                      <select
+                        value={supersededChoice}
+                        onChange={(event) =>
+                          setSupersededChoice(event.target.value)
+                        }
+                      >
+                        {issue.memoryIds.map((id) => (
+                          <option key={id} value={id}>
+                            {id.slice(0, 8)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <span className="muted small">
+                      {t("quality.supersedeHint", {
+                        by: (issue.memoryIds.find(
+                          (id) => id !== supersededChoice,
+                        ) ?? "").slice(0, 8),
+                      })}
+                    </span>
+                    <Button
+                      disabled={busyIssue === issue.id}
+                      onClick={() => void supersede(issue)}
+                    >
+                      {t("quality.supersedeConfirm")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => setSupersedeIssue(null)}
+                    >
+                      {t("quality.supersedeCancel")}
+                    </Button>
+                  </div>
+                ) : null}
               </li>
             );
           })}

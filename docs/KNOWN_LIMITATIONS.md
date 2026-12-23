@@ -616,3 +616,26 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - The benchmark's `--show-misses` output reports ranks, not relevance grades.
   Binary relevance stays a simplification.
 - No schema change in 0.4.12; the vault stays at v13.
+
+## Knowledge intelligence and maintenance (0.4.13)
+
+- Related-knowledge analysis is deterministic and lexical/claim-based. A
+  paraphrase with no shared vocabulary, entity, tag or claim relation is still
+  missed; only the explicit AI pair comparison can suggest it. Claim relations
+  come from a bounded pass, so a very large vault may not expose every pair.
+- A recorded supersession is a `supersedes` link plus a resolved decision. It
+  does not archive, rewrite or delete either memory. There is no unlink command
+  yet: reopening the issue removes the decision but not the stored link.
+- The pair prompt is only sized from the context window when `context_length`
+  is explicitly configured. With automatic context the provider reports no
+  window and the fixed defaults apply.
+- A confidence of 2-100 is read as a percentage and converted with an explicit
+  evidence line. That is a heuristic for a common model habit; a model that
+  really meant an out-of-range score is still shown as weak rather than trusted.
+- The maintenance corpus is hand-labelled and small (29 documents, 27 queries).
+  Miss reasons are computed from ranks, scripts and labels: they point at a
+  likely class, not a proven root cause.
+- Cross-language retrieval still needs a multilingual embedding model. Only the
+  English-first nomic model is installed, so Thai/English misses are reported
+  and not claimed fixed.
+- No schema change in 0.4.13; the vault stays at v13.

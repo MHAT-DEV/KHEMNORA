@@ -888,6 +888,8 @@ pub fn run() {
             quality::quality_decisions,
             quality::quality_reopen,
             quality::quality_ai_compare,
+            quality::quality_related_memories,
+            quality::quality_supersede,
             retrieval_benchmark,
             updater::app_version,
             updater::check_update,

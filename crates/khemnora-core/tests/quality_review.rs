@@ -601,3 +601,121 @@ fn a_failed_ai_comparison_writes_nothing() {
     assert_eq!(before_right.content, after_right.content);
     assert!(store.quality_decisions().expect("decisions").is_empty());
 }
+
+#[test]
+fn related_knowledge_classifies_same_fact_overlap_and_shared_topic() {
+    let mut store = setup();
+    let base = add(
+        &mut store,
+        "The release train departs Friday at noon from platform four.",
+    );
+    let same = add(
+        &mut store,
+        "The release train departs Friday at noon from platform four.",
+    );
+    let topic = add(
+        &mut store,
+        "The release train departs Friday at noon from platform four on the northern line.",
+    );
+    let unrelated = add(
+        &mut store,
+        "Espresso needs a fine grind and short extraction.",
+    );
+
+    let rows = store.related_knowledge(&base, 10).expect("related");
+    let find = |id: &str| rows.iter().find(|row| row.memory_id == id);
+    assert_eq!(
+        find(&same).expect("identical memory").relation.as_str(),
+        "same_fact"
+    );
+    assert!(
+        find(&topic).is_some(),
+        "overlapping memory missing: {rows:?}"
+    );
+    assert!(find(&unrelated).is_none(), "unrelated memory was linked");
+
+    let missing = store
+        .related_knowledge("ghost", 5)
+        .expect_err("unknown memory");
+    assert!(missing.to_string().contains("ghost"), "{missing}");
+}
+
+#[test]
+fn supersession_links_the_newer_memory_and_never_edits_either_one() {
+    let mut store = setup();
+    let old = add(&mut store, "The deploy window is Friday at 10:00.");
+    let new = add(&mut store, "The deploy window is Friday at 14:00.");
+    let report = store
+        .scan_quality_issues(&QualityScanOptions {
+            near_duplicate_threshold: 0.4,
+            ..Default::default()
+        })
+        .expect("scan");
+    let issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.memory_ids.contains(&old) && issue.memory_ids.contains(&new))
+        .expect("pair issue");
+    let before_old = store.get_memory(&old).expect("read").expect("exists");
+    let before_new = store.get_memory(&new).expect("read").expect("exists");
+
+    let decision = store
+        .record_supersession(
+            &issue.id,
+            issue.kind,
+            &issue.memory_ids,
+            &old,
+            &new,
+            Some("moved the window"),
+            "test",
+        )
+        .expect("supersede");
+    assert_eq!(decision.status, QualityDecisionStatus::Resolved);
+    assert!(decision
+        .note
+        .as_deref()
+        .is_some_and(|note| note.contains("moved the window")));
+
+    let links = store.memory_links(&old).expect("links");
+    assert!(links.iter().any(|link| {
+        link.link_type == "supersedes" && link.from_memory_id == new && link.to_memory_id == old
+    }));
+    let after_old = store.get_memory(&old).expect("read").expect("exists");
+    let after_new = store.get_memory(&new).expect("read").expect("exists");
+    assert_eq!(before_old.revision, after_old.revision);
+    assert_eq!(before_old.content, after_old.content);
+    assert_eq!(before_new.revision, after_new.revision);
+    assert_eq!(before_new.content, after_new.content);
+
+    let error = store
+        .record_supersession(
+            &issue.id,
+            issue.kind,
+            &issue.memory_ids,
+            &old,
+            &old,
+            None,
+            "test",
+        )
+        .expect_err("self supersession");
+    assert!(error.to_string().contains("itself"), "{error}");
+}
+
+#[test]
+fn related_knowledge_uses_claim_relations_between_different_texts() {
+    let mut store = setup();
+    let left = add(&mut store, "The API limit is one hundred requests.");
+    let right = add(&mut store, "The API limit is two hundred requests.");
+    for (memory, object, number) in [(&left, "100", 100.0), (&right, "200", 200.0)] {
+        let mut draft = NewClaim::new("API", "rate limit", object).with_number(number, "requests");
+        draft.memory_id = Some(memory.clone());
+        store.add_claim(&draft, "test").expect("claim");
+    }
+    let rows = store.related_knowledge(&left, 10).expect("related");
+    let row = rows
+        .iter()
+        .find(|row| row.memory_id == right)
+        .expect("claim-related memory");
+    assert_eq!(row.relation.as_str(), "possible_conflict");
+    assert!(!row.claim_ids.is_empty());
+}

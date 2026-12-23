@@ -586,6 +586,11 @@ repair and one corrective retry (never on cancellation), a bounded comparison
 prompt with tolerant field parsing, safe request-slot ownership, a paraphrase
 retrieval corpus with miss inspection, and retry/copy controls in the Quality
 tab. Internal milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.13 adds knowledge-intelligence and maintenance workflows: related-memory
+classification with evidence, an explicit supersession link that keeps both
+records, AI comparison diagnostics, context-aware pair prompts, and a third
+retrieval corpus whose misses are classified instead of only listed. Internal
+milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

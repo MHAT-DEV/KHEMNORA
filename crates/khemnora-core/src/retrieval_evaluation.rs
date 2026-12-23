@@ -28,6 +28,10 @@ pub struct RetrievalBenchmarkCase {
     pub relevant: Vec<String>,
     #[serde(default)]
     pub language: Option<String>,
+    /// Optional hand-written category (paraphrase, ambiguous, entity, …) used
+    /// for miss analysis. Not a model output.
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// Declarative benchmark input.
@@ -79,12 +83,50 @@ impl RetrievalBenchmark {
     }
 }
 
+/// Why a labelled relevant memory was not found in the top ten.
+///
+/// These are computed from the query, the labelled documents and the ranks;
+/// they are a starting point for inspection, not a root-cause proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissReason {
+    /// The memory was returned, but below the measured cut-off.
+    RankedBelowCutoff,
+    /// Query and relevant document use different scripts (Thai vs Latin).
+    CrossLanguage,
+    /// Several memories are relevant and only some were found.
+    PartialAmbiguity,
+    /// Same script, but no shared searchable term.
+    LexicalGap,
+}
+
+impl MissReason {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MissReason::RankedBelowCutoff => "ranked_below_cutoff",
+            MissReason::CrossLanguage => "cross_language",
+            MissReason::PartialAmbiguity => "partial_ambiguity",
+            MissReason::LexicalGap => "lexical_gap",
+        }
+    }
+}
+
 /// One observed miss, kept so an average can be checked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RetrievalBenchmarkMiss {
     pub text: String,
     pub relevant_ranks: BTreeMap<String, Option<usize>>,
     pub top_keys: Vec<String>,
+    /// Computed classification for the miss.
+    #[serde(default = "unknown_miss_reason")]
+    pub reason: MissReason,
+    /// Hand-written case category, when the corpus has one.
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+fn unknown_miss_reason() -> MissReason {
+    MissReason::LexicalGap
 }
 
 /// Aggregate metrics.
@@ -309,6 +351,34 @@ fn key_of<'a>(ids: &'a BTreeMap<String, String>, hit: &RetrievalHit) -> Option<&
         .map(|(key, _)| key.as_str())
 }
 
+fn has_thai(text: &str) -> bool {
+    text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c))
+}
+
+/// Classify one miss from ranks, scripts and the number of relevant documents.
+fn classify_miss(
+    case: &RetrievalBenchmarkCase,
+    benchmark: &RetrievalBenchmark,
+    ranks: &[usize],
+) -> MissReason {
+    if !ranks.is_empty() && ranks.iter().all(|rank| *rank > 10) {
+        return MissReason::RankedBelowCutoff;
+    }
+    let query_thai = has_thai(&case.text);
+    let script_mismatch = benchmark
+        .documents
+        .iter()
+        .filter(|document| case.relevant.iter().any(|key| key == &document.key))
+        .any(|document| has_thai(&document.content) != query_thai);
+    if script_mismatch {
+        return MissReason::CrossLanguage;
+    }
+    if case.relevant.len() > 1 && !ranks.is_empty() {
+        return MissReason::PartialAmbiguity;
+    }
+    MissReason::LexicalGap
+}
+
 fn measure(
     store: &Store,
     benchmark: &RetrievalBenchmark,
@@ -390,6 +460,7 @@ fn measure(
             duplicates += duplicate as f64 / hits.len() as f64;
         }
         if found10 < relevant.len() as f64 {
+            let ranks: Vec<usize> = ranks.clone();
             misses.push(RetrievalBenchmarkMiss {
                 text: case.text.clone(),
                 relevant_ranks: case
@@ -402,6 +473,8 @@ fn measure(
                     .take(3)
                     .filter_map(|hit| key_of(ids, hit).map(str::to_string))
                     .collect(),
+                reason: classify_miss(case, benchmark, &ranks),
+                category: case.category.clone(),
             });
         }
         queries += 1;
@@ -635,6 +708,7 @@ pub fn builtin_thai_english_benchmark() -> RetrievalBenchmark {
         text: text.to_string(),
         relevant: relevant.iter().map(|key| (*key).to_string()).collect(),
         language: Some(language.to_string()),
+        category: None,
     };
     RetrievalBenchmark {
         name: "khemnora-thai-english-retrieval-v1".to_string(),
@@ -720,6 +794,7 @@ pub fn builtin_paraphrase_benchmark() -> RetrievalBenchmark {
         text: text.to_string(),
         relevant: relevant.iter().map(|key| (*key).to_string()).collect(),
         language: Some(language.to_string()),
+        category: None,
     };
     RetrievalBenchmark {
         name: "khemnora-thai-english-paraphrase-v2".to_string(),
@@ -837,11 +912,242 @@ pub fn builtin_paraphrase_benchmark() -> RetrievalBenchmark {
     }
 }
 
+impl RetrievalBenchmarkMetrics {
+    /// Miss counts by computed reason, for a compact failure summary.
+    pub fn miss_reasons(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for miss in &self.misses {
+            *counts.entry(miss.reason.as_str().to_string()).or_insert(0) += 1;
+        }
+        counts
+    }
+}
+
+/// A maintenance-oriented corpus: entities, time, units, scope, incomplete
+/// wording, ambiguity, Thai/English and cross-language pairs.
+///
+/// It is a third benchmark name, so v1 and v2 baselines stay comparable.
+/// Relevance labels and categories are hand-written; the miss reason is
+/// computed, not labelled.
+pub fn builtin_knowledge_maintenance_benchmark() -> RetrievalBenchmark {
+    let document = |key: &str, content: &str| RetrievalBenchmarkDocument {
+        key: key.to_string(),
+        content: content.to_string(),
+    };
+    let case =
+        |text: &str, relevant: &[&str], language: &str, category: &str| RetrievalBenchmarkCase {
+            text: text.to_string(),
+            relevant: relevant.iter().map(|key| (*key).to_string()).collect(),
+            language: Some(language.to_string()),
+            category: Some(category.to_string()),
+        };
+    RetrievalBenchmark {
+        name: "khemnora-knowledge-maintenance-v3".to_string(),
+        documents: vec![
+            document(
+                "vault-sqlite",
+                "KHEMNORA stores memories in a local SQLite vault.",
+            ),
+            document(
+                "vault-path",
+                "The default vault directory is %APPDATA%\\KHEMNORA.",
+            ),
+            document(
+                "backup-api",
+                "Use the SQLite backup API to copy a live database.",
+            ),
+            document(
+                "backup-file",
+                "Copying a SQLite file while it is written can corrupt the copy.",
+            ),
+            document("release-042", "The latest public release is v0.4.2."),
+            document(
+                "release-050",
+                "The next public release is planned as v0.5.0.",
+            ),
+            document(
+                "release-internal",
+                "Internal milestones 0.4.x are not published.",
+            ),
+            document("model-smollm", "SmolLM2 135M is a small instruction model."),
+            document(
+                "model-limit",
+                "A 135M model often fails structured JSON output.",
+            ),
+            document(
+                "model-larger",
+                "A larger instruction-tuned model is needed for reliable JSON.",
+            ),
+            document(
+                "cancel-token",
+                "A cancel token stops generation between tokens.",
+            ),
+            document(
+                "retry-policy",
+                "A timeout is not retried, but a malformed JSON reply is retried once.",
+            ),
+            document("retry-once", "The corrective retry runs at most once."),
+            document(
+                "pair-advisory",
+                "A pair comparison is advisory and never changes either memory.",
+            ),
+            document(
+                "pair-relation",
+                "A comparison returns a relation, confidence and evidence.",
+            ),
+            document(
+                "decision",
+                "A quality decision is stored separately from the memory.",
+            ),
+            document(
+                "supersede",
+                "Marking a memory superseded creates a link; it does not delete the old memory.",
+            ),
+            document("thai-spacing", "ภาษาไทยไม่เว้นวรรคระหว่างคำ"),
+            document("thai-tone", "ภาษาไทยมีวรรณยุกต์ห้ารูป"),
+            document("thai-backup", "สำรองฐานข้อมูลก่อนอัปเกรด"),
+            document("thai-supersede", "ทำเครื่องหมายว่าเก่าโดยไม่ลบข้อมูลเดิม"),
+            document(
+                "entity-links",
+                "Entity links connect a memory to a person, project or tool.",
+            ),
+            document(
+                "entity-graph",
+                "The knowledge graph walks entity links to find related memories.",
+            ),
+            document(
+                "unit-bytes",
+                "Context length is measured in tokens, not bytes.",
+            ),
+            document(
+                "unit-seconds",
+                "Benchmark latency is reported in milliseconds.",
+            ),
+            document(
+                "scope-project",
+                "Project scope limits a claim to one project.",
+            ),
+            document(
+                "scope-global",
+                "A global claim is not limited to one project.",
+            ),
+            document(
+                "time-valid",
+                "A claim can be valid from one date to another.",
+            ),
+            document("time-superseded", "An expired claim is kept for history."),
+        ],
+        cases: vec![
+            case(
+                "where are memories stored",
+                &["vault-sqlite"],
+                "en",
+                "paraphrase",
+            ),
+            case(
+                "SQLite vault location",
+                &["vault-sqlite", "vault-path"],
+                "en",
+                "ambiguous",
+            ),
+            case(
+                "which release is public now",
+                &["release-042"],
+                "en",
+                "temporal",
+            ),
+            case("what comes after 0.4.2", &["release-050"], "en", "temporal"),
+            case(
+                "internal milestone publishing",
+                &["release-internal"],
+                "en",
+                "temporal",
+            ),
+            case("backup live db", &["backup-api"], "en", "incomplete"),
+            case(
+                "model JSON",
+                &["model-limit", "model-larger"],
+                "en",
+                "ambiguous",
+            ),
+            case("small instruction model", &["model-smollm"], "en", "entity"),
+            case(
+                "stop a running request",
+                &["cancel-token"],
+                "en",
+                "paraphrase",
+            ),
+            case(
+                "retry malformed json",
+                &["retry-once", "retry-policy"],
+                "en",
+                "entity",
+            ),
+            case("does a timeout retry", &["retry-policy"], "en", "entity"),
+            case(
+                "pair comparison changes memory",
+                &["pair-advisory"],
+                "en",
+                "paraphrase",
+            ),
+            case(
+                "comparison output fields",
+                &["pair-relation"],
+                "en",
+                "entity",
+            ),
+            case("decision storage", &["decision"], "en", "entity"),
+            case(
+                "superseded memory deleted",
+                &["supersede"],
+                "en",
+                "paraphrase",
+            ),
+            case("วรรณยุกต์ไทย", &["thai-tone"], "th", "thai"),
+            case("สำรองข้อมูลก่อนอัปเกรด", &["thai-backup"], "th", "thai"),
+            case(
+                "Thai has how many tone marks",
+                &["thai-tone"],
+                "en->th",
+                "cross_language",
+            ),
+            case(
+                "backup database before upgrade",
+                &["thai-backup"],
+                "en->th",
+                "cross_language",
+            ),
+            case(
+                "old data is not deleted",
+                &["thai-supersede"],
+                "en->th",
+                "cross_language",
+            ),
+            case(
+                "memory to person or project",
+                &["entity-links"],
+                "en",
+                "entity",
+            ),
+            case(
+                "find related memories by entity",
+                &["entity-graph"],
+                "en",
+                "entity",
+            ),
+            case("latency unit", &["unit-seconds"], "en", "unit"),
+            case("context measured in", &["unit-bytes"], "en", "unit"),
+            case("limit claim to project", &["scope-project"], "en", "scope"),
+            case("claim date range", &["time-valid"], "en", "time"),
+            case("expired claim history", &["time-superseded"], "en", "time"),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::embedding::HashingEmbedder;
-
     #[test]
     fn builtin_benchmark_runs_in_both_modes() {
         let benchmark = builtin_thai_english_benchmark();
@@ -879,6 +1185,81 @@ mod tests {
         assert!(report.by_language.contains_key("en->th"));
         // The two corpora stay separate so a v1 baseline stays comparable.
         assert_ne!(benchmark.name, builtin_thai_english_benchmark().name);
+    }
+
+    #[test]
+    fn knowledge_maintenance_benchmark_is_valid_and_classifies_misses() {
+        let benchmark = builtin_knowledge_maintenance_benchmark();
+        benchmark.validate().unwrap();
+        assert!(benchmark.cases.len() >= 25);
+        assert!(benchmark.cases.iter().all(|case| case.category.is_some()));
+        let embedder = HashingEmbedder::default();
+        let report =
+            evaluate_retrieval_benchmark(&benchmark, &embedder, SearchMode::Hybrid).unwrap();
+        assert_eq!(report.overall.queries, benchmark.cases.len());
+        assert!(report.overall.recall_at_10 > 0.0);
+        // Every miss carries a computed reason and the hand-written category.
+        for miss in &report.overall.misses {
+            assert!(miss.category.is_some(), "{miss:?}");
+            assert!(
+                matches!(
+                    miss.reason,
+                    MissReason::RankedBelowCutoff
+                        | MissReason::CrossLanguage
+                        | MissReason::PartialAmbiguity
+                        | MissReason::LexicalGap
+                ),
+                "{miss:?}"
+            );
+        }
+        // The cross-language samples are labelled, so their misses must be
+        // classified as cross-language rather than as a generic lexical gap.
+        let cross_language_misses = report
+            .overall
+            .misses
+            .iter()
+            .filter(|miss| miss.category.as_deref() == Some("cross_language"));
+        for miss in cross_language_misses {
+            assert_eq!(miss.reason, MissReason::CrossLanguage, "{miss:?}");
+        }
+        let reasons = report.overall.miss_reasons();
+        assert!(reasons.values().sum::<usize>() == report.overall.misses.len());
+        assert_ne!(benchmark.name, builtin_paraphrase_benchmark().name);
+    }
+
+    #[test]
+    fn miss_classification_uses_ranks_scripts_and_ambiguity() {
+        let benchmark = builtin_knowledge_maintenance_benchmark();
+        let case = |text: &str, relevant: &[&str]| RetrievalBenchmarkCase {
+            text: text.to_string(),
+            relevant: relevant.iter().map(|key| (*key).to_string()).collect(),
+            language: None,
+            category: None,
+        };
+        assert_eq!(
+            classify_miss(&case("anything", &["vault-sqlite"]), &benchmark, &[12]),
+            MissReason::RankedBelowCutoff
+        );
+        assert_eq!(
+            classify_miss(&case("Thai tone marks", &["thai-tone"]), &benchmark, &[]),
+            MissReason::CrossLanguage
+        );
+        assert_eq!(
+            classify_miss(
+                &case("memory", &["vault-sqlite", "vault-path"]),
+                &benchmark,
+                &[2]
+            ),
+            MissReason::PartialAmbiguity
+        );
+        assert_eq!(
+            classify_miss(
+                &case("unrelated wording", &["vault-sqlite"]),
+                &benchmark,
+                &[]
+            ),
+            MissReason::LexicalGap
+        );
     }
 
     fn metrics(recall10: f64, mrr: f64) -> RetrievalBenchmarkMetrics {

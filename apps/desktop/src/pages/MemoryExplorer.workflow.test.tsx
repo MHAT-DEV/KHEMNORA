@@ -12,6 +12,7 @@ const apiMock = vi.hoisted(() => ({
   updateMemory: vi.fn(),
   archiveMemory: vi.fn(),
   deleteMemory: vi.fn(),
+  qualityRelatedMemories: vi.fn(),
 }));
 
 vi.mock("../api", () => ({ api: apiMock }));
@@ -54,6 +55,7 @@ describe("MemoryExplorer workflows", () => {
     apiMock.listMemories.mockResolvedValue([memory]);
     apiMock.getMemory.mockResolvedValue(detailOf(memory));
     apiMock.deleteMemory.mockResolvedValue(true);
+    apiMock.qualityRelatedMemories.mockResolvedValue([]);
   });
 
   it("refreshes the list when another process changes the vault", async () => {

@@ -223,3 +223,27 @@ fn complete_reports_http_status_and_body_excerpt() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[test]
+fn local_provider_reports_only_an_explicit_context_window() {
+    use khemnora_core::generation::GenerationConfig;
+    use khemnora_core::provider::LocalProvider;
+
+    let config = GenerationConfig {
+        context_length: 0,
+        ..GenerationConfig::default()
+    };
+    assert_eq!(
+        LocalProvider::new("model.gguf", config).context_length(),
+        None,
+        "automatic context is unknown to callers"
+    );
+    let config = GenerationConfig {
+        context_length: 2_048,
+        ..GenerationConfig::default()
+    };
+    assert_eq!(
+        LocalProvider::new("model.gguf", config).context_length(),
+        Some(2_048)
+    );
+}

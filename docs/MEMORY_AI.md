@@ -219,6 +219,29 @@ The result is never written into either memory and never merges anything. The
 Quality tab shows a Stop button while the comparison runs, can turn an
 assessment into an optional decision note, copy it as a report, retry a failed
 comparison and discard it. A stopped comparison is a notice, not a failure.
+The assessment also reports how many provider calls it used and whether the
+reply was repaired or retried, so a second-attempt answer is visibly weaker
+evidence. When the provider knows its context window (the local runtime with an
+explicit `context_length`), the memory excerpts and output cap are sized from
+it instead of using the fixed defaults, so a small configured window is not
+silently overflowed.
+
+### Related knowledge and supersession
+
+`related_knowledge(memory_id)` is a deterministic, read-only pass over stored
+text, shared entities, tags and classified claim pairs. Each neighbour gets one
+relation (`same_fact`, `overlapping`, `complementary`, `possible_conflict`,
+`possible_supersession`, `shared_topic` or `uncertain`), a 0..1 confidence hint,
+an excerpt and its evidence. A conflict or supersession here is a review hint,
+not a verdict, and the list is bounded (`khem knowledge related <id> --limit`).
+
+When a review issue names an older and a newer record, the user can record a
+supersession explicitly: a `supersedes` link is stored from the newer memory to
+the older one and the issue is resolved with a note. The older memory is not
+edited, archived or deleted; it stays available for history and its revision
+snapshot is untouched. Reopening the issue removes the decision, but the stored
+link remains visible through `khem mem links <id>`; a supersession is a
+deliberate, audited action, not a hidden merge.
 
 If no model is configured, the deterministic scan and review still work; the AI
 action is disabled in the Quality tab with the reason, and the CLI reports the
@@ -235,7 +258,9 @@ khem knowledge quality dismiss <issue-id> --note "intentional repetition"
 khem knowledge quality resolve <issue-id>
 khem knowledge quality reopen <issue-id>
 khem knowledge quality compare <issue-id>
+khem knowledge quality supersede <issue-id> --by <newer-memory-id> --note "moved to the new record"
 khem knowledge quality decisions
+khem knowledge related <memory-id> --limit 20
 ```
 
 The Knowledge area has a Quality tab with the same review actions, an "open
@@ -269,6 +294,8 @@ khem benchmark --deduplicate --diversify
 khem benchmark --repeat 3
 # Harder corpus: paraphrases, ambiguous queries, more cross-language cases:
 khem benchmark --corpus paraphrase --show-misses
+# Maintenance corpus: entities, time, units, scope, Thai/English:
+khem benchmark --corpus maintenance --show-misses
 # Save a JSON report once, then fail on any per-group regression later:
 khem --json benchmark > baseline.json
 khem benchmark --baseline baseline.json
@@ -308,6 +335,26 @@ NDCG@10 0.757. `th->en` Recall@10 was 0.500 and `en->th` 0.000-0.500. That is
 better than the hashing hybrid on this run, but the spread is larger than the
 difference and the model is English-first, so no multilingual or ranking claim
 follows. No default ranking was changed.
+
+`--corpus maintenance` selects a third corpus
+(`khemnora-knowledge-maintenance-v3`): 29 documents and 27 queries labelled
+`paraphrase`, `ambiguous`, `entity`, `temporal`, `unit`, `scope`, `time`,
+`incomplete`, `thai` or `cross_language`. Every miss now carries a computed
+reason: `ranked_below_cutoff` (returned too late), `cross_language` (query and
+relevant document use different scripts), `partial_ambiguity` (several documents
+are relevant and only some were found) or `lexical_gap` (same script, no shared
+term). The reason is derived from ranks, scripts and labels; it is a starting
+point for inspection, not a root-cause proof.
+
+On the maintenance corpus, hashing hybrid measured Recall@10 0.889, MRR 0.778,
+NDCG@10 0.800; its three misses were two `cross_language` and one `lexical_gap`
+("stop a running request" against a memory that says "cancel token stops
+generation"). With nomic the same corpus measured Recall@10 0.889, MRR 0.833,
+NDCG@10 0.842 and the lexical gap disappeared, while all remaining misses were
+Thai/English cross-language. That matches the interpretation above: the
+semantic model fixes same-language paraphrase, and the missing piece for
+cross-language is a multilingual model. No ranking was changed on the strength
+of these small corpora.
 
 Measured on the primary Windows machine with the hashing embedder (no
 multilingual embedding model installed), hybrid mode:

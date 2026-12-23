@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{audit, memory_sources_for, Store};
 use crate::error::{KhemnoraError, Result};
-use crate::knowledge::KnowledgeRelationKind;
+use crate::knowledge::{jaccard, KnowledgeRelationKind};
+use crate::knowledge_integrity::candidate_terms;
 use crate::models::{MemoryFilter, VerificationStatus};
 use crate::now_rfc3339;
 
@@ -225,6 +226,70 @@ impl QualityScanReport {
     }
 }
 
+/// How a neighbouring memory relates to the inspected one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelatedKnowledgeKind {
+    /// The same fact, possibly worded differently.
+    SameFact,
+    /// Similar wording or claims; a human must decide.
+    Overlapping,
+    /// Different aspects of one topic that can both be true.
+    Complementary,
+    /// The stored claims cannot both be true as written.
+    PossibleConflict,
+    /// One record may replace another; never assumed correct.
+    PossibleSupersession,
+    /// Shared entity, tag or vocabulary without a stronger relation.
+    SharedTopic,
+    /// Related, but the available text is not enough to classify it.
+    Uncertain,
+}
+
+impl RelatedKnowledgeKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RelatedKnowledgeKind::SameFact => "same_fact",
+            RelatedKnowledgeKind::Overlapping => "overlapping",
+            RelatedKnowledgeKind::Complementary => "complementary",
+            RelatedKnowledgeKind::PossibleConflict => "possible_conflict",
+            RelatedKnowledgeKind::PossibleSupersession => "possible_supersession",
+            RelatedKnowledgeKind::SharedTopic => "shared_topic",
+            RelatedKnowledgeKind::Uncertain => "uncertain",
+        }
+    }
+
+    /// Higher wins when the same memory is reached through several signals.
+    fn strength(&self) -> u8 {
+        match self {
+            RelatedKnowledgeKind::SameFact => 7,
+            RelatedKnowledgeKind::PossibleConflict => 6,
+            RelatedKnowledgeKind::PossibleSupersession => 5,
+            RelatedKnowledgeKind::Complementary => 4,
+            RelatedKnowledgeKind::Overlapping => 3,
+            RelatedKnowledgeKind::Uncertain => 2,
+            RelatedKnowledgeKind::SharedTopic => 1,
+        }
+    }
+}
+
+/// One read-only relationship candidate around a memory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedKnowledge {
+    pub memory_id: String,
+    pub kind: String,
+    pub relation: RelatedKnowledgeKind,
+    pub certainty: QualityCertainty,
+    /// 0..1 hint from the strongest signal; not a calibrated probability.
+    pub confidence: f64,
+    /// Short prefix of the neighbour's content, for orientation only.
+    pub excerpt: String,
+    pub created_at: String,
+    pub evidence: Vec<String>,
+    pub claim_ids: Vec<String>,
+}
+
 impl Store {
     /// Detect quality issues without changing anything.
     ///
@@ -397,14 +462,283 @@ impl Store {
         })
     }
 
-    /// One current issue by id, re-derived from the vault, plus its two
-    /// memories. Used by explicit AI comparison; the caller can drop the vault
-    /// lock before running inference on the returned values.
-    pub fn quality_pair_memories(
+    /// Memories around one record, classified from stored text, entities,
+    /// tags and claims.
+    ///
+    /// Read-only and bounded: it never calls a model and never writes. The
+    /// result is advisory; a `possible_conflict` or `possible_supersession` is a
+    /// reason to review, not a verdict. Claims are analyzed with the same
+    /// bounded pass as the quality scan, so a very large vault may not expose
+    /// every claim pair.
+    pub fn related_knowledge(
+        &self,
+        memory_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RelatedKnowledge>> {
+        let target = self
+            .get_memory(memory_id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("memory {memory_id}")))?;
+        let limit = limit.clamp(1, 50);
+        let memories = self.list_memories(&MemoryFilter {
+            include_archived: false,
+            limit: MAX_PROVENANCE_MEMORIES,
+            ..Default::default()
+        })?;
+
+        // Entities shared with the target, grouped by the other memory.
+        let mut shared_entities: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT me.memory_id, e.name FROM memory_entities me \
+                 JOIN entities e ON e.id = me.entity_id \
+                 WHERE me.entity_id IN \
+                     (SELECT entity_id FROM memory_entities WHERE memory_id = ?1) \
+                   AND me.memory_id != ?1 ORDER BY e.name LIMIT 1000",
+            )?;
+            let rows = stmt.query_map([memory_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, name) = row?;
+                shared_entities.entry(id).or_default().push(name);
+            }
+        }
+
+        // Claim relations, keyed by the other memory in each pair.
+        let mut claim_signals: HashMap<
+            String,
+            (RelatedKnowledgeKind, f64, Vec<String>, Vec<String>),
+        > = HashMap::new();
+        for candidate in self.analyze_claim_relations(MAX_QUALITY_ISSUES)? {
+            let (left, right) = (&candidate.left, &candidate.right);
+            let other = match (&left.memory_id, &right.memory_id) {
+                (Some(a), Some(b)) if a == memory_id && b != memory_id => b.clone(),
+                (Some(a), Some(b)) if b == memory_id && a != memory_id => a.clone(),
+                _ => continue,
+            };
+            let relation = match candidate.relation {
+                KnowledgeRelationKind::Duplicate | KnowledgeRelationKind::NormalizedDuplicate => {
+                    RelatedKnowledgeKind::SameFact
+                }
+                KnowledgeRelationKind::NearDuplicate => RelatedKnowledgeKind::Overlapping,
+                KnowledgeRelationKind::Contradicts => RelatedKnowledgeKind::PossibleConflict,
+                KnowledgeRelationKind::Supersedes => RelatedKnowledgeKind::PossibleSupersession,
+                KnowledgeRelationKind::TemporallyDistinct => {
+                    if candidate.object_compatible && candidate.polarity_compatible {
+                        RelatedKnowledgeKind::Complementary
+                    } else {
+                        RelatedKnowledgeKind::PossibleSupersession
+                    }
+                }
+                KnowledgeRelationKind::Related => RelatedKnowledgeKind::Complementary,
+                KnowledgeRelationKind::Uncertain => RelatedKnowledgeKind::Uncertain,
+            };
+            let mut evidence = candidate.reasons.clone();
+            evidence.push(format!(
+                "claim A: {} {} {} (valid {}..{})",
+                left.subject_text,
+                left.predicate,
+                left.object_text,
+                left.valid.from.as_deref().unwrap_or("?"),
+                left.valid.to.as_deref().unwrap_or("?")
+            ));
+            evidence.push(format!(
+                "claim B: {} {} {} (valid {}..{})",
+                right.subject_text,
+                right.predicate,
+                right.object_text,
+                right.valid.from.as_deref().unwrap_or("?"),
+                right.valid.to.as_deref().unwrap_or("?")
+            ));
+            let claim_ids = vec![left.id.clone(), right.id.clone()];
+            let entry = (relation, candidate.score, evidence, claim_ids);
+            match claim_signals.get(&other) {
+                Some((existing, score, _, _))
+                    if existing.strength() > relation.strength()
+                        || (existing.strength() == relation.strength()
+                            && score >= &candidate.score) => {}
+                _ => {
+                    claim_signals.insert(other, entry);
+                }
+            }
+        }
+
+        let target_terms = candidate_terms(&target.content);
+        let target_content = target
+            .content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut found: HashMap<String, RelatedKnowledge> = HashMap::new();
+        for memory in memories.iter().filter(|memory| memory.id != memory_id) {
+            if memory.content.trim().is_empty() {
+                continue;
+            }
+            let entities = shared_entities.get(&memory.id).cloned().unwrap_or_default();
+            let shared_tags: Vec<String> = target
+                .tags
+                .iter()
+                .filter(|tag| memory.tags.contains(tag))
+                .cloned()
+                .collect();
+            let terms = candidate_terms(&memory.content);
+            let similarity = jaccard(&target_terms, &terms);
+            let same_text = memory
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .eq_ignore_ascii_case(&target_content);
+
+            let claim = claim_signals.get(&memory.id);
+            let (relation, confidence, mut evidence, claim_ids) = match claim {
+                Some((relation, score, claim_evidence, claim_ids)) => {
+                    (*relation, *score, claim_evidence.clone(), claim_ids.clone())
+                }
+                None if same_text => (
+                    RelatedKnowledgeKind::SameFact,
+                    1.0,
+                    vec!["content is identical after whitespace normalization".to_string()],
+                    Vec::new(),
+                ),
+                None if similarity >= 0.6 => (
+                    RelatedKnowledgeKind::Overlapping,
+                    similarity,
+                    vec![format!("term overlap {similarity:.2}")],
+                    Vec::new(),
+                ),
+                None if !entities.is_empty() => (
+                    RelatedKnowledgeKind::SharedTopic,
+                    (0.35 + 0.05 * entities.len() as f64).min(0.6),
+                    vec![format!("shared entities: {}", entities.join(", "))],
+                    Vec::new(),
+                ),
+                None if !shared_tags.is_empty() && similarity >= 0.2 => (
+                    RelatedKnowledgeKind::SharedTopic,
+                    0.35,
+                    vec![format!("shared tags: {}", shared_tags.join(", "))],
+                    Vec::new(),
+                ),
+                None if similarity >= 0.3 => (
+                    RelatedKnowledgeKind::SharedTopic,
+                    similarity * 0.6,
+                    vec![format!("term overlap {similarity:.2}")],
+                    Vec::new(),
+                ),
+                None => continue,
+            };
+            if !shared_tags.is_empty() {
+                evidence.push(format!("shared tags: {}", shared_tags.join(", ")));
+            }
+            if !entities.is_empty() && claim.is_some() {
+                evidence.push(format!("shared entities: {}", entities.join(", ")));
+            }
+            evidence.push(format!(
+                "created {} vs {}",
+                target.created_at.get(..10).unwrap_or(&target.created_at),
+                memory.created_at.get(..10).unwrap_or(&memory.created_at)
+            ));
+            let candidate = RelatedKnowledge {
+                memory_id: memory.id.clone(),
+                kind: memory.kind.as_str().to_string(),
+                relation,
+                certainty: if relation == RelatedKnowledgeKind::SameFact
+                    && same_text
+                    && claim.is_none()
+                {
+                    QualityCertainty::Definite
+                } else {
+                    QualityCertainty::Candidate
+                },
+                confidence: confidence.clamp(0.0, 1.0),
+                excerpt: crate::ai::truncate_chars(&memory.content, 160),
+                created_at: memory.created_at.clone(),
+                evidence,
+                claim_ids,
+            };
+            found
+                .entry(memory.id.clone())
+                .and_modify(|existing| {
+                    let better = candidate.relation.strength() > existing.relation.strength()
+                        || (candidate.relation.strength() == existing.relation.strength()
+                            && candidate.confidence > existing.confidence);
+                    if better {
+                        *existing = candidate.clone();
+                    }
+                })
+                .or_insert(candidate);
+        }
+
+        let mut rows: Vec<RelatedKnowledge> = found.into_values().collect();
+        rows.sort_by(|a, b| {
+            b.relation
+                .strength()
+                .cmp(&a.relation.strength())
+                .then_with(|| b.confidence.total_cmp(&a.confidence))
+                .then_with(|| a.memory_id.cmp(&b.memory_id))
+        });
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    /// Record that one memory is superseded by a newer one.
+    ///
+    /// This is an explicit user action: it stores a `supersedes` link from the
+    /// newer memory to the older one and resolves the review issue with a note.
+    /// Neither memory is edited, archived or deleted, so the old record stays
+    /// readable and its history is preserved.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_supersession(
+        &mut self,
+        issue_id: &str,
+        kind: QualityIssueKind,
+        memory_ids: &[String],
+        superseded_id: &str,
+        newer_id: &str,
+        note: Option<&str>,
+        actor: &str,
+    ) -> Result<QualityDecision> {
+        if superseded_id == newer_id {
+            return Err(KhemnoraError::Invalid(
+                "a memory cannot supersede itself".to_string(),
+            ));
+        }
+        for id in [superseded_id, newer_id] {
+            if !memory_ids.iter().any(|member| member == id) {
+                return Err(KhemnoraError::Invalid(format!(
+                    "memory {id} is not part of issue {issue_id}"
+                )));
+            }
+            if self.get_memory(id)?.is_none() {
+                return Err(KhemnoraError::NotFound(format!("memory {id}")));
+            }
+        }
+        self.link_memories(
+            newer_id,
+            superseded_id,
+            crate::models::link_type::SUPERSEDES,
+            actor,
+        )?;
+        let summary = match note.map(str::trim).filter(|note| !note.is_empty()) {
+            Some(note) => format!("Superseded by {newer_id}: {note}"),
+            None => format!("Superseded by {newer_id}"),
+        };
+        self.record_quality_decision(
+            issue_id,
+            kind,
+            memory_ids,
+            QualityDecisionStatus::Resolved,
+            Some(&summary),
+            actor,
+        )
+    }
+
+    /// One current issue by id, re-derived from the vault.
+    pub fn quality_issue(
         &self,
         issue_id: &str,
         near_duplicate_threshold: f64,
-    ) -> Result<(QualityIssue, crate::models::Memory, crate::models::Memory)> {
+    ) -> Result<QualityIssue> {
         if !(0.0..=1.0).contains(&near_duplicate_threshold) {
             return Err(KhemnoraError::Invalid(
                 "near-duplicate threshold must be between 0 and 1".to_string(),
@@ -415,7 +749,7 @@ impl Store {
             include_decided: true,
             ..Default::default()
         })?;
-        let issue = report
+        report
             .issues
             .into_iter()
             .find(|issue| issue.id == issue_id)
@@ -423,7 +757,18 @@ impl Store {
                 KhemnoraError::NotFound(format!(
                     "quality issue {issue_id}; rescan to get current ids"
                 ))
-            })?;
+            })
+    }
+
+    /// One current issue by id, re-derived from the vault, plus its two
+    /// memories. Used by explicit AI comparison; the caller can drop the vault
+    /// lock before running inference on the returned values.
+    pub fn quality_pair_memories(
+        &self,
+        issue_id: &str,
+        near_duplicate_threshold: f64,
+    ) -> Result<(QualityIssue, crate::models::Memory, crate::models::Memory)> {
+        let issue = self.quality_issue(issue_id, near_duplicate_threshold)?;
         if issue.memory_ids.len() != 2 {
             return Err(KhemnoraError::Invalid(format!(
                 "quality issue {issue_id} does not reference exactly two memories \

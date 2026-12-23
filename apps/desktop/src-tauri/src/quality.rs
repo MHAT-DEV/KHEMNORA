@@ -7,7 +7,7 @@
 use khemnora_core::memory_ai::{compare_memory_pair, next_step, MemoryPairAssessment};
 use khemnora_core::provider::provider_for_vault_with_cancel;
 use khemnora_core::quality_review::{
-    QualityDecision, QualityDecisionStatus, QualityScanOptions, QualityScanReport,
+    QualityDecision, QualityDecisionStatus, QualityScanOptions, QualityScanReport, RelatedKnowledge,
 };
 use tauri::State;
 
@@ -49,24 +49,74 @@ pub fn quality_decide(
 ) -> Result<QualityDecision, String> {
     let status = QualityDecisionStatus::parse(&status).map_err(|error| error.to_string())?;
     vault.with_vault(|state| {
-        let report = state.store.scan_quality_issues(&QualityScanOptions {
-            include_decided: true,
-            ..Default::default()
-        })?;
-        let issue = report
-            .issues
-            .iter()
-            .find(|issue| issue.id == issue_id)
-            .ok_or_else(|| {
-                khemnora_core::KhemnoraError::NotFound(format!(
-                    "quality issue {issue_id}; rescan to get current ids"
-                ))
-            })?;
+        let issue = state.store.quality_issue(&issue_id, 0.6)?;
         state.store.record_quality_decision(
             &issue.id,
             issue.kind,
             &issue.memory_ids,
             status,
+            note.as_deref(),
+            DESKTOP_ACTOR,
+        )
+    })
+}
+
+/// Memories related to one record, classified without a model.
+///
+/// Read-only and bounded. A possible conflict or supersession is a review
+/// hint, not a verdict.
+#[tauri::command]
+pub fn quality_related_memories(
+    vault: State<'_, AppState>,
+    memory_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<RelatedKnowledge>, String> {
+    vault.with_vault(|state| {
+        state
+            .store
+            .related_knowledge(&memory_id, limit.unwrap_or(20))
+    })
+}
+
+/// Mark one memory of an issue as superseded by a newer one.
+///
+/// Stores a `supersedes` link and resolves the issue with a note. Memories are
+/// never edited, archived or deleted by this command.
+#[tauri::command]
+pub fn quality_supersede(
+    vault: State<'_, AppState>,
+    issue_id: String,
+    by_memory_id: String,
+    superseded_memory_id: Option<String>,
+    note: Option<String>,
+) -> Result<QualityDecision, String> {
+    vault.with_vault(|state| {
+        let issue = state.store.quality_issue(&issue_id, 0.6)?;
+        let superseded = match superseded_memory_id {
+            Some(id) => id,
+            None if issue.memory_ids.len() == 2 => issue
+                .memory_ids
+                .iter()
+                .find(|id| **id != by_memory_id)
+                .cloned()
+                .ok_or_else(|| {
+                    khemnora_core::KhemnoraError::Invalid(
+                        "the newer memory must be one of the issue's memories".to_string(),
+                    )
+                })?,
+            None => {
+                return Err(khemnora_core::KhemnoraError::Invalid(format!(
+                    "issue references {} memories; choose which one is superseded",
+                    issue.memory_ids.len()
+                )))
+            }
+        };
+        state.store.record_supersession(
+            &issue.id,
+            issue.kind,
+            &issue.memory_ids,
+            &superseded,
+            &by_memory_id,
             note.as_deref(),
             DESKTOP_ACTOR,
         )

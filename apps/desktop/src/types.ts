@@ -799,6 +799,32 @@ export interface MemoryPairAssessment {
   /** Evidence spans found verbatim in one of the memories. */
   quotes: { memoryId: string; text: string }[];
   model: string;
+  /** Provider calls used: 1, or 2 after the corrective retry. */
+  attempts?: number;
+  /** The reply was repaired or retried, so it is weaker evidence. */
+  repaired?: boolean;
+}
+
+export type RelatedKnowledgeKind =
+  | "same_fact"
+  | "overlapping"
+  | "complementary"
+  | "possible_conflict"
+  | "possible_supersession"
+  | "shared_topic"
+  | "uncertain";
+
+/** One read-only relationship candidate around a memory. */
+export interface RelatedKnowledge {
+  memoryId: string;
+  kind: string;
+  relation: RelatedKnowledgeKind;
+  certainty: QualityCertainty;
+  confidence: number;
+  excerpt: string;
+  createdAt: string;
+  evidence: string[];
+  claimIds: string[];
 }
 
 export interface QualityDecision {

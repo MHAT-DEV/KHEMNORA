@@ -131,7 +131,7 @@ fn groups_by_key(
 /// Besides folded words, long non-ASCII runs contribute character bigrams.
 /// That keeps unsegmented Thai, Chinese and Japanese text comparable without a
 /// dictionary.
-fn candidate_terms(text: &str) -> BTreeSet<String> {
+pub(crate) fn candidate_terms(text: &str) -> BTreeSet<String> {
     let mut terms = normalized_terms(text);
     let extras: Vec<String> = terms
         .iter()

@@ -165,6 +165,12 @@ pub trait LanguageProvider: std::fmt::Debug + Send + Sync {
     /// Model identifier, e.g. `gpt-4o-mini` or `llama3.2`.
     fn model(&self) -> &str;
 
+    /// Total context window when the provider knows it. Used to size prompts
+    /// and output caps for structured tasks; `None` means unknown.
+    fn context_length(&self) -> Option<u32> {
+        None
+    }
+
     /// Run one completion.
     fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse>;
 }
@@ -352,6 +358,12 @@ impl LanguageProvider for LocalProvider {
 
     fn model(&self) -> &str {
         &self.model_name
+    }
+
+    /// The vault's configured window, or `None` when it is automatic: the
+    /// runtime then picks the model capacity and callers cannot size against it.
+    fn context_length(&self) -> Option<u32> {
+        (self.config.context_length > 0).then_some(self.config.context_length)
     }
 
     fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse> {

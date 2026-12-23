@@ -121,6 +121,12 @@ export function MemoryCollectionSummary({
                   truncated: summary.truncatedIds.length,
                 })}
               </p>
+              {summary.includedIds.length > 0 ? (
+                <p className="muted small">
+                  {t("memories.ai.sources")}:{" "}
+                  {summary.includedIds.map((id) => id.slice(0, 8)).join(", ")}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </div>

@@ -4,6 +4,84 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.13] - 2026-12-23
+
+Internal development milestone: knowledge intelligence, maintenance workflows,
+AI diagnostics and retrieval miss analysis. No schema change (stays v13). Not a
+public release.
+
+### Added
+
+- Related-knowledge analysis for one memory: stored text, shared entities, tags
+  and classified claim pairs are combined into one bounded, read-only list with
+  a relation (`same_fact`, `overlapping`, `complementary`, `possible_conflict`,
+  `possible_supersession`, `shared_topic`, `uncertain`), confidence, evidence and
+  claim ids. Exposed as `khem knowledge related <id>`, in the Quality tab and in
+  the memory detail page.
+- Explicit supersession: `khem knowledge quality supersede <issue> --by <id>`
+  (and the Quality tab) stores a `supersedes` link from the newer memory to the
+  older one and resolves the issue with a note. Neither memory is edited,
+  archived or deleted.
+- `khem benchmark --corpus maintenance` runs a third hand-labelled corpus with
+  entity, time, unit, scope, incomplete, ambiguous, Thai and cross-language
+  cases. Each miss now carries a computed reason (`ranked_below_cutoff`,
+  `cross_language`, `partial_ambiguity`, `lexical_gap`) and the hand-written
+  category, printed by `--show-misses` with a reason summary.
+- The collection summary dialog lists the ids of the source memories it covered.
+
+### Changed
+
+- Pair comparison reports `attempts` and `repaired` so a retried or structurally
+  repaired assessment is visibly weaker evidence in the CLI, the report and the
+  Quality tab.
+- Pair parsing reads a relation nested in an object (`{"relation":{"type":…}}`)
+  and evidence objects with a text/quote field, and converts a percentage
+  confidence (for example `82`) to `0.82` with an explicit evidence line.
+- The pair prompt is sized from the provider's context window when it is known:
+  a small configured context shortens the memory excerpts and output cap instead
+  of overflowing it. Automatic context keeps the previous defaults.
+- The miss classification separates cross-language misses from same-language
+  lexical gaps. On the maintenance corpus the hashing embedder's only lexical
+  gap ("stop a running request") disappears with the semantic Nomic embedder,
+  while the Thai cross-language misses remain: they need a multilingual model,
+  not a ranking tweak. No default ranking was changed.
+
+### Verified
+
+- Rust workspace: 751 passed, 0 failed, 26 ignored across 60 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 191 passed in 39 files; TypeScript and the production build pass.
+- Packaged desktop UI Automation against the 0.4.13 release executable:
+  launch and vault open, search without AI, quality scan, issue-type filter,
+  filter state across the memory handoff, confidence sort, related-issue filter,
+  decision note, resolve/reopen/dismiss, reviewed-issue listing, Connections,
+  capability guidance, theme switch, Thai/English switch and clean exit
+  (working set 33-37 MB).
+- Packaged related-knowledge and supersession flow: selecting "Related
+  issues" classified the neighbouring memories and rendered the related list,
+  and recording a supersession resolved the issue with the note
+  `Superseded by <id>` while both memories stayed unchanged and listable.
+- Packaged AI comparison with a scripted OpenAI-compatible provider: the first
+  reply was unusable prose, the corrective retry produced an assessment, and
+  the advisory badge, model, evidence, copy report, use as note, discard and
+  resolve were driven through the UI. The stored decision kept the note
+  `AI-assisted suggestion: Same fact (0.82, scripted-pair)`.
+- Real local model (`SmolLM2-135M-Instruct-Q4_K_M`): capability measured
+  `structured output: 0/5` JSON probes, `knowledge_comparison`
+  `task_compatible` 0/1, `structured_extraction` 0/2, `instruction_following`
+  1/2 and `summarization` 1/2. Pair comparison returned no JSON object after the
+  corrective retry and reported the next-step hint instead of a fabricated
+  assessment. The packaged capability page showed the same 0/5 structured
+  output.
+- Retrieval: v1 and v2 unchanged (v1 hashing hybrid Recall@10 0.857, MRR 0.679,
+  NDCG@10 0.720; v2 hybrid 0.826 / 0.788 / 0.791). New maintenance corpus,
+  hashing hybrid: Recall@10 0.889, MRR 0.778, NDCG@10 0.800 with three misses
+  (two cross-language, one lexical gap). Nomic on the same corpus: 0.889 /
+  0.833 / 0.842; the lexical-gap miss disappeared and the remaining misses were
+  cross-language. No default ranking was changed.
+- No schema change: the vault stays at v13; existing memories, revisions,
+  source evidence and decisions are unchanged.
+
 ## [0.4.12] - 2026-12-23
 
 Internal development milestone: local-AI integration, knowledge workflow and

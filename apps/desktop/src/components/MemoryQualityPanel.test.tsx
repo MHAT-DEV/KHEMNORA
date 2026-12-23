@@ -17,6 +17,9 @@ vi.mock("../api", () => ({
     qualityDecide: vi.fn(),
     qualityReopen: vi.fn(),
     qualityAiCompare: vi.fn(),
+    qualityRelatedMemories: vi.fn(),
+    qualitySupersede: vi.fn(),
+    memoryAiSummarize: vi.fn(),
     memoryAiCancel: vi.fn(),
     memoryAiStatus: vi.fn(),
     getMemory: vi.fn(),
@@ -378,5 +381,94 @@ describe("MemoryQualityPanel", () => {
     expect(
       await screen.findByRole("button", { name: "Report copied" }),
     ).toBeInTheDocument();
+  });
+
+  it("explores related knowledge and summarizes the group with its sources", async () => {
+    apiMock.qualityRelatedMemories.mockResolvedValue([
+      {
+        memoryId: "mem_2",
+        kind: "semantic",
+        relation: "same_fact",
+        certainty: "definite",
+        confidence: 1,
+        excerpt: "The release train departs Friday.",
+        createdAt: "2026-01-01T00:00:00Z",
+        evidence: ["content is identical after whitespace normalization"],
+        claimIds: [],
+      },
+      {
+        memoryId: "mem_3",
+        kind: "semantic",
+        relation: "possible_conflict",
+        certainty: "candidate",
+        confidence: 0.7,
+        excerpt: "The release train departs Saturday.",
+        createdAt: "2026-01-02T00:00:00Z",
+        evidence: ["claim A: train departs Friday"],
+        claimIds: ["claim_1", "claim_2"],
+      },
+    ]);
+    apiMock.memoryAiSummarize.mockResolvedValue({
+      summary: "The release train schedule changed.",
+      includedIds: ["mem_1", "mem_2"],
+      omittedIds: ["mem_3"],
+      truncatedIds: [],
+      batches: 1,
+      model: "test-model",
+    });
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Related issues" })[0]);
+
+    await waitFor(() =>
+      expect(apiMock.qualityRelatedMemories).toHaveBeenCalledWith("mem_1", 20),
+    );
+    expect(await screen.findByText("Same fact")).toBeInTheDocument();
+    expect(screen.getByText("Possible conflict")).toBeInTheDocument();
+    expect(screen.getByText("The release train departs Saturday.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Summarize group" })[0]);
+    await waitFor(() =>
+      expect(apiMock.memoryAiSummarize).toHaveBeenCalledWith([
+        "mem_1",
+        "mem_2",
+        "mem_3",
+      ]),
+    );
+    expect(
+      await screen.findByText("The release train schedule changed."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/2 summarized, 1 omitted, 0 shortened/),
+    ).toBeInTheDocument();
+  });
+
+  it("records a supersession instead of deleting the older memory", async () => {
+    apiMock.qualitySupersede.mockResolvedValue({
+      issueId: issue.id,
+      kind: issue.kind,
+      memoryIds: issue.memoryIds,
+      status: "resolved",
+      note: "Superseded by mem_2",
+      actor: "desktop",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark superseded" }));
+    fireEvent.click(screen.getByRole("button", { name: "Record supersession" }));
+
+    await waitFor(() =>
+      expect(apiMock.qualitySupersede).toHaveBeenCalledWith(
+        issue.id,
+        "mem_2",
+        "mem_1",
+        undefined,
+      ),
+    );
+    expect(apiMock.qualityDecide).not.toHaveBeenCalled();
   });
 });

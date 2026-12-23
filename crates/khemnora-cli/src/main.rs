@@ -178,7 +178,7 @@ enum Command {
         /// Benchmark JSON; the built-in corpus is used when omitted
         #[arg(long)]
         dataset: Option<PathBuf>,
-        /// Built-in corpus when --dataset is omitted: v1 (default) or paraphrase
+        /// Built-in corpus when --dataset is omitted: v1 (default), paraphrase or maintenance
         #[arg(long, default_value = "v1")]
         corpus: String,
         /// Relevance channels: hybrid, lexical or semantic
@@ -350,6 +350,12 @@ enum KnowledgeCommand {
     /// Review duplicate, conflict, outdated and provenance issues
     #[command(subcommand)]
     Quality(KnowledgeQualityCommand),
+    /// Classify memories related to one record (read-only, no model)
+    Related {
+        id: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -389,6 +395,24 @@ enum KnowledgeQualityCommand {
     /// Explicitly compare one issue's memories with the local model (advisory)
     Compare {
         issue: String,
+        /// Near-duplicate threshold used when the issue was detected
+        #[arg(long, default_value_t = 0.6)]
+        near_threshold: f64,
+    },
+    /// Mark one memory of an issue as superseded by a newer one
+    ///
+    /// Stores a `supersedes` link and resolves the issue with a note. Neither
+    /// memory is edited, archived or deleted.
+    Supersede {
+        issue: String,
+        /// The newer memory that supersedes the old one
+        #[arg(long)]
+        by: String,
+        /// The old memory; optional when the issue references exactly two
+        #[arg(long)]
+        superseded: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
         /// Near-duplicate threshold used when the issue was detected
         #[arg(long, default_value_t = 0.6)]
         near_threshold: f64,
@@ -3062,7 +3086,12 @@ fn run_cli() -> Result<()> {
                         khemnora_core::builtin_thai_english_benchmark()
                     }
                     "v2" | "paraphrase" => khemnora_core::builtin_paraphrase_benchmark(),
-                    other => bail!("unknown built-in corpus `{other}`: expected v1 or paraphrase"),
+                    "v3" | "maintenance" => {
+                        khemnora_core::builtin_knowledge_maintenance_benchmark()
+                    }
+                    other => bail!(
+                        "unknown built-in corpus `{other}`: expected v1, paraphrase or maintenance"
+                    ),
                 },
             };
             let loaded = load_embedder(&config);
@@ -3162,7 +3191,15 @@ fn run_cli() -> Result<()> {
                 );
                 if show_misses {
                     for miss in &report.overall.misses {
-                        println!("  miss: {}", miss.text);
+                        println!(
+                            "  miss: {}  [{}]{}",
+                            miss.text,
+                            miss.reason.as_str(),
+                            miss.category
+                                .as_deref()
+                                .map(|category| format!(" category={category}"))
+                                .unwrap_or_default()
+                        );
                         for (key, rank) in &miss.relevant_ranks {
                             match rank {
                                 Some(rank) => println!("    {key}: rank {rank}"),
@@ -3172,6 +3209,15 @@ fn run_cli() -> Result<()> {
                         if !miss.top_keys.is_empty() {
                             println!("    top: {}", miss.top_keys.join(", "));
                         }
+                    }
+                    let reasons = report.overall.miss_reasons();
+                    if !reasons.is_empty() {
+                        let line = reasons
+                            .iter()
+                            .map(|(reason, count)| format!("{reason} {count}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        println!("  miss reasons: {line}");
                     }
                 }
                 for (language, metrics) in
@@ -6075,6 +6121,29 @@ fn run_knowledge(
         KnowledgeCommand::Proposal(cmd) => run_knowledge_proposal(store, cmd, actor, json),
         KnowledgeCommand::Job(cmd) => run_knowledge_job(store, cmd, actor, json),
         KnowledgeCommand::Quality(cmd) => run_knowledge_quality(store, cmd, actor, config, json),
+        KnowledgeCommand::Related { id, limit } => {
+            let rows = store.related_knowledge(&id, limit)?;
+            if json {
+                print_json(&rows)?;
+            } else if rows.is_empty() {
+                println!("no related memories for {id}");
+            } else {
+                for row in rows {
+                    println!(
+                        "{} [{} {} {:.2}]",
+                        row.memory_id,
+                        row.kind,
+                        row.relation.as_str(),
+                        row.confidence
+                    );
+                    println!("    {}", row.excerpt);
+                    for line in &row.evidence {
+                        println!("    - {line}");
+                    }
+                }
+            }
+            Ok(())
+        }
         KnowledgeCommand::Scan {
             near_threshold,
             limit,
@@ -6314,6 +6383,51 @@ fn run_knowledge_quality(
                     );
                 }
                 println!("model: {} - advisory only", assessment.model);
+            }
+        }
+        KnowledgeQualityCommand::Supersede {
+            issue,
+            by,
+            superseded,
+            note,
+            near_threshold,
+        } => {
+            let current = store.quality_issue(&issue, near_threshold)?;
+            let superseded_id = match superseded {
+                Some(id) => id,
+                None if current.memory_ids.len() == 2 => current
+                    .memory_ids
+                    .iter()
+                    .find(|id| **id != by)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("--by must be one of the issue's memories"))?,
+                None => bail!(
+                    "issue {issue} references {} memories; pass --superseded",
+                    current.memory_ids.len()
+                ),
+            };
+            let decision = store.record_supersession(
+                &current.id,
+                current.kind,
+                &current.memory_ids,
+                &superseded_id,
+                &by,
+                note.as_deref(),
+                actor,
+            )?;
+            if json {
+                print_json(&decision)?;
+            } else {
+                println!(
+                    "{} {} (superseded {} by {})",
+                    decision.status.as_str(),
+                    decision.issue_id,
+                    superseded_id,
+                    by
+                );
+                if let Some(note) = &decision.note {
+                    println!("  {note}");
+                }
             }
         }
     }

@@ -10,6 +10,7 @@ const apiMock = vi.hoisted(() => ({
   createMemory: vi.fn(),
   updateMemory: vi.fn(),
   archiveMemory: vi.fn(),
+  qualityRelatedMemories: vi.fn(),
 }));
 
 vi.mock("../api", () => ({ api: apiMock }));
@@ -53,6 +54,7 @@ describe("MemoryExplorer", () => {
     vi.clearAllMocks();
     apiMock.listMemories.mockResolvedValue([memory]);
     apiMock.getMemory.mockResolvedValue(detail);
+    apiMock.qualityRelatedMemories.mockResolvedValue([]);
   });
 
   function renderExplorer() {

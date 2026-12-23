@@ -120,11 +120,18 @@ pub(crate) struct JsonReply {
     /// Repairs never add semantic content; they only close what the model left
     /// open or drop punctuation that JSON does not allow.
     pub repairs: Vec<&'static str>,
+    /// Provider calls used to obtain this reply: 1, or 2 after a corrective
+    /// retry. Reported so a weak result is visible, not smoothed over.
+    pub attempts: u32,
 }
 
 impl JsonReply {
     pub fn was_repaired(&self) -> bool {
         !self.repairs.is_empty()
+    }
+
+    pub fn was_retried(&self) -> bool {
+        self.attempts > 1
     }
 }
 
@@ -281,6 +288,7 @@ fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
             Ok(value) => Ok(JsonReply {
                 value,
                 repairs: vec!["closed a truncated JSON object"],
+                attempts: 1,
             }),
             Err(_) => Err(JsonProblem::Unterminated),
         };
@@ -290,6 +298,7 @@ fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
         Ok(value) => Ok(JsonReply {
             value,
             repairs: Vec::new(),
+            attempts: 1,
         }),
         Err(original) => {
             let (cleaned, changed) = remove_trailing_commas(slice);
@@ -298,6 +307,7 @@ fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
                     return Ok(JsonReply {
                         value,
                         repairs: vec!["removed a trailing comma"],
+                        attempts: 1,
                     });
                 }
             }
@@ -366,12 +376,17 @@ pub(crate) fn complete_json(
                     )))
                 }
             };
-            try_json_reply(&retry).map_err(|problem| {
-                provider_error(format!(
-                    "{} (after one corrective retry)",
-                    problem.message()
-                ))
-            })
+            try_json_reply(&retry)
+                .map(|mut reply| {
+                    reply.attempts = 2;
+                    reply
+                })
+                .map_err(|problem| {
+                    provider_error(format!(
+                        "{} (after one corrective retry)",
+                        problem.message()
+                    ))
+                })
         }
         Err(problem) => Err(provider_error(problem.message())),
     }
