@@ -5,9 +5,11 @@
 //! on the ordinary memory commands, which keep revisions and audit entries.
 
 use khemnora_core::memory_ai::{compare_memory_pair, next_step, MemoryPairAssessment};
+use khemnora_core::models::MemoryLink;
 use khemnora_core::provider::provider_for_vault_with_cancel;
 use khemnora_core::quality_review::{
-    QualityDecision, QualityDecisionStatus, QualityScanOptions, QualityScanReport, RelatedKnowledge,
+    QualityDecision, QualityDecisionStatus, QualityScanOptions, QualityScanReport,
+    RelatedKnowledgeReport,
 };
 use tauri::State;
 
@@ -70,11 +72,12 @@ pub fn quality_related_memories(
     vault: State<'_, AppState>,
     memory_id: String,
     limit: Option<usize>,
-) -> Result<Vec<RelatedKnowledge>, String> {
+    offset: Option<usize>,
+) -> Result<RelatedKnowledgeReport, String> {
     vault.with_vault(|state| {
         state
             .store
-            .related_knowledge(&memory_id, limit.unwrap_or(20))
+            .related_knowledge_page(&memory_id, limit.unwrap_or(20), offset.unwrap_or(0))
     })
 }
 
@@ -127,6 +130,17 @@ pub fn quality_supersede(
 #[tauri::command]
 pub fn quality_reopen(vault: State<'_, AppState>, issue_id: String) -> Result<bool, String> {
     vault.with_vault(|state| state.store.clear_quality_decision(&issue_id, DESKTOP_ACTOR))
+}
+
+/// Remove a recorded supersession link and reopen the issue.
+///
+/// Only the relationship row and the decision are removed; both memories stay.
+#[tauri::command]
+pub fn quality_unsupersede(
+    vault: State<'_, AppState>,
+    issue_id: String,
+) -> Result<MemoryLink, String> {
+    vault.with_vault(|state| state.store.undo_supersession(&issue_id, 0.6, DESKTOP_ACTOR))
 }
 
 /// Explicitly ask the local model to compare the two memories of one issue.

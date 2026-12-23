@@ -14,6 +14,7 @@ import type {
 } from "../types";
 import { Badge, Button, Card, EmptyState, ErrorBanner, Loading } from "./ui";
 import { RelatedKnowledgeList } from "./RelatedKnowledgeList";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 const KINDS: QualityIssueKind[] = [
   "duplicate",
@@ -163,6 +164,10 @@ export function MemoryQualityPanel({
   >({});
   // Related-knowledge inspection for the memory selected with "Related issues".
   const [related, setRelated] = useState<RelatedKnowledge[] | null>(null);
+  const [relatedMeta, setRelatedMeta] = useState<{
+    scanned: number;
+    bounded: boolean;
+  } | null>(null);
   const [relatedLoading, setRelatedLoading] = useState(false);
   const [relatedError, setRelatedError] = useState<string | null>(null);
   const [relatedSummary, setRelatedSummary] =
@@ -171,6 +176,9 @@ export function MemoryQualityPanel({
   // Inline supersession form for one two-memory issue.
   const [supersedeIssue, setSupersedeIssue] = useState<string | null>(null);
   const [supersededChoice, setSupersededChoice] = useState("");
+  // Confirmation before removing a recorded supersession link.
+  const [undoIssue, setUndoIssue] = useState<QualityIssue | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
   const scanId = useRef(0);
 
   useEffect(() => {
@@ -193,6 +201,7 @@ export function MemoryQualityPanel({
   useEffect(() => {
     setRelatedSummary(null);
     setRelatedError(null);
+    setRelatedMeta(null);
     if (!relatedTo) {
       setRelated(null);
       setRelatedLoading(false);
@@ -203,8 +212,11 @@ export function MemoryQualityPanel({
     setRelatedLoading(true);
     api
       .qualityRelatedMemories(relatedTo, 20)
-      .then((rows) => {
-        if (live) setRelated(rows);
+      .then((next) => {
+        if (live) {
+          setRelated(next.rows);
+          setRelatedMeta({ scanned: next.scanned, bounded: next.bounded });
+        }
       })
       .catch((cause) => {
         if (live) setRelatedError(String(cause));
@@ -409,6 +421,22 @@ export function MemoryQualityPanel({
     }
   }
 
+  /** Remove the stored supersedes link and reopen the issue. */
+  async function undoSupersession(): Promise<void> {
+    if (!undoIssue) return;
+    setUndoBusy(true);
+    setError(null);
+    try {
+      await api.qualityUnsupersede(undoIssue.id);
+      setUndoIssue(null);
+      await load(includeDecided);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setUndoBusy(false);
+    }
+  }
+
   return (
     <Card title={t("quality.title")}>
       <p className="muted">{t("quality.subtitle")}</p>
@@ -531,6 +559,13 @@ export function MemoryQualityPanel({
               onOpenMemory={onOpenMemory}
               onExplore={(id) => setRelatedTo(id)}
             />
+          ) : null}
+          {relatedMeta?.bounded ? (
+            <p className="muted small">
+              {t("quality.relatedBounded", {
+                scanned: String(relatedMeta.scanned),
+              })}
+            </p>
           ) : null}
           {relatedSummary ? (
             <div className="stack-tight">
@@ -797,6 +832,15 @@ export function MemoryQualityPanel({
                       >
                         {t("quality.reopen")}
                       </Button>
+                      {issue.decision.note?.startsWith("Superseded by ") ? (
+                        <Button
+                          variant="ghost"
+                          disabled={busyIssue === issue.id}
+                          onClick={() => setUndoIssue(issue)}
+                        >
+                          {t("quality.undoSupersede")}
+                        </Button>
+                      ) : null}
                     </>
                   ) : (
                     <>
@@ -885,6 +929,15 @@ export function MemoryQualityPanel({
         </ul>
       ) : null}
       {report?.bounded ? <p className="muted small">{t("quality.bounded")}</p> : null}
+      <ConfirmDialog
+        open={undoIssue !== null}
+        title={t("quality.undoSupersedeTitle")}
+        description={t("quality.undoSupersedeDescription")}
+        confirmLabel={t("quality.undoSupersede")}
+        busy={undoBusy}
+        onCancel={() => setUndoIssue(null)}
+        onConfirm={() => void undoSupersession()}
+      />
     </Card>
   );
 }

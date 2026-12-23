@@ -702,6 +702,96 @@ fn supersession_links_the_newer_memory_and_never_edits_either_one() {
 }
 
 #[test]
+#[ignore = "large-vault timing; run with KHEM_PERF_MEMORIES=10000"]
+fn related_knowledge_scales_to_a_large_vault() {
+    let count: usize = std::env::var("KHEM_PERF_MEMORIES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1_000);
+    let mut store = setup();
+    let mut target = String::new();
+    for index in 0..count {
+        let content = format!(
+            "Record {index} about the release train platform {} and the backup window.",
+            index % 7
+        );
+        let id = add(&mut store, &content);
+        if index == count / 2 {
+            target = id;
+        }
+    }
+    let started = std::time::Instant::now();
+    let report = store
+        .related_knowledge_page(&target, 20, 0)
+        .expect("related");
+    let elapsed = started.elapsed();
+    println!(
+        "memories={count} scanned={} bounded={} classified={} elapsed_ms={}",
+        report.scanned,
+        report.bounded,
+        report.classified,
+        elapsed.as_millis()
+    );
+    assert!(report.scanned <= 1000);
+    assert_eq!(report.bounded, count > 1000);
+    assert!(elapsed.as_secs() < 60, "took {elapsed:?}");
+}
+
+#[test]
+fn undo_supersession_removes_only_the_link_and_the_decision() {
+    let mut store = setup();
+    let old = add(&mut store, "The deploy window is Friday at 10:00.");
+    let new = add(&mut store, "The deploy window is Friday at 14:00.");
+    let report = store
+        .scan_quality_issues(&QualityScanOptions {
+            near_duplicate_threshold: 0.4,
+            ..Default::default()
+        })
+        .expect("scan");
+    let issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.memory_ids.contains(&old) && issue.memory_ids.contains(&new))
+        .expect("pair issue");
+    store
+        .record_supersession(
+            &issue.id,
+            issue.kind,
+            &issue.memory_ids,
+            &old,
+            &new,
+            None,
+            "test",
+        )
+        .expect("supersede");
+    let before_old = store.get_memory(&old).expect("read").expect("exists");
+    let before_new = store.get_memory(&new).expect("read").expect("exists");
+
+    let removed = store
+        .undo_supersession(&issue.id, 0.4, "test")
+        .expect("undo");
+    assert_eq!(removed.link_type, "supersedes");
+    assert_eq!(removed.from_memory_id, new);
+    assert_eq!(removed.to_memory_id, old);
+    assert!(store.memory_links(&old).expect("links").is_empty());
+    assert!(store
+        .quality_decision(&issue.id)
+        .expect("decision")
+        .is_none());
+    let after_old = store.get_memory(&old).expect("read").expect("exists");
+    let after_new = store.get_memory(&new).expect("read").expect("exists");
+    assert_eq!(before_old.revision, after_old.revision);
+    assert_eq!(before_old.content, after_old.content);
+    assert_eq!(before_new.revision, after_new.revision);
+    assert_eq!(before_new.content, after_new.content);
+
+    let error = store
+        .undo_supersession(&issue.id, 0.4, "test")
+        .expect_err("nothing left to undo");
+    assert!(error.to_string().contains("no supersedes link"), "{error}");
+}
+
+#[test]
 fn related_knowledge_uses_claim_relations_between_different_texts() {
     let mut store = setup();
     let left = add(&mut store, "The API limit is one hundred requests.");

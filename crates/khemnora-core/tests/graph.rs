@@ -368,3 +368,82 @@ fn archived_memories_are_excluded_from_entity_memory_lists() {
     };
     assert_eq!(store.list_memories(&filter).unwrap().len(), 1);
 }
+
+#[test]
+fn memory_connection_explains_a_path_and_respects_caps() {
+    let mut store = setup();
+    let shared = entity(&mut store, "Release train", "concept", &[]);
+    let other = entity(&mut store, "Northern line", "concept", &[]);
+    let left = store
+        .create_memory(&memory("The train departs Friday."), "test")
+        .unwrap();
+    let middle = store
+        .create_memory(&memory("The northern line serves the station."), "test")
+        .unwrap();
+    let right = store
+        .create_memory(&memory("Friday departures leave from four."), "test")
+        .unwrap();
+    for (memory_id, entity_id) in [
+        (&left.id, &shared),
+        (&right.id, &shared),
+        (&middle.id, &other),
+    ] {
+        store
+            .link_memory_entity(memory_id, entity_id, "mentioned", "test")
+            .unwrap();
+    }
+
+    let connection = store
+        .memory_connection(&left.id, &right.id, None, None)
+        .unwrap();
+    assert!(connection.found);
+    assert_eq!(connection.shared_entities, vec!["Release train"]);
+    assert_eq!(connection.path.first().unwrap().node, "memory");
+    assert_eq!(connection.path.last().unwrap().node, "memory");
+    assert!(connection
+        .path
+        .iter()
+        .any(|step| step.label == "Release train"));
+    assert!(!connection.bounded);
+
+    let disconnected = store
+        .memory_connection(&left.id, &middle.id, Some(1), None)
+        .unwrap();
+    assert!(!disconnected.found);
+    assert!(disconnected.bounded);
+
+    let missing = store
+        .memory_connection(&left.id, "ghost", None, None)
+        .unwrap_err();
+    assert!(missing.to_string().contains("ghost"), "{missing}");
+}
+
+#[test]
+fn isolated_memories_and_entity_clusters_report_graph_reach() {
+    let mut store = setup();
+    let topic = entity(&mut store, "Release train", "concept", &[]);
+    let linked = store
+        .create_memory(&memory("The train departs Friday."), "test")
+        .unwrap();
+    store
+        .link_memory_entity(&linked.id, &topic, "mentioned", "test")
+        .unwrap();
+    let isolated = store
+        .create_memory(&memory("Espresso needs a fine grind."), "test")
+        .unwrap();
+
+    let isolated_rows = store.isolated_memories(10).unwrap();
+    assert_eq!(
+        isolated_rows
+            .iter()
+            .map(|memory| &memory.id)
+            .collect::<Vec<_>>(),
+        vec![&isolated.id]
+    );
+    let clusters = store.entity_clusters(10).unwrap();
+    let cluster = clusters
+        .iter()
+        .find(|cluster| cluster.entity.id == topic)
+        .expect("topic cluster");
+    assert_eq!(cluster.memory_count, 1);
+}

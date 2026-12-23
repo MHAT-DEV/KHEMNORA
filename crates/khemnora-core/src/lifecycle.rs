@@ -148,6 +148,54 @@ impl Store {
         Ok(links)
     }
 
+    /// Remove one stored link between two memories.
+    ///
+    /// This deletes a relationship row only. Both memories, their revisions,
+    /// sources and audit history stay untouched. Returns whether a row existed;
+    /// repeating the call is therefore safe.
+    pub fn unlink_memories(
+        &mut self,
+        from: &str,
+        to: &str,
+        link_type: &str,
+        actor: &str,
+    ) -> Result<bool> {
+        if from == to {
+            return Err(KhemnoraError::Invalid(
+                "a memory cannot unlink from itself".to_string(),
+            ));
+        }
+        let link_type = normalize_link_type(link_type);
+        if link_type.is_empty() {
+            return Err(KhemnoraError::Invalid(
+                "link type cannot be empty".to_string(),
+            ));
+        }
+        let (from, to) = if is_symmetric(&link_type) && from > to {
+            (to.to_string(), from.to_string())
+        } else {
+            (from.to_string(), to.to_string())
+        };
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM memory_links \
+             WHERE from_memory_id = ?1 AND to_memory_id = ?2 AND link_type = ?3",
+            params![from, to, link_type],
+        )?;
+        if removed > 0 {
+            audit(
+                &tx,
+                actor,
+                "memory.unlink",
+                "memory",
+                Some(&from),
+                serde_json::json!({ "to": to, "type": link_type }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+
     /// Merge `source` into `target`: union tags, archive the source, record a
     /// `merged_into` link and revision snapshots for both memories.
     ///

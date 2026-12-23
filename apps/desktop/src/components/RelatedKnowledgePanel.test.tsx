@@ -22,26 +22,33 @@ function renderPanel(onOpenMemory?: (id: string) => void) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  apiMock.qualityRelatedMemories.mockResolvedValue([
-    {
-      memoryId: "mem_2",
-      kind: "semantic",
-      relation: "complementary",
-      certainty: "candidate",
-      confidence: 0.7,
-      excerpt: "The release train also stops at platform two.",
-      createdAt: "2026-01-01T00:00:00Z",
-      evidence: ["shared entities: release train"],
-      claimIds: ["claim_1"],
-    },
-  ]);
+  apiMock.qualityRelatedMemories.mockResolvedValue({
+    rows: [
+      {
+        memoryId: "mem_2",
+        kind: "semantic",
+        relation: "complementary",
+        certainty: "candidate",
+        confidence: 0.7,
+        excerpt: "The release train also stops at platform two.",
+        createdAt: "2026-01-01T00:00:00Z",
+        evidence: ["shared entities: release train"],
+        claimIds: ["claim_1"],
+      },
+    ],
+    scanned: 5,
+    bounded: false,
+    classified: 1,
+    offset: 0,
+      digest: { topic: "release train", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false },
+  });
 });
 
 describe("RelatedKnowledgePanel", () => {
   it("fetches and lists related memories with evidence", async () => {
     renderPanel();
     await waitFor(() =>
-      expect(apiMock.qualityRelatedMemories).toHaveBeenCalledWith("mem_1", 20),
+      expect(apiMock.qualityRelatedMemories).toHaveBeenCalledWith("mem_1", 20, 0),
     );
     expect(await screen.findByText("Complementary")).toBeInTheDocument();
     expect(
@@ -53,7 +60,14 @@ describe("RelatedKnowledgePanel", () => {
   });
 
   it("reports an empty related set", async () => {
-    apiMock.qualityRelatedMemories.mockResolvedValue([]);
+    apiMock.qualityRelatedMemories.mockResolvedValue({
+      rows: [],
+      scanned: 0,
+      bounded: false,
+      classified: 0,
+      offset: 0,
+      digest: { topic: "release train", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false },
+    });
     renderPanel();
     expect(await screen.findByText("No related memories were found.")).toBeInTheDocument();
   });

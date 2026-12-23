@@ -1,8 +1,9 @@
 //! Entities, typed relationships, graph traversal and graph validation.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -22,6 +23,43 @@ const RELATIONSHIP_COLUMNS: &str = "id, from_entity_id, to_entity_id, relation_t
 
 /// Maximum entities returned by one graph traversal.
 const MAX_TRAVERSAL_NODES: usize = 1000;
+
+/// Maximum bipartite nodes visited by one memory-to-memory connection search.
+pub const MAX_CONNECTION_NODES: usize = 500;
+/// Maximum path length for one memory-to-memory connection search.
+pub const MAX_CONNECTION_DEPTH: usize = 6;
+
+/// One node on an explained path between two memories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionStep {
+    /// `memory` or `entity`.
+    pub node: String,
+    pub id: String,
+    /// Short content excerpt or entity name.
+    pub label: String,
+}
+
+/// Bounded, explainable connection between two memories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryConnection {
+    pub found: bool,
+    pub from_memory_id: String,
+    pub to_memory_id: String,
+    /// Alternating memory and entity steps, shortest path found.
+    pub path: Vec<ConnectionStep>,
+    /// Entities both memories mention directly.
+    pub shared_entities: Vec<String>,
+    pub visited_nodes: usize,
+    /// True when a depth or node cap stopped the search before it finished.
+    pub bounded: bool,
+}
+
+/// One entity with the number of active memories it connects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntityCluster {
+    pub entity: Entity,
+    pub memory_count: usize,
+}
 
 /// Normalize a name for matching: trimmed, whitespace collapsed, lowercase.
 pub fn normalize_name(name: &str) -> String {
@@ -491,6 +529,195 @@ impl Store {
             entities,
             relationships,
         })
+    }
+
+    /// Shortest explainable path between two memories through shared entities.
+    ///
+    /// Breadth-first over a bounded memory/entity bipartite graph. Cycles are
+    /// impossible because each node is visited once, and `bounded` says a cap
+    /// stopped the search before it could prove that no path exists.
+    pub fn memory_connection(
+        &self,
+        from_memory_id: &str,
+        to_memory_id: &str,
+        max_depth: Option<usize>,
+        max_nodes: Option<usize>,
+    ) -> Result<MemoryConnection> {
+        for id in [from_memory_id, to_memory_id] {
+            if self.get_memory(id)?.is_none() {
+                return Err(KhemnoraError::NotFound(format!("memory {id}")));
+            }
+        }
+        let max_depth = max_depth
+            .unwrap_or(MAX_CONNECTION_DEPTH)
+            .clamp(1, MAX_CONNECTION_DEPTH);
+        let max_nodes = max_nodes
+            .unwrap_or(MAX_CONNECTION_NODES)
+            .clamp(2, MAX_CONNECTION_NODES);
+        let start = format!("m:{from_memory_id}");
+        let goal = format!("m:{to_memory_id}");
+        let shared_entities = {
+            let from: BTreeSet<String> = self
+                .memory_entities(from_memory_id)?
+                .into_iter()
+                .map(|entity| entity.name)
+                .collect();
+            self.memory_entities(to_memory_id)?
+                .into_iter()
+                .map(|entity| entity.name)
+                .filter(|name| from.contains(name))
+                .collect()
+        };
+
+        let mut parent: HashMap<String, Option<String>> = HashMap::new();
+        parent.insert(start.clone(), None);
+        let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        queue.push_back((start, 0));
+        let mut bounded = false;
+        let mut found = from_memory_id == to_memory_id;
+        while let Some((key, depth)) = queue.pop_front() {
+            if key == goal {
+                found = true;
+                break;
+            }
+            if depth >= max_depth {
+                bounded = true;
+                continue;
+            }
+            for next in self.connection_neighbours(&key)? {
+                if parent.contains_key(&next) {
+                    continue;
+                }
+                if parent.len() >= max_nodes {
+                    bounded = true;
+                    break;
+                }
+                parent.insert(next.clone(), Some(key.clone()));
+                queue.push_back((next, depth + 1));
+            }
+        }
+
+        let mut path = Vec::new();
+        if found {
+            let mut cursor = Some(goal);
+            while let Some(key) = cursor {
+                if let Some(step) = self.connection_step(&key)? {
+                    path.push(step);
+                }
+                cursor = parent.get(&key).cloned().flatten();
+            }
+            path.reverse();
+        }
+        Ok(MemoryConnection {
+            found,
+            from_memory_id: from_memory_id.to_string(),
+            to_memory_id: to_memory_id.to_string(),
+            path,
+            shared_entities,
+            visited_nodes: parent.len(),
+            bounded,
+        })
+    }
+
+    /// Neighbours of one bipartite node (`m:` memory or `e:` entity).
+    fn connection_neighbours(&self, key: &str) -> Result<Vec<String>> {
+        let (kind, id) = key.split_once(':').unwrap_or(("m", key));
+        let mut neighbours = Vec::new();
+        if kind == "m" {
+            let mut stmt = self.conn.prepare(
+                "SELECT entity_id FROM memory_entities WHERE memory_id = ?1 ORDER BY entity_id",
+            )?;
+            let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                neighbours.push(format!("e:{}", row?));
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT me.memory_id FROM memory_entities me \
+                 JOIN memories m ON m.id = me.memory_id \
+                 WHERE me.entity_id = ?1 AND m.archived_at IS NULL \
+                 ORDER BY me.memory_id LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![id, MAX_CONNECTION_NODES as i64], |row| {
+                row.get::<_, String>(0)
+            })?;
+            for row in rows {
+                neighbours.push(format!("m:{}", row?));
+            }
+        }
+        Ok(neighbours)
+    }
+
+    /// Human-readable label for one path node.
+    fn connection_step(&self, key: &str) -> Result<Option<ConnectionStep>> {
+        let (kind, id) = key.split_once(':').unwrap_or(("m", key));
+        if kind == "m" {
+            let Some(memory) = self.get_memory(id)? else {
+                return Ok(None);
+            };
+            Ok(Some(ConnectionStep {
+                node: "memory".to_string(),
+                id: id.to_string(),
+                label: crate::ai::truncate_chars(memory.content.trim(), 90),
+            }))
+        } else {
+            let Some(entity) = self.get_entity(id)? else {
+                return Ok(None);
+            };
+            Ok(Some(ConnectionStep {
+                node: "entity".to_string(),
+                id: id.to_string(),
+                label: entity.name,
+            }))
+        }
+    }
+
+    /// Active memories with no entity link and no memory link.
+    ///
+    /// These are the records a graph exploration cannot reach; the list helps
+    /// a user connect or archive them deliberately.
+    pub fn isolated_memories(&self, limit: usize) -> Result<Vec<Memory>> {
+        let limit = limit.clamp(1, 500);
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM memories m WHERE m.archived_at IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM memory_entities me WHERE me.memory_id = m.id) \
+             AND NOT EXISTS (SELECT 1 FROM memory_links l \
+                 WHERE l.from_memory_id = m.id OR l.to_memory_id = m.id) \
+             ORDER BY m.updated_at DESC, m.id LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+        let mut memories = Vec::new();
+        for row in rows {
+            if let Some(memory) = read_memory(&self.conn, &row?)? {
+                memories.push(memory);
+            }
+        }
+        Ok(memories)
+    }
+
+    /// Entities ordered by how many active memories they connect.
+    pub fn entity_clusters(&self, limit: usize) -> Result<Vec<EntityCluster>> {
+        let limit = limit.clamp(1, 500);
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.name, e.entity_type, e.description, e.created_at, e.updated_at, \
+                    e.metadata_json, COUNT(DISTINCT me.memory_id) FROM entities e \
+             JOIN memory_entities me ON me.entity_id = e.id \
+             JOIN memories m ON m.id = me.memory_id AND m.archived_at IS NULL \
+             GROUP BY e.id ORDER BY COUNT(DISTINCT me.memory_id) DESC, e.name LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |row| {
+            let entity = entity_from_row(row)?;
+            let count: i64 = row.get(7)?;
+            Ok(EntityCluster {
+                entity,
+                memory_count: count.max(0) as usize,
+            })
+        })?;
+        let mut clusters = Vec::new();
+        for row in rows {
+            clusters.push(row?);
+        }
+        Ok(clusters)
     }
 
     /// Check referential and semantic consistency of the graph.

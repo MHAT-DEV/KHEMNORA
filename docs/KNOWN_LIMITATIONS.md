@@ -639,3 +639,29 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   English-first nomic model is installed, so Thai/English misses are reported
   and not claimed fixed.
 - No schema change in 0.4.13; the vault stays at v13.
+
+## Knowledge graph and evidence (0.4.14)
+
+- Multilingual retrieval is still **BLOCKED** on the environment, not on the
+  code: no multilingual GGUF embedding model is installed. The existing E5
+  query/passage prefixes and the benchmark already support one; install a
+  multilingual E5 GGUF and point `KHEMNORA_EMBED_MODEL` at it to measure. The
+  installed nomic model is English-first, so Thai/English misses are reported,
+  not claimed fixed.
+- Related knowledge is bounded to 1,000 active memories and a bounded claim
+  pass. The report now says `bounded`, but a missing relation is not proof that
+  none exists in a larger vault.
+- The deterministic topic digest is a vocabulary/extract summary, not a
+  fact-check. "Inferred" means terms are shared, not that the inference is true.
+- Summary attribution is a vocabulary coverage check. It can mark a true
+  statement unsupported when the model paraphrases heavily, and it cannot prove
+  a sourced sentence true. It is a warning label, not verification.
+- Memory connection paths use memory/entity links only; entity-to-entity
+  relationships are not part of the path yet.
+- Supersession undo is the only unlink action in the desktop UI. Other memory
+  link types can only be inspected with `khem mem links`.
+- The Knowledge Explorer is list-based. It is intentional for large graphs, but
+  it is not the canvas view; the existing Graph page keeps the canvas.
+- No graph-assisted retrieval benchmark was added in 0.4.14. The core
+  graph-expansion test measures one hit without expansion versus two with it;
+  that is a unit-level measurement, not a corpus-level claim.

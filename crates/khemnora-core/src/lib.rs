@@ -47,6 +47,7 @@ pub mod retrieval;
 pub mod retrieval_evaluation;
 pub mod security;
 pub mod tokens;
+pub mod topic_summary;
 pub mod vault;
 
 mod text;
@@ -117,7 +118,10 @@ pub use evaluation::{
 pub use generation::{
     CancelToken, GenerationConfig, GenerationFinish, GenerationOutcome, Utf8Stream,
 };
-pub use graph::{normalize_entity_type, normalize_name, normalize_relation_type};
+pub use graph::{
+    normalize_entity_type, normalize_name, normalize_relation_type, ConnectionStep, EntityCluster,
+    MemoryConnection,
+};
 pub use handoff::{HandoffEvidence, HandoffPackage, HandoffRequest};
 pub use indexing::{EmbeddingStatus, IndexReport, StoredEmbeddingModel};
 pub use intelligence::{

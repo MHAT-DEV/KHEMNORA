@@ -298,6 +298,47 @@ impl Store {
 
 // --------------------------------------------------------------- claim scans
 
+/// Classify pairs inside subject/predicate groups.
+///
+/// `memory_filter` keeps only pairs that touch that memory, so a per-memory
+/// request does not evaluate unrelated pairs. Bounds are the same as the full
+/// analysis.
+fn classify_claim_groups(
+    groups: &BTreeMap<(String, String), Vec<Claim>>,
+    memory_filter: Option<&str>,
+    limit: usize,
+) -> Vec<ClaimRelationCandidate> {
+    let mut pairs = Vec::new();
+    let mut evaluated = 0usize;
+    'groups: for members in groups.values() {
+        for i in 0..members.len().min(MAX_GROUP_MEMBERS) {
+            for j in (i + 1)..members.len().min(MAX_GROUP_MEMBERS) {
+                if let Some(memory) = memory_filter {
+                    let touches = members[i].memory_id.as_deref() == Some(memory)
+                        || members[j].memory_id.as_deref() == Some(memory);
+                    if !touches {
+                        continue;
+                    }
+                }
+                if evaluated >= MAX_CLAIM_PAIRS {
+                    break 'groups;
+                }
+                evaluated += 1;
+                pairs.push(classify_claims(&members[i], &members[j]));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| {
+        claim_priority(a.relation)
+            .cmp(&claim_priority(b.relation))
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then_with(|| a.left.id.cmp(&b.left.id))
+            .then_with(|| a.right.id.cmp(&b.right.id))
+    });
+    pairs.truncate(limit.clamp(1, MAX_INTEGRITY_CLAIMS));
+    pairs
+}
+
 fn object_equal(left: &Claim, right: &Claim) -> bool {
     match (left.object_number, right.object_number) {
         (Some(a), Some(b)) => (a - b).abs() <= f64::EPSILON,
@@ -461,29 +502,45 @@ impl Store {
                 .or_default()
                 .push(claim);
         }
+        Ok(classify_claim_groups(&groups, None, limit))
+    }
 
-        let mut pairs = Vec::new();
-        let mut evaluated = 0usize;
-        'groups: for members in groups.values() {
-            for i in 0..members.len().min(MAX_GROUP_MEMBERS) {
-                for j in (i + 1)..members.len().min(MAX_GROUP_MEMBERS) {
-                    if evaluated >= MAX_CLAIM_PAIRS {
-                        break 'groups;
-                    }
-                    evaluated += 1;
-                    pairs.push(classify_claims(&members[i], &members[j]));
-                }
+    /// Classify claim pairs that involve one memory.
+    ///
+    /// It reads the same bounded claim set as the full analysis but only
+    /// evaluates groups the memory has a claim in, and only pairs where one
+    /// side belongs to that memory. This keeps an explicit related-knowledge
+    /// request from doing the whole-vault pair work.
+    pub fn analyze_claim_relations_for_memory(
+        &self,
+        memory_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ClaimRelationCandidate>> {
+        let claims = self.list_claims(None, MAX_INTEGRITY_CLAIMS)?;
+        let target_keys: BTreeSet<(String, String)> = claims
+            .iter()
+            .filter(|claim| claim.memory_id.as_deref() == Some(memory_id))
+            .map(|claim| {
+                (
+                    crate::knowledge::normalize_entity_name(&claim.subject_text),
+                    claim.predicate.clone(),
+                )
+            })
+            .collect();
+        if target_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut groups: BTreeMap<(String, String), Vec<Claim>> = BTreeMap::new();
+        for claim in claims {
+            let key = (
+                crate::knowledge::normalize_entity_name(&claim.subject_text),
+                claim.predicate.clone(),
+            );
+            if target_keys.contains(&key) {
+                groups.entry(key).or_default().push(claim);
             }
         }
-        pairs.sort_by(|a, b| {
-            claim_priority(a.relation)
-                .cmp(&claim_priority(b.relation))
-                .then_with(|| b.score.total_cmp(&a.score))
-                .then_with(|| a.left.id.cmp(&b.left.id))
-                .then_with(|| a.right.id.cmp(&b.right.id))
-        });
-        pairs.truncate(limit.clamp(1, MAX_INTEGRITY_CLAIMS));
-        Ok(pairs)
+        Ok(classify_claim_groups(&groups, Some(memory_id), limit))
     }
 
     /// Claim pairs classified as contradictions, temporal differences or

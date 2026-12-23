@@ -4,6 +4,76 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.14] - 2026-12-23
+
+Internal development milestone: knowledge-graph intelligence, relationship
+lifecycle and evidence attribution. No schema change (stays v13). Not a public
+release.
+
+### Added
+
+- Knowledge Explorer in the Knowledge area: entity clusters with memory counts,
+  per-entity memories and related entities, bounded memory-to-memory connection
+  paths, related knowledge and isolated memories. It reuses the graph, entity
+  and quality APIs and is read-only.
+- `memory_connection` finds the shortest path between two memories through
+  shared entities (bounded depth and node count, cycle-free) and returns every
+  step with its label plus the directly shared entities.
+- `isolated_memories` lists active records with no entity or memory link, and
+  `entity_clusters` orders entities by how many memories they connect.
+- Related-knowledge pages report how many memories were scanned, whether the
+  scan was bounded, how many candidates were classified, and the requested
+  offset.
+- A deterministic topic digest accompanies related knowledge: direct excerpts
+  are cited by memory id, shared vocabulary is marked inferred, possible
+  conflicts are marked uncertain with both sides listed, and missing content is
+  marked missing. No model is involved.
+- AI collection summaries are attributed sentence by sentence: each sentence is
+  matched against the covered memories and shown as sourced, partly sourced or
+  unsupported, with the matched source ids.
+
+### Changed
+
+- Claim-relation analysis for related knowledge is scoped to the inspected
+  memory instead of evaluating every claim pair in the vault.
+- A recorded supersession can be undone: the link and the decision are removed
+  after confirmation, both memories and their revisions stay. The CLI exposes
+  `khem knowledge quality unsupersede <issue>`.
+- The related-knowledge panel in the memory detail offers paging and states when
+  the bounded scan could not cover the whole vault.
+
+### Verified
+
+- Rust workspace: 758 passed, 0 failed, 27 ignored across 60 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 194 passed in 40 files; TypeScript and the production build pass.
+- Large-vault related knowledge: 1,000 memories measured 85 ms over 1,000
+  scanned records; 10,000 memories measured 84 ms with 1,000 scanned records and
+  `bounded = true`. The scan bound and pagination hold, so cost does not grow
+  with the whole vault. The 10,000 case is an ignored test run explicitly
+  (`KHEM_PERF_MEMORIES`).
+- Graph expansion: the existing core test measures one hit with plain search and
+  two hits with `graph_expand`, including the neighbour reached through the
+  entity relationship. Memory connection tests cover an explained path, cycle
+  freedom, caps and missing records.
+- Packaged desktop UI Automation against the 0.4.14 release executable: the
+  full 0.4.13 drive (launch, search without AI, quality scan, filters, handoff,
+  sort, related filter, note, resolve/reopen/dismiss, connections, capability
+  guidance, themes, Thai/English, clean exit) passed, and the new Explore tab
+  opened, listed entities and isolated memories, opened an entity with its
+  memories, and showed related knowledge after Inspect. The Why-connected
+  action was not shown for that memory (no related rows), so the packaged
+  connection-path view is NOT TESTED; the core path search is covered by tests.
+- Real local model (`SmolLM2-135M-Instruct-Q4_K_M`): capability again measured
+  `structured output: 0/5`, `knowledge_comparison` 0/1 `task_compatible`,
+  `structured_extraction` 0/2, `instruction_following` 1/2 and `summarization`
+  1/2. Pair comparison returned no JSON object after one corrective retry and
+  showed the next-step hint instead of a fabricated assessment.
+- Supersession undo is covered by core and frontend tests, including the
+  confirmation step; it was not driven in the packaged app this run.
+- No schema change: the vault stays at v13; existing memories, revisions,
+  source evidence, links and decisions are unchanged.
+
 ## [0.4.13] - 2026-12-23
 
 Internal development milestone: knowledge intelligence, maintenance workflows,

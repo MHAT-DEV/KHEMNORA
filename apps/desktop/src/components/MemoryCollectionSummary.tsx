@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
-import { useI18n } from "../i18n";
-import type { CollectionSummary } from "../types";
+import { useI18n, type MessageKey } from "../i18n";
+import type { AttributedStatement, CollectionSummary } from "../types";
 import { Dialog } from "./Dialog";
 import { Notice } from "./Notice";
-import { Button, ErrorBanner } from "./ui";
+import { Badge, Button, ErrorBanner } from "./ui";
 
 /**
  * Summarize the memories currently listed, not the whole vault.
@@ -26,6 +26,28 @@ export function MemoryCollectionSummary({
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<CollectionSummary | null>(null);
   const [saved, setSaved] = useState(false);
+  const [attribution, setAttribution] =
+    useState<AttributedStatement[] | null>(null);
+
+  // Attribution is advisory and optional: a failure never hides the summary.
+  useEffect(() => {
+    if (!summary) {
+      setAttribution(null);
+      return;
+    }
+    let live = true;
+    api
+      .attributeSummary(summary.summary, summary.includedIds)
+      .then((rows) => {
+        if (live) setAttribution(rows);
+      })
+      .catch(() => {
+        if (live) setAttribution(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [summary]);
 
   async function start(): Promise<void> {
     setOpen(true);
@@ -126,6 +148,33 @@ export function MemoryCollectionSummary({
                   {t("memories.ai.sources")}:{" "}
                   {summary.includedIds.map((id) => id.slice(0, 8)).join(", ")}
                 </p>
+              ) : null}
+              {attribution ? (
+                <ul className="list">
+                  {attribution.map((row, index) => (
+                    <li key={index} className="muted small">
+                      <Badge
+                        tone={
+                          row.support === "direct"
+                            ? "good"
+                            : row.support === "partial"
+                              ? "warn"
+                              : "bad"
+                        }
+                      >
+                        {t(
+                          `memories.ai.support.${row.support}` as MessageKey,
+                        )}
+                      </Badge>{" "}
+                      {row.text}
+                      {row.sourceIds.length > 0
+                        ? ` (${row.sourceIds
+                            .map((id) => id.slice(0, 8))
+                            .join(", ")})`
+                        : ""}
+                    </li>
+                  ))}
+                </ul>
               ) : null}
             </div>
           ) : null}

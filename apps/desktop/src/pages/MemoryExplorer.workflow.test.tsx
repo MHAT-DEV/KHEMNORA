@@ -55,7 +55,7 @@ describe("MemoryExplorer workflows", () => {
     apiMock.listMemories.mockResolvedValue([memory]);
     apiMock.getMemory.mockResolvedValue(detailOf(memory));
     apiMock.deleteMemory.mockResolvedValue(true);
-    apiMock.qualityRelatedMemories.mockResolvedValue([]);
+    apiMock.qualityRelatedMemories.mockResolvedValue({ rows: [], scanned: 0, bounded: false, classified: 0, offset: 0, digest: { topic: "", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false } });
   });
 
   it("refreshes the list when another process changes the vault", async () => {

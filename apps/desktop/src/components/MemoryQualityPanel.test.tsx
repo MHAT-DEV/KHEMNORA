@@ -19,6 +19,7 @@ vi.mock("../api", () => ({
     qualityAiCompare: vi.fn(),
     qualityRelatedMemories: vi.fn(),
     qualitySupersede: vi.fn(),
+    qualityUnsupersede: vi.fn(),
     memoryAiSummarize: vi.fn(),
     memoryAiCancel: vi.fn(),
     memoryAiStatus: vi.fn(),
@@ -384,30 +385,37 @@ describe("MemoryQualityPanel", () => {
   });
 
   it("explores related knowledge and summarizes the group with its sources", async () => {
-    apiMock.qualityRelatedMemories.mockResolvedValue([
-      {
-        memoryId: "mem_2",
-        kind: "semantic",
-        relation: "same_fact",
-        certainty: "definite",
-        confidence: 1,
-        excerpt: "The release train departs Friday.",
-        createdAt: "2026-01-01T00:00:00Z",
-        evidence: ["content is identical after whitespace normalization"],
-        claimIds: [],
-      },
-      {
-        memoryId: "mem_3",
-        kind: "semantic",
-        relation: "possible_conflict",
-        certainty: "candidate",
-        confidence: 0.7,
-        excerpt: "The release train departs Saturday.",
-        createdAt: "2026-01-02T00:00:00Z",
-        evidence: ["claim A: train departs Friday"],
-        claimIds: ["claim_1", "claim_2"],
-      },
-    ]);
+    apiMock.qualityRelatedMemories.mockResolvedValue({
+      rows: [
+        {
+          memoryId: "mem_2",
+          kind: "semantic",
+          relation: "same_fact",
+          certainty: "definite",
+          confidence: 1,
+          excerpt: "The release train departs Friday.",
+          createdAt: "2026-01-01T00:00:00Z",
+          evidence: ["content is identical after whitespace normalization"],
+          claimIds: [],
+        },
+        {
+          memoryId: "mem_3",
+          kind: "semantic",
+          relation: "possible_conflict",
+          certainty: "candidate",
+          confidence: 0.7,
+          excerpt: "The release train departs Saturday.",
+          createdAt: "2026-01-02T00:00:00Z",
+          evidence: ["claim A: train departs Friday"],
+          claimIds: ["claim_1", "claim_2"],
+        },
+      ],
+      scanned: 7,
+      bounded: false,
+      classified: 2,
+      offset: 0,
+      digest: { topic: "release train", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false },
+    });
     apiMock.memoryAiSummarize.mockResolvedValue({
       summary: "The release train schedule changed.",
       includedIds: ["mem_1", "mem_2"],
@@ -470,5 +478,44 @@ describe("MemoryQualityPanel", () => {
       ),
     );
     expect(apiMock.qualityDecide).not.toHaveBeenCalled();
+  });
+
+  it("undoes a supersession only after confirmation", async () => {
+    apiMock.qualityUnsupersede.mockResolvedValue({
+      from_memory_id: "mem_2",
+      to_memory_id: "mem_1",
+      link_type: "supersedes",
+      created_at: "2026-01-01T00:00:00Z",
+    });
+    apiMock.qualityScan.mockResolvedValue(
+      report({
+        issues: [
+          {
+            ...issue,
+            decision: {
+              issueId: issue.id,
+              kind: issue.kind,
+              memoryIds: issue.memoryIds,
+              status: "resolved",
+              note: "Superseded by mem_2",
+              actor: "desktop",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+          },
+        ],
+      }),
+    );
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo supersession" }));
+    expect(apiMock.qualityUnsupersede).not.toHaveBeenCalled();
+    const buttons = screen.getAllByRole("button", { name: "Undo supersession" });
+    fireEvent.click(buttons[buttons.length - 1]);
+
+    await waitFor(() =>
+      expect(apiMock.qualityUnsupersede).toHaveBeenCalledWith(issue.id),
+    );
   });
 });

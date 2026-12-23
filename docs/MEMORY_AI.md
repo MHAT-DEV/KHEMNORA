@@ -93,6 +93,12 @@ and the model name. A summary never claims to cover a record outside
 echo is rejected with an explicit error rather than shown or stored as a
 summary.
 
+The desktop summary dialog also attributes each sentence of the summary against
+the covered memories (`attribute_summary`). A sentence is shown as sourced,
+partly sourced or unsupported with the source ids whose vocabulary it matched.
+This is a coverage check, not factual verification: it can flag an unsupported
+sentence, but a sourced label does not prove the sentence true.
+
 ## Desktop
 
 The memory detail panel has an **AI assist** row with three actions: Improve,
@@ -241,7 +247,23 @@ the older one and the issue is resolved with a note. The older memory is not
 edited, archived or deleted; it stays available for history and its revision
 snapshot is untouched. Reopening the issue removes the decision, but the stored
 link remains visible through `khem mem links <id>`; a supersession is a
-deliberate, audited action, not a hidden merge.
+deliberate, audited action, not a hidden merge. To remove the link itself, use
+`khem knowledge quality unsupersede <issue>` or the confirmed "Undo
+supersession" action in the Quality tab: only the link and decision are
+deleted, with audit entries.
+
+The related-knowledge report also states how many memories were scanned,
+whether the bounded scan covered the whole vault, how many candidates were
+classified and the requested offset. It includes a deterministic topic digest:
+direct excerpts are cited by id, shared vocabulary is marked inferred, possible
+conflicts are marked uncertain with both sides kept, and empty or bounded groups
+report their gaps. No model is involved.
+
+The Knowledge area's **Explore** tab is the list-based explorer over the same
+data: entity clusters with memory counts, related entities, memories per entity,
+isolated memories, and an explained connection path between two memories
+(`memory_connection`, bounded and cycle-free). It is read-only and hands a
+selected memory to the ordinary memory view.
 
 If no model is configured, the deterministic scan and review still work; the AI
 action is disabled in the Quality tab with the reason, and the CLI reports the

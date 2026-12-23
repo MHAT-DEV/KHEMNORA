@@ -2,11 +2,12 @@ import { useCallback, useState } from "react";
 import { useI18n } from "../i18n";
 import { MemoryQualityPanel } from "../components/MemoryQualityPanel";
 import KnowledgeBrowser from "./KnowledgeBrowser";
+import KnowledgeExplorer from "./KnowledgeExplorer";
 import KnowledgeSpaces from "./KnowledgeSpaces";
 import MemoryExplorer from "./MemoryExplorer";
 import ProjectWorkspace from "./ProjectWorkspace";
 
-type KnowledgeTab = "memories" | "spaces" | "documents" | "projects" | "quality";
+type KnowledgeTab = "memories" | "spaces" | "documents" | "projects" | "explore" | "quality";
 
 /**
  * One Knowledge area instead of three competing navigation entries.
@@ -25,6 +26,7 @@ export default function KnowledgeHub() {
     "spaces",
     "documents",
     "projects",
+    "explore",
     "quality",
   ];
   const clearPending = useCallback(() => setPendingMemory(null), []);
@@ -69,6 +71,14 @@ export default function KnowledgeHub() {
         {tab === "spaces" ? <KnowledgeSpaces /> : null}
         {tab === "documents" ? <KnowledgeBrowser /> : null}
         {tab === "projects" ? <ProjectWorkspace /> : null}
+        {tab === "explore" ? (
+          <KnowledgeExplorer
+            onOpenMemory={(id) => {
+              setPendingMemory(id);
+              setTab("memories");
+            }}
+          />
+        ) : null}
         {tab === "quality" || qualityVisited ? (
           <div hidden={tab !== "quality"}>
             <MemoryQualityPanel

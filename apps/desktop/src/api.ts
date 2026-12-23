@@ -25,6 +25,9 @@ import type {
   MaintenanceTask,
   MemoryDecision,
   MemoryLimits,
+  MemoryConnection,
+  EntityCluster,
+  AttributedStatement,
   MemoryScoreWeights,
   TaskFeedback,
   AdaptiveRetrievalSettings,
@@ -79,7 +82,8 @@ import type {
   QualityDecision,
   QualityDecisionStatus,
   MemoryPairAssessment,
-  RelatedKnowledge,
+  MemoryLink,
+  RelatedKnowledgeReport,
   GraphNeighborhood,
   HandoffArgs,
   HandoffPackage,
@@ -189,12 +193,15 @@ export const api = {
     }),
   qualityReopen: (issueId: string) =>
     invoke<boolean>("quality_reopen", { issueId }),
+  qualityUnsupersede: (issueId: string) =>
+    invoke<MemoryLink>("quality_unsupersede", { issueId }),
   qualityAiCompare: (issueId: string) =>
     invoke<MemoryPairAssessment>("quality_ai_compare", { issueId }),
-  qualityRelatedMemories: (memoryId: string, limit?: number) =>
-    invoke<RelatedKnowledge[]>("quality_related_memories", {
+  qualityRelatedMemories: (memoryId: string, limit?: number, offset?: number) =>
+    invoke<RelatedKnowledgeReport>("quality_related_memories", {
       memoryId,
       limit: limit ?? null,
+      offset: offset ?? null,
     }),
   qualitySupersede: (
     issueId: string,
@@ -230,6 +237,32 @@ export const api = {
     invoke<GraphNeighborhood>("graph", { entityId, depth }),
   relationships: (entityId: string) =>
     invoke<Relationship[]>("relationships", { entityId }),
+  graphConnection: (
+    fromMemoryId: string,
+    toMemoryId: string,
+    maxDepth?: number,
+    maxNodes?: number,
+  ) =>
+    invoke<MemoryConnection>("graph_connection", {
+      fromMemoryId,
+      toMemoryId,
+      maxDepth: maxDepth ?? null,
+      maxNodes: maxNodes ?? null,
+    }),
+  entityClusters: (limit?: number) =>
+    invoke<EntityCluster[]>("entity_clusters", { limit: limit ?? null }),
+  entityMemories: (entityId: string, limit?: number) =>
+    invoke<Memory[]>("entity_memories", {
+      entityId,
+      limit: limit ?? null,
+    }),
+  isolatedMemories: (limit?: number) =>
+    invoke<Memory[]>("isolated_memories", { limit: limit ?? null }),
+  attributeSummary: (summary: string, memoryIds: string[]) =>
+    invoke<AttributedStatement[]>("attribute_summary", {
+      summary,
+      memoryIds,
+    }),
   relationshipDelete: (id: string) =>
     invoke<boolean>("relationship_delete", { id }),
 

@@ -591,6 +591,11 @@ classification with evidence, an explicit supersession link that keeps both
 records, AI comparison diagnostics, context-aware pair prompts, and a third
 retrieval corpus whose misses are classified instead of only listed. Internal
 milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.14 connects that knowledge into an explorer: entity clusters, explained
+memory-to-memory connection paths, isolated-memory discovery, undoable
+supersession links, deterministic cited topic digests, attributed AI summaries
+and memory-scoped claim analysis. Internal milestone, no public release
+([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

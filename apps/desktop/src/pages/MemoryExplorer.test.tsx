@@ -54,7 +54,7 @@ describe("MemoryExplorer", () => {
     vi.clearAllMocks();
     apiMock.listMemories.mockResolvedValue([memory]);
     apiMock.getMemory.mockResolvedValue(detail);
-    apiMock.qualityRelatedMemories.mockResolvedValue([]);
+    apiMock.qualityRelatedMemories.mockResolvedValue({ rows: [], scanned: 0, bounded: false, classified: 0, offset: 0, digest: { topic: "", statements: [], sourceIds: [], conflicts: [], gaps: [], bounded: false } });
   });
 
   function renderExplorer() {

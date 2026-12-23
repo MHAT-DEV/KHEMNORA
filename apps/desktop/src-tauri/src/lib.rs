@@ -10,6 +10,7 @@ pub mod cli;
 pub mod cognitive;
 pub mod diagnostics;
 pub mod generation;
+pub mod knowledge;
 pub mod mcp;
 pub mod memory_ai;
 pub mod models;
@@ -887,9 +888,15 @@ pub fn run() {
             quality::quality_decide,
             quality::quality_decisions,
             quality::quality_reopen,
+            quality::quality_unsupersede,
             quality::quality_ai_compare,
             quality::quality_related_memories,
             quality::quality_supersede,
+            knowledge::graph_connection,
+            knowledge::isolated_memories,
+            knowledge::entity_clusters,
+            knowledge::entity_memories,
+            knowledge::attribute_summary,
             retrieval_benchmark,
             updater::app_version,
             updater::check_update,

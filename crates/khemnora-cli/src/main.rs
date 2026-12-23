@@ -355,6 +355,8 @@ enum KnowledgeCommand {
         id: String,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
 }
 
@@ -413,6 +415,15 @@ enum KnowledgeQualityCommand {
         superseded: Option<String>,
         #[arg(long)]
         note: Option<String>,
+        /// Near-duplicate threshold used when the issue was detected
+        #[arg(long, default_value_t = 0.6)]
+        near_threshold: f64,
+    },
+    /// Remove a recorded supersession link and reopen the issue
+    ///
+    /// Memories are kept. Only the link and the review decision are removed.
+    Unsupersede {
+        issue: String,
         /// Near-duplicate threshold used when the issue was detected
         #[arg(long, default_value_t = 0.6)]
         near_threshold: f64,
@@ -6121,14 +6132,14 @@ fn run_knowledge(
         KnowledgeCommand::Proposal(cmd) => run_knowledge_proposal(store, cmd, actor, json),
         KnowledgeCommand::Job(cmd) => run_knowledge_job(store, cmd, actor, json),
         KnowledgeCommand::Quality(cmd) => run_knowledge_quality(store, cmd, actor, config, json),
-        KnowledgeCommand::Related { id, limit } => {
-            let rows = store.related_knowledge(&id, limit)?;
+        KnowledgeCommand::Related { id, limit, offset } => {
+            let report = store.related_knowledge_page(&id, limit, offset)?;
             if json {
-                print_json(&rows)?;
-            } else if rows.is_empty() {
+                print_json(&report)?;
+            } else if report.rows.is_empty() {
                 println!("no related memories for {id}");
             } else {
-                for row in rows {
+                for row in &report.rows {
                     println!(
                         "{} [{} {} {:.2}]",
                         row.memory_id,
@@ -6141,6 +6152,16 @@ fn run_knowledge(
                         println!("    - {line}");
                     }
                 }
+                println!(
+                    "classified {} candidate(s) from {} memories{}",
+                    report.classified,
+                    report.scanned,
+                    if report.bounded {
+                        " (bounded: the vault is larger than this scan)"
+                    } else {
+                        ""
+                    }
+                );
             }
             Ok(())
         }
@@ -6428,6 +6449,20 @@ fn run_knowledge_quality(
                 if let Some(note) = &decision.note {
                     println!("  {note}");
                 }
+            }
+        }
+        KnowledgeQualityCommand::Unsupersede {
+            issue,
+            near_threshold,
+        } => {
+            let link = store.undo_supersession(&issue, near_threshold, actor)?;
+            if json {
+                print_json(&link)?;
+            } else {
+                println!(
+                    "removed supersedes link {} -> {}; issue reopened",
+                    link.from_memory_id, link.to_memory_id
+                );
             }
         }
     }

@@ -16,7 +16,7 @@ use crate::db::{audit, memory_sources_for, Store};
 use crate::error::{KhemnoraError, Result};
 use crate::knowledge::{jaccard, KnowledgeRelationKind};
 use crate::knowledge_integrity::candidate_terms;
-use crate::models::{MemoryFilter, VerificationStatus};
+use crate::models::{link_type, MemoryFilter, MemoryLink, VerificationStatus};
 use crate::now_rfc3339;
 
 /// Upper bound on issues returned by one scan.
@@ -179,6 +179,18 @@ impl QualityIssue {
     }
 }
 
+impl QualityDecision {
+    /// True when this decision was produced by recording a supersession.
+    ///
+    /// The link itself remains the source of truth; this only lets a surface
+    /// offer to undo what it recorded.
+    pub fn is_supersession(&self) -> bool {
+        self.note
+            .as_deref()
+            .is_some_and(|note| note.starts_with("Superseded by "))
+    }
+}
+
 /// Bounds for one quality scan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QualityScanOptions {
@@ -288,6 +300,22 @@ pub struct RelatedKnowledge {
     pub created_at: String,
     pub evidence: Vec<String>,
     pub claim_ids: Vec<String>,
+}
+
+/// One page of related knowledge plus coverage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedKnowledgeReport {
+    pub rows: Vec<RelatedKnowledge>,
+    /// Memories inspected by this pass.
+    pub scanned: usize,
+    /// True when the vault has more memories than the bounded scan covered.
+    pub bounded: bool,
+    /// Candidates found before pagination.
+    pub classified: usize,
+    pub offset: usize,
+    /// Deterministic overview of the inspected record and its neighbours.
+    pub digest: crate::topic_summary::TopicDigest,
 }
 
 impl Store {
@@ -467,14 +495,26 @@ impl Store {
     ///
     /// Read-only and bounded: it never calls a model and never writes. The
     /// result is advisory; a `possible_conflict` or `possible_supersession` is a
-    /// reason to review, not a verdict. Claims are analyzed with the same
-    /// bounded pass as the quality scan, so a very large vault may not expose
-    /// every claim pair.
+    /// reason to review, not a verdict.
     pub fn related_knowledge(
         &self,
         memory_id: &str,
         limit: usize,
     ) -> Result<Vec<RelatedKnowledge>> {
+        Ok(self.related_knowledge_page(memory_id, limit, 0)?.rows)
+    }
+
+    /// One page of related knowledge plus what the analysis covered.
+    ///
+    /// Claims are analyzed only around this memory, and the memory scan is
+    /// bounded. `bounded` says the vault was larger than the scan, so a missing
+    /// relation is not proof that none exists.
+    pub fn related_knowledge_page(
+        &self,
+        memory_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<RelatedKnowledgeReport> {
         let target = self
             .get_memory(memory_id)?
             .ok_or_else(|| KhemnoraError::NotFound(format!("memory {memory_id}")))?;
@@ -484,6 +524,12 @@ impl Store {
             limit: MAX_PROVENANCE_MEMORIES,
             ..Default::default()
         })?;
+        let total_memories: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE archived_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let bounded = memories.len() < total_memories as usize;
 
         // Entities shared with the target, grouped by the other memory.
         let mut shared_entities: HashMap<String, Vec<String>> = HashMap::new();
@@ -509,7 +555,7 @@ impl Store {
             String,
             (RelatedKnowledgeKind, f64, Vec<String>, Vec<String>),
         > = HashMap::new();
-        for candidate in self.analyze_claim_relations(MAX_QUALITY_ISSUES)? {
+        for candidate in self.analyze_claim_relations_for_memory(memory_id, MAX_QUALITY_ISSUES)? {
             let (left, right) = (&candidate.left, &candidate.right);
             let other = match (&left.memory_id, &right.memory_id) {
                 (Some(a), Some(b)) if a == memory_id && b != memory_id => b.clone(),
@@ -677,8 +723,45 @@ impl Store {
                 .then_with(|| b.confidence.total_cmp(&a.confidence))
                 .then_with(|| a.memory_id.cmp(&b.memory_id))
         });
-        rows.truncate(limit);
-        Ok(rows)
+        let classified = rows.len();
+        let by_id: HashMap<&str, &crate::models::Memory> = memories
+            .iter()
+            .map(|memory| (memory.id.as_str(), memory))
+            .collect();
+        let group: Vec<crate::models::Memory> = rows
+            .iter()
+            .filter_map(|row| {
+                by_id
+                    .get(row.memory_id.as_str())
+                    .map(|memory| (*memory).clone())
+            })
+            .collect();
+        let conflicts: Vec<String> = rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.relation,
+                    RelatedKnowledgeKind::PossibleConflict
+                        | RelatedKnowledgeKind::PossibleSupersession
+                )
+            })
+            .map(|row| row.memory_id.clone())
+            .collect();
+        let digest = crate::topic_summary::topic_digest(
+            &crate::topic_summary::first_sentence(&target.content, 80),
+            &group,
+            &conflicts,
+            10,
+        );
+        let rows = rows.into_iter().skip(offset).take(limit).collect();
+        Ok(RelatedKnowledgeReport {
+            rows,
+            scanned: memories.len(),
+            bounded,
+            classified,
+            offset,
+            digest,
+        })
     }
 
     /// Record that one memory is superseded by a newer one.
@@ -731,6 +814,53 @@ impl Store {
             Some(&summary),
             actor,
         )
+    }
+
+    /// The `supersedes` link between an issue's memories, when one exists.
+    pub fn supersession_link_for_issue(
+        &self,
+        issue_id: &str,
+        near_duplicate_threshold: f64,
+    ) -> Result<Option<MemoryLink>> {
+        let issue = self.quality_issue(issue_id, near_duplicate_threshold)?;
+        for id in &issue.memory_ids {
+            for link in self.memory_links(id)? {
+                if link.link_type == link_type::SUPERSEDES
+                    && issue.memory_ids.contains(&link.from_memory_id)
+                    && issue.memory_ids.contains(&link.to_memory_id)
+                {
+                    return Ok(Some(link));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Remove a recorded supersession link and reopen the issue.
+    ///
+    /// The memories are not touched: only the relationship row and the review
+    /// decision are removed, both with audit entries.
+    pub fn undo_supersession(
+        &mut self,
+        issue_id: &str,
+        near_duplicate_threshold: f64,
+        actor: &str,
+    ) -> Result<MemoryLink> {
+        let link = self
+            .supersession_link_for_issue(issue_id, near_duplicate_threshold)?
+            .ok_or_else(|| {
+                KhemnoraError::NotFound(format!(
+                    "no supersedes link between the memories of issue {issue_id}"
+                ))
+            })?;
+        self.unlink_memories(
+            &link.from_memory_id,
+            &link.to_memory_id,
+            &link.link_type,
+            actor,
+        )?;
+        self.clear_quality_decision(issue_id, actor)?;
+        Ok(link)
     }
 
     /// One current issue by id, re-derived from the vault.

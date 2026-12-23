@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { useI18n } from "../i18n";
-import type { RelatedKnowledge } from "../types";
+import { useI18n, type MessageKey } from "../i18n";
+import type { RelatedKnowledgeReport } from "../types";
 import { MemoryCollectionSummary } from "./MemoryCollectionSummary";
 import { RelatedKnowledgeList } from "./RelatedKnowledgeList";
-import { ErrorBanner, Loading } from "./ui";
+import { Badge, Button, ErrorBanner, Loading } from "./ui";
+
+const PAGE_SIZE = 20;
 
 /**
  * Related memories for one record, fetched on demand.
@@ -21,19 +23,20 @@ export function RelatedKnowledgePanel({
   onOpenMemory?: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const [rows, setRows] = useState<RelatedKnowledge[] | null>(null);
+  const [report, setReport] = useState<RelatedKnowledgeReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [moreBusy, setMoreBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
-    setRows(null);
+    setReport(null);
     setError(null);
     setLoading(true);
     api
-      .qualityRelatedMemories(memoryId, 20)
+      .qualityRelatedMemories(memoryId, PAGE_SIZE, 0)
       .then((next) => {
-        if (live) setRows(next);
+        if (live) setReport(next);
       })
       .catch((cause) => {
         if (live) setError(String(cause));
@@ -46,18 +49,86 @@ export function RelatedKnowledgePanel({
     };
   }, [memoryId]);
 
+  async function loadMore(): Promise<void> {
+    if (!report) return;
+    setMoreBusy(true);
+    setError(null);
+    try {
+      const next = await api.qualityRelatedMemories(
+        memoryId,
+        PAGE_SIZE,
+        report.rows.length,
+      );
+      setReport({ ...next, rows: [...report.rows, ...next.rows] });
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setMoreBusy(false);
+    }
+  }
+
+  const rows = report?.rows ?? [];
+  const canShowMore = report ? report.rows.length < report.classified : false;
+
   return (
     <details>
       <summary>{t("quality.relatedKnowledge")}</summary>
       <div className="stack-tight">
         {loading ? <Loading label={t("quality.relatedLoading")} /> : null}
         {error ? <ErrorBanner message={error} /> : null}
-        {rows ? (
+        {report ? (
           <>
             <RelatedKnowledgeList rows={rows} onOpenMemory={onOpenMemory} />
-            <MemoryCollectionSummary
-              memoryIds={[memoryId, ...rows.map((row) => row.memoryId)]}
-            />
+            {report.digest.statements.length > 0 ? (
+              <details>
+                <summary>{t("quality.digest")}</summary>
+                <ul className="list">
+                  {report.digest.statements.map((row, index) => (
+                    <li key={index} className="muted small">
+                      <Badge
+                        tone={
+                          row.evidence === "direct"
+                            ? "good"
+                            : row.evidence === "inferred"
+                              ? "neutral"
+                              : row.evidence === "uncertain"
+                                ? "warn"
+                                : "bad"
+                        }
+                      >
+                        {t(`quality.digest.${row.evidence}` as MessageKey)}
+                      </Badge>{" "}
+                      {row.text}
+                      {row.sourceIds.length > 0
+                        ? ` (${row.sourceIds
+                            .map((id) => id.slice(0, 8))
+                            .join(", ")})`
+                        : ""}
+                    </li>
+                  ))}
+                </ul>
+                {report.digest.gaps.length > 0 ? (
+                  <p className="muted small">
+                    {t("quality.digestGaps")}: {report.digest.gaps.join("; ")}
+                  </p>
+                ) : null}
+              </details>
+            ) : null}
+            {report.bounded ? (
+              <p className="muted small">
+                {t("quality.relatedBounded", {
+                  scanned: String(report.scanned),
+                })}
+              </p>
+            ) : null}
+            {canShowMore ? (
+              <Button variant="ghost" disabled={moreBusy} onClick={() => void loadMore()}>
+                {moreBusy
+                  ? t("quality.relatedLoading")
+                  : t("quality.showMoreRelated")}
+              </Button>
+            ) : null}
+            <MemoryCollectionSummary memoryIds={[memoryId, ...rows.map((row) => row.memoryId)]} />
           </>
         ) : null}
       </div>

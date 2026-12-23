@@ -827,6 +827,45 @@ export interface RelatedKnowledge {
   claimIds: string[];
 }
 
+/** One page of related knowledge plus what the bounded pass covered. */
+export interface RelatedKnowledgeReport {
+  rows: RelatedKnowledge[];
+  scanned: number;
+  bounded: boolean;
+  classified: number;
+  offset: number;
+  digest: TopicDigest;
+}
+
+export type DigestEvidence = "direct" | "inferred" | "uncertain" | "missing";
+
+/** One deterministic digest line with the records behind it. */
+export interface DigestStatement {
+  text: string;
+  sourceIds: string[];
+  evidence: DigestEvidence;
+}
+
+/** Deterministic overview of one memory group. */
+export interface TopicDigest {
+  topic: string;
+  statements: DigestStatement[];
+  sourceIds: string[];
+  conflicts: string[];
+  gaps: string[];
+  bounded: boolean;
+}
+
+export type StatementSupport = "direct" | "partial" | "unsupported";
+
+/** One AI summary sentence with the records whose vocabulary it uses. */
+export interface AttributedStatement {
+  text: string;
+  sourceIds: string[];
+  support: StatementSupport;
+  matchedTerms: string[];
+}
+
 export interface QualityDecision {
   issueId: string;
   kind: string;
@@ -1311,6 +1350,30 @@ export interface MemoryLink {
   to_memory_id: string;
   link_type: string;
   created_at: string;
+}
+
+/** One node on an explained path between two memories. */
+export interface ConnectionStep {
+  node: "memory" | "entity";
+  id: string;
+  label: string;
+}
+
+/** Bounded, explainable connection between two memories. */
+export interface MemoryConnection {
+  found: boolean;
+  from_memory_id: string;
+  to_memory_id: string;
+  path: ConnectionStep[];
+  shared_entities: string[];
+  visited_nodes: number;
+  bounded: boolean;
+}
+
+/** One entity with the number of active memories it connects. */
+export interface EntityCluster {
+  entity: Entity;
+  memory_count: number;
 }
 
 export interface CognitiveClaim {
