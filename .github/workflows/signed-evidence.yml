@@ -71,12 +71,16 @@ jobs:
         shell: pwsh
         run: |
           cargo build --release -p khemnora-desktop --bin khem-release-trust
-          & pwsh -NoProfile -File ./scripts/installer/updater-lifecycle.ps1 -TrustOnly `
-            -Manifest target/signed-evidence/latest.json `
-            -ArtifactsDir target/signed-evidence `
-            -Checksums target/signed-evidence/SHA256SUMS.txt `
-            -ReportPath target/signed-evidence/updater-lifecycle-report.json
-          $code = $LASTEXITCODE
+          # The trust-only matrix exits 2 when the runtime checks are blocked.
+          # Start-Process keeps that code from terminating the step first.
+          $process = Start-Process -FilePath pwsh -NoNewWindow -Wait -PassThru -ArgumentList @(
+            '-NoProfile', '-File', './scripts/installer/updater-lifecycle.ps1', '-TrustOnly',
+            '-Manifest', 'target/signed-evidence/latest.json',
+            '-ArtifactsDir', 'target/signed-evidence',
+            '-Checksums', 'target/signed-evidence/SHA256SUMS.txt',
+            '-ReportPath', 'target/signed-evidence/updater-lifecycle-report.json'
+          )
+          $code = $process.ExitCode
           if ($code -notin @(0, 2)) { throw "updater trust matrix failed with exit code $code" }
       - name: Upload signed evidence
         if: always()

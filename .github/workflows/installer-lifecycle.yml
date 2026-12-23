@@ -36,7 +36,14 @@ jobs:
           Copy-Item "target/release/khem.exe" (Join-Path $directory "khem.exe") -Force
       - name: Build MSI
         working-directory: apps/desktop
-        run: npm run tauri -- build --bundles msi
+        shell: pwsh
+        run: |
+          # No updater key is used here: disable updater artifacts so the MSI
+          # build does not try to sign them.
+          $override = @{ bundle = @{ createUpdaterArtifacts = $false } }
+          $path = Join-Path $env:RUNNER_TEMP 'no-updater-artifacts.json'
+          $override | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $path -Encoding ascii
+          npm run tauri -- build --bundles msi --config $path
       - name: Download the previous published installer
         shell: pwsh
         env:
@@ -58,10 +65,14 @@ jobs:
           if (-not $previous) { throw 'the previous installer was not downloaded' }
           $output = Join-Path $env:RUNNER_TEMP 'khem-lifecycle'
           New-Item -ItemType Directory -Force $output | Out-Null
-          & pwsh -NoProfile -File ./scripts/installer/isolated-lifecycle.ps1 `
-            -MsiPath $msi.FullName -PreviousMsi $previous.FullName -OutputDir $output `
-            -ConfirmDisposable -ConfirmDestructive
-          $code = $LASTEXITCODE
+          # Start-Process keeps the harness exit code from terminating this step
+          # before the report is uploaded.
+          $process = Start-Process -FilePath pwsh -NoNewWindow -Wait -PassThru -ArgumentList @(
+            '-NoProfile', '-File', './scripts/installer/isolated-lifecycle.ps1',
+            '-MsiPath', $msi.FullName, '-PreviousMsi', $previous.FullName, '-OutputDir', $output,
+            '-ConfirmDisposable', '-ConfirmDestructive'
+          )
+          $code = $process.ExitCode
           Set-Content -LiteralPath (Join-Path $output 'exit-code.txt') -Value $code
           Write-Host "isolated lifecycle exit code: $code"
           exit $code
