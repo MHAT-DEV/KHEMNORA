@@ -384,9 +384,16 @@ if ($msi) {
         $msiTime = (Get-Item -LiteralPath $msi).LastWriteTimeUtc
         $commitTime = [datetimeoffset]::FromUnixTimeSeconds(
             [int64]((& git show -s --format=%ct HEAD) | Out-String).Trim()).UtcDateTime
+        # A docs or CI commit does not invalidate a package. Compare with the
+        # last commit that changed a build input instead of every commit.
+        $sourceRaw = ((& git log -1 --format=%ct HEAD -- crates apps Cargo.toml Cargo.lock) | Out-String).Trim()
+        $sourceTime = if ($sourceRaw) {
+            [datetimeoffset]::FromUnixTimeSeconds([int64]$sourceRaw).UtcDateTime
+        } else { $commitTime }
         $msiEvidence = "$msi :: ProductVersion=$msiProductVersion :: " +
             "sha256=$((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash) :: " +
-            "built=$($msiTime.ToString('o')) :: commit-time=$($commitTime.ToString('o'))"
+            "built=$($msiTime.ToString('o')) :: commit-time=$($commitTime.ToString('o')) :: " +
+            "last-source-change=$($sourceTime.ToString('o'))"
         if (-not $msiProductVersion) {
             $msiStatus = 'FAIL'
             $msiEvidence += ' :: MSI has no ProductVersion'
@@ -394,10 +401,10 @@ if ($msi) {
             $msiStatus = 'FAIL'
             $msiEvidence += " :: package version does not match candidate $version"
             $msiPrerequisite = "rebuild the MSI at version $version"
-        } elseif ($msiTime -lt $commitTime) {
+        } elseif ($msiTime -lt $sourceTime) {
             $msiStatus = 'PARTIAL'
-            $msiLimitation = 'the package predates the candidate commit, so it may not represent this source'
-            $msiEvidence += " :: package predates candidate commit $commit"
+            $msiLimitation = 'the package predates the last source change, so it may not represent this source'
+            $msiEvidence += ' :: package predates the last build-input commit'
             $msiPrerequisite = "rebuild the MSI from commit $commit"
         } else {
             $msiStatus = 'PASS'

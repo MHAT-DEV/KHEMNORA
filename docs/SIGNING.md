@@ -8,8 +8,8 @@ are lifecycle-test artifacts only. The read-only updater trust matrix against
 the existing signed 0.2.1 manifest passed 14 checks with 0 failures (2 runtime
 checks blocked). An installed in-app update is still **NOT TESTED**.
 Production Authenticode is **BLOCKED**: only a self-signed development
-certificate exists and no timestamp authority is reachable from this network.
-No release, tag or public artifact was produced.
+certificate exists and no RFC 3161 timestamp authority is reachable from this
+network. No release, tag or public artifact was produced.
 
 ## Updater signing (Tauri / minisign)
 
@@ -80,12 +80,15 @@ No release, tag or public artifact was produced.
   `Cert:\CurrentUser\My` signed the 0.4.19 MSI and NSIS installer. Both
   signatures verified structurally against the expected thumbprint. Strict
   verification (`-RequireTimestamp -RequireTrusted`) failed closed, as it
-  must: the chain is untrusted and no timestamp was obtained. The timestamp
-  authorities tried (DigiCert and Sectigo, HTTP and HTTPS) were unreachable
-  from this network.
+  must: the chain is untrusted and no timestamp was obtained. On 2026-12-23 a
+  probe showed `http://timestamp.digicert.com` reachable for a legacy
+  Authenticode timestamp (`signtool /t` succeeded) but not for RFC 3161
+  (`/tr` failed with "timestamp server could not be reached"; the HTTPS
+  endpoint timed out, and Sectigo timed out on both schemes). A reachable
+  RFC 3161 timestamp authority is still required.
 - Current status: **BLOCKED** for production - no publicly trusted
-  certificate and no reachable timestamp authority. Local installers carry
-  only a self-signed development signature; the updater packages are
+  certificate and no reachable RFC 3161 timestamp authority. Local installers
+  carry only a self-signed development signature; the updater packages are
   minisign-signed.
 
 ## Development signing vs production signing (0.4.20)

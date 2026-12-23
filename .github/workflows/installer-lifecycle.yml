@@ -1,0 +1,74 @@
+name: Installer lifecycle (disposable runner)
+# Runs the real MSI lifecycle on a disposable GitHub-hosted Windows runner.
+# It installs, interrupts, repairs, upgrades from the last published release
+# and uninstalls KHEMNORA there; no developer machine or user vault is used.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: installer-lifecycle-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  installer-lifecycle:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Build CLI sidecar
+        shell: pwsh
+        run: |
+          cargo build --release -p khemnora-cli
+          $directory = "apps/desktop/src-tauri/binaries"
+          New-Item -ItemType Directory -Force $directory | Out-Null
+          Copy-Item "target/release/khem.exe" (Join-Path $directory "khem.exe") -Force
+      - name: Build MSI
+        working-directory: apps/desktop
+        run: npm run tauri -- build --bundles msi
+      - name: Download the previous published installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'previous'
+          New-Item -ItemType Directory -Force $directory | Out-Null
+          gh release download v0.4.2 --repo $env:GITHUB_REPOSITORY --dir $directory --pattern '*x64_en-US.msi'
+      - name: Run the isolated MSI lifecycle
+        shell: pwsh
+        env:
+          KHEMNORA_DISPOSABLE: '1'
+        run: |
+          $msi = Get-ChildItem target/release/bundle/msi/KHEMNORA_*_x64_en-US.msi |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $previous = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'previous') -Filter '*.msi' |
+            Select-Object -First 1
+          if (-not $msi) { throw 'the MSI build produced no installer' }
+          if (-not $previous) { throw 'the previous installer was not downloaded' }
+          $output = Join-Path $env:RUNNER_TEMP 'khem-lifecycle'
+          New-Item -ItemType Directory -Force $output | Out-Null
+          & pwsh -NoProfile -File ./scripts/installer/isolated-lifecycle.ps1 `
+            -MsiPath $msi.FullName -PreviousMsi $previous.FullName -OutputDir $output `
+            -ConfirmDisposable -ConfirmDestructive
+          $code = $LASTEXITCODE
+          Set-Content -LiteralPath (Join-Path $output 'exit-code.txt') -Value $code
+          Write-Host "isolated lifecycle exit code: $code"
+          exit $code
+      - name: Upload lifecycle report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-lifecycle-report
+          path: ${{ runner.temp }}/khem-lifecycle
+          if-no-files-found: warn

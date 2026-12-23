@@ -79,7 +79,7 @@ omitting them.
 
 | ID | PASS means |
 | --- | --- |
-| `installer.msi` | An MSI for the current version exists, its own `ProductVersion` matches the candidate, and it is not older than the candidate commit. |
+| `installer.msi` | An MSI for the current version exists, its own `ProductVersion` matches the candidate, and it is not older than the last commit that changed a build input (`crates`, `apps`, `Cargo.toml`, `Cargo.lock`). |
 | `installer.harness` | Installer, updater, shared library and preflight scripts parse. |
 | `installer.disposable` | `preflight.ps1` exits 0; a shared profile is BLOCKED with its reasons. |
 | `installer.lifecycle` | A committed `isolated-lifecycle-report.json` matches the current version with 0 failed, 0 blocked and the required scenarios PASS. |

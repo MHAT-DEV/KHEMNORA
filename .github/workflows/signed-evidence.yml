@@ -1,0 +1,87 @@
+name: Signed updater evidence
+# Produces updater-signed installer artifacts for the candidate commit and runs
+# the read-only trust matrix against them. It never creates a tag or release.
+# The updater private key comes from the existing repository secrets and is
+# never printed by this workflow.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: signed-evidence-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  signed-evidence:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+      - name: Build CLI sidecar
+        shell: pwsh
+        run: |
+          cargo build --release -p khemnora-cli
+          $directory = "apps/desktop/src-tauri/binaries"
+          New-Item -ItemType Directory -Force $directory | Out-Null
+          Copy-Item "target/release/khem.exe" (Join-Path $directory "khem.exe") -Force
+      - name: Build signed NSIS bundle
+        working-directory: apps/desktop
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw 'TAURI_SIGNING_PRIVATE_KEY is not configured for this repository; signed evidence cannot be produced.'
+          }
+          npm run tauri -- build --bundles nsis
+      - name: Assemble manifest and checksums
+        shell: pwsh
+        run: |
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $bundle = Join-Path (Get-Location) 'target/release/bundle/nsis'
+          $artifact = Get-ChildItem -LiteralPath $bundle -Filter 'KHEMNORA_*_x64-setup.exe' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $artifact) { throw "no NSIS updater artifact in $bundle" }
+          if (-not (Test-Path -LiteralPath "$($artifact.FullName).sig")) {
+            throw "no updater signature for $($artifact.Name); the signing key was not applied"
+          }
+          $evidence = Join-Path (Get-Location) 'target/signed-evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          Copy-Item -LiteralPath $artifact.FullName $evidence
+          Copy-Item -LiteralPath "$($artifact.FullName).sig" $evidence
+          ./scripts/build-updater-manifest.ps1 -ArtifactsDir $evidence -Version $version `
+            -Notes 'Updater trust evidence for a candidate commit. Not a published release.'
+          $lines = Get-ChildItem -LiteralPath $evidence -File -Filter '*.exe' | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          }
+          Set-Content -LiteralPath (Join-Path $evidence 'SHA256SUMS.txt') -Value $lines -Encoding ascii
+      - name: Run updater trust matrix
+        shell: pwsh
+        run: |
+          cargo build --release -p khemnora-desktop --bin khem-release-trust
+          & pwsh -NoProfile -File ./scripts/installer/updater-lifecycle.ps1 -TrustOnly `
+            -Manifest target/signed-evidence/latest.json `
+            -ArtifactsDir target/signed-evidence `
+            -Checksums target/signed-evidence/SHA256SUMS.txt `
+            -ReportPath target/signed-evidence/updater-lifecycle-report.json
+          $code = $LASTEXITCODE
+          if ($code -notin @(0, 2)) { throw "updater trust matrix failed with exit code $code" }
+      - name: Upload signed evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-updater-evidence
+          path: target/signed-evidence
+          if-no-files-found: warn

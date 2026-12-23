@@ -33,7 +33,8 @@ Release-evidence hardening and Linux compatibility fixes. No schema change
   check names), and can no longer turn a candidate-matched report with
   failures into PASS.
 - MSI package evidence must report the candidate `ProductVersion` and must not
-  predate the candidate commit; an older package is PARTIAL, never PASS.
+  predate the last commit that changed a build input; an older package is
+  PARTIAL, never PASS.
 - A frontend test run that executes zero tests is no longer a PASS, and ANSI
   colour codes are stripped before matching or counting test output.
 - Duplicate gate ids are rejected so a later result cannot overwrite an
@@ -55,6 +56,12 @@ Release-evidence hardening and Linux compatibility fixes. No schema change
 - Installer and updater lifecycle reports now record the candidate commit.
 - A shared loopback stub helper waits for a local listener before the request;
   the precise WSL2 thread-level cause is documented in `docs/LINUX_TESTING.md`.
+- `.github/workflows/signed-evidence.yml` builds updater-signed artifacts from
+  the repository secrets on a disposable runner and runs the read-only trust
+  matrix against them without creating a release.
+- `.github/workflows/installer-lifecycle.yml` runs the real MSI lifecycle
+  (fresh install, interruption, repair, upgrade from v0.4.2, uninstall) on a
+  disposable GitHub-hosted Windows runner.
 
 ## [0.4.20] - 2026-12-23
 
