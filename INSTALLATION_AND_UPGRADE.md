@@ -1,14 +1,17 @@
 # Installation and Upgrade
 
 **Product:** KHEMNORA
-**Documented version:** 0.2.1
+**Documented version:** 0.4.17 (internal milestone)
 **Platforms:** Windows x64 (desktop + CLI), Linux x64 (CLI only)
-**Vault schema:** 8
+**Vault schema:** 13
 
 This document describes the installation identities, upgrade paths, data
-preservation and recovery procedures. Windows 0.2.1 packages are available
-from the `v0.2.1` release; the installers are signed with a self-signed
-development certificate, so SmartScreen may still warn.
+preservation and recovery procedures. The 0.2.1 packages described in later
+sections are historical. **No 0.4.17 installer or release is published**; the
+0.4.17 build exists only as local artifacts. The current readiness gaps are in
+[`docs/V050_READINESS.md`](docs/V050_READINESS.md). Local installers are not
+signed with a publicly trusted certificate, so SmartScreen warnings remain
+expected.
 
 ## 1. Supported packages
 

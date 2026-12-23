@@ -321,6 +321,37 @@ function Stop-TestApp {
     Start-Sleep -Seconds 1
 }
 
+# Ask the real window to close and wait for the process to exit. Returns $true
+# only when shutdown completed inside the timeout; a hung app stays inspectable
+# and the caller decides whether to force-kill it during cleanup.
+function Close-TestApp {
+    param($App, [int]$TimeoutSeconds = 30)
+    if (-not $App.Process) { return $true }
+    if ($App.Process.HasExited) { return $true }
+    $requested = $false
+    try {
+        $pattern = $App.Window.GetCurrentPattern(
+            [System.Windows.Automation.WindowPattern]::Pattern)
+        $pattern.Close()
+        $requested = $true
+    } catch { }
+    if (-not $requested) {
+        $requested = $App.Process.CloseMainWindow()
+    }
+    if (-not $requested) { return $false }
+    return $App.Process.WaitForExit($TimeoutSeconds * 1000)
+}
+
+function Test-ProcessRunning {
+    param([int]$ProcessId)
+    try {
+        $process = Get-Process -Id $ProcessId -ErrorAction Stop
+        return -not $process.HasExited
+    } catch {
+        return $false
+    }
+}
+
 function Write-Report {
     param([string]$Path)
     $summary = if ($script:Failures.Count -eq 0) { 'ALL CHECKS PASSED' } else { "FAILURES: $($script:Failures -join ', ')" }

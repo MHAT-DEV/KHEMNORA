@@ -515,8 +515,8 @@ latency, Recall@5/10, MRR, NDCG@10 against known needles, integrity-check and
 backup duration, database size and process memory.
 
 Measured results, hardware and every failed or incomplete target are recorded
-in [`docs/PHASE9.md`](docs/PHASE9.md). Numbers are never extrapolated: a size
-that did not run is reported as not run.
+in [`docs/RELIABILITY.md`](docs/RELIABILITY.md). Numbers are never extrapolated:
+a size that did not run is reported as not run.
 
 ## Known limitations
 
@@ -525,13 +525,14 @@ See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md). Highlights:
 - ANN is an IVF-Flat candidate generator and is **off by default** (`khem
   search --ann` opts in): at 10K, 100K and 1M it did not beat the bounded exact
   path. Dense rescoring still scales with the candidate set.
-- Lexical hashing embeddings, not neural embeddings; the `Embedder` seam is the
-  adapter point.
+- Hashing embeddings are the dependency-free fallback; neural embeddings need
+  an installed compatible GGUF model. Multilingual E5 quality is not validated.
 - Heuristic token counting (no bundled exact model tokenizer).
 - Interactive desktop behavior is verified by builds and tests, not by hand in
   every environment.
-- Installers are signed with a self-signed development certificate (untrusted
-  chain, no timestamp); translations are AI-generated first passes.
+- Local installers are unsigned by default (a self-signed development
+  certificate may be used when explicitly requested); translations are
+  AI-generated first passes.
 - Audit protection cannot stop an attacker who controls every key, checkpoint
   and backup; see the documented threat model.
 
@@ -622,6 +623,14 @@ two claims can be explained as duplicate, supersession, contradiction,
 temporal difference or uncertainty. It also fixes unknown validity dates being
 treated as equal and therefore as a possible contradiction. Internal milestone,
 no public release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.17 closes release-readiness gaps: the SQLite dependency advisory is cleared
+by upgrading `rusqlite`/`libsqlite3-sys` while the runtime stays on SQLite3
+Multiple Ciphers 3.54.1, Desktop gains claim-history and entity-review
+workflows with confirmed and audited undo/merge/revert actions, the entity
+retrieval weight is pinned by a controlled ordering test, and the 100K scale
+harness has measured evidence. Multilingual E5 model validation remains
+blocked because no such GGUF is installed. Internal milestone, no public
+release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

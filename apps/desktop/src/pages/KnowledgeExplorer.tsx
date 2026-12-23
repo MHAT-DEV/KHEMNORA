@@ -10,6 +10,8 @@ import type {
 } from "../types";
 import { Badge, Button, Card, EmptyState, ErrorBanner, Loading } from "../components/ui";
 import { RelatedKnowledgeList } from "../components/RelatedKnowledgeList";
+import { ClaimHistoryPanel } from "../components/ClaimHistoryPanel";
+import { EntityReviewPanel } from "../components/EntityReviewPanel";
 
 /**
  * List-based knowledge exploration over the existing entity graph.
@@ -40,6 +42,7 @@ export default function KnowledgeExplorer({
   const [connectionFor, setConnectionFor] = useState<string | null>(null);
   const [entityExhausted, setEntityExhausted] = useState(false);
   const [isolatedExhausted, setIsolatedExhausted] = useState(false);
+  const [tab, setTab] = useState<"explore" | "claims" | "entities">("explore");
 
   useEffect(() => {
     let live = true;
@@ -195,7 +198,40 @@ export default function KnowledgeExplorer({
       <p className="muted">{t("explorer.subtitle")}</p>
       {error ? <ErrorBanner message={error} /> : null}
 
-      <div className="detail-stack">
+      <div className="row-actions" role="tablist" aria-label={t("explorer.title")}>
+        {(["explore", "claims", "entities"] as const).map((id) => (
+          <button
+            key={id}
+            id={`tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            aria-controls={`tabpanel-${id}`}
+            className={`button button-${tab === id ? "primary" : "ghost"}`}
+            onClick={() => setTab(id)}
+          >
+            {t(
+              id === "explore"
+                ? "explorer.tab.explore"
+                : id === "claims"
+                  ? "explorer.tab.claims"
+                  : "explorer.tab.entities",
+            )}
+          </button>
+        ))}
+      </div>
+
+      <div
+        role="tabpanel"
+        id={`tabpanel-${tab}`}
+        aria-labelledby={`tab-${tab}`}
+      >
+        {tab === "claims" ? (
+          <ClaimHistoryPanel />
+        ) : tab === "entities" ? (
+          <EntityReviewPanel />
+        ) : (
+          <div className="detail-stack">
         <section className="detail-section">
           <h3 className="section-title">{t("explorer.entities")}</h3>
           <input
@@ -414,6 +450,8 @@ export default function KnowledgeExplorer({
             </Button>
           ) : null}
         </section>
+          </div>
+        )}
       </div>
     </Card>
   );

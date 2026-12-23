@@ -10,5 +10,5 @@ cc = "1"
 sqlite3mc-src = "208"
 
 [dev-dependencies]
-rusqlite = { version = "0.32", default-features = false }
+rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
 tempfile = "3"

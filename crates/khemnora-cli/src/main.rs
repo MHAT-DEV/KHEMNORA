@@ -2024,7 +2024,7 @@ enum EntityCommand {
 
 #[derive(Subcommand)]
 enum RelCommand {
-    /// Create a relationship: rel add <from-entity> <relation> <to-entity>
+    /// Create a relationship: `rel add <from-entity> <relation> <to-entity>`
     Add {
         from: String,
         relation: String,

@@ -124,6 +124,50 @@ fn encrypted_backups_verify_only_with_the_right_key_and_restore() {
 }
 
 #[test]
+fn corrupted_encrypted_backup_is_rejected_and_the_vault_stays_usable() {
+    let dir = TempDir::new().expect("tempdir");
+    let source_path = dir.path().join("source.db");
+    let backup_path = dir.path().join("backup.db");
+    let target_path = dir.path().join("target").join("vault.db");
+
+    let mut source = Store::open_with_key(&source_path, &KEY).expect("open source");
+    source.migrate().expect("migrate source");
+    source
+        .create_memory(&NewMemory::new(MemoryKind::Semantic, "survives"), "test")
+        .expect("memory");
+    source.backup(&backup_path).expect("backup");
+    drop(source);
+
+    let mut target = Store::open_with_key(&target_path, &KEY).expect("open target");
+    target.migrate().expect("migrate target");
+    let target_id = target
+        .create_memory(&NewMemory::new(MemoryKind::Semantic, "must stay"), "test")
+        .expect("target memory")
+        .id;
+    drop(target);
+
+    // Flip one byte in the encrypted payload, after the header. The file is
+    // still the right size but no longer decrypts or passes integrity.
+    let mut bytes = std::fs::read(&backup_path).expect("read backup");
+    let index = bytes.len() / 2;
+    bytes[index] ^= 0xff;
+    std::fs::write(&backup_path, &bytes).expect("write corrupted backup");
+
+    assert!(
+        verify_backup_with_key(&backup_path, &KEY).is_err(),
+        "corrupted encrypted backup verified"
+    );
+    assert!(
+        restore_database_with_key(&target_path, &backup_path, &KEY).is_err(),
+        "corrupted encrypted backup restored"
+    );
+
+    let target = Store::open_with_key(&target_path, &KEY).expect("target still opens");
+    assert!(target.get_memory(&target_id).expect("read").is_some());
+    assert_eq!(target.quick_check().expect("quick check"), "ok");
+}
+
+#[test]
 fn rekey_preserves_all_data_and_retires_the_old_key() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("vault.db");

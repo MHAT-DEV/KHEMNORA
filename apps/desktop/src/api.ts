@@ -28,6 +28,18 @@ import type {
   MemoryConnection,
   EntityCluster,
   AttributedStatement,
+  Claim,
+  ClaimConfidence,
+  ClaimEvidence,
+  ClaimRelationCandidate,
+  ClaimStatus,
+  ConsolidationPreview,
+  ConsolidationProposal,
+  ConsolidationProposalStatus,
+  EntityAliasRecord,
+  EntityCandidate,
+  EntityMergeOutcome,
+  EntityMergeRecord,
   MemoryScoreWeights,
   TaskFeedback,
   AdaptiveRetrievalSettings,
@@ -268,6 +280,88 @@ export const api = {
       limit: limit ?? null,
       offset: offset ?? null,
     }),
+
+  // Claims: browse, explain and undo one recorded supersession.
+  listClaims: (status?: ClaimStatus | null, limit?: number) =>
+    invoke<Claim[]>("list_claims", {
+      status: status ?? null,
+      limit: limit ?? null,
+    }),
+  claimHistory: (id: string) => invoke<Claim[]>("claim_history", { id }),
+  explainClaimPair: (leftId: string, rightId: string) =>
+    invoke<ClaimRelationCandidate>("explain_claim_pair", { leftId, rightId }),
+  claimEvidence: (claimId: string) =>
+    invoke<ClaimEvidence[]>("claim_evidence", { claimId }),
+  explainClaimConfidence: (claimId: string) =>
+    invoke<ClaimConfidence>("explain_claim_confidence", { claimId }),
+  undoClaimSupersession: (id: string, note?: string | null, confirm = false) =>
+    invoke<Claim>("undo_claim_supersession", {
+      id,
+      note: note ?? null,
+      confirm,
+    }),
+
+  // Entity review: aliases, explained merge candidates and reversible merges.
+  entityAliases: (entityId: string) =>
+    invoke<EntityAliasRecord[]>("entity_aliases", { entityId }),
+  addEntityAlias: (
+    entityId: string,
+    alias: string,
+    kind?: string,
+    language?: string | null,
+    confidence?: number,
+    sourceMemoryId?: string | null,
+  ) =>
+    invoke<boolean>("add_entity_alias", {
+      entityId,
+      alias,
+      kind: kind ?? null,
+      language: language ?? null,
+      confidence: confidence ?? null,
+      sourceMemoryId: sourceMemoryId ?? null,
+    }),
+  removeEntityAlias: (entityId: string, alias: string, confirm = false) =>
+    invoke<boolean>("remove_entity_alias", { entityId, alias, confirm }),
+  resolveEntityCandidates: (
+    name: string,
+    entityType?: string | null,
+    limit?: number,
+  ) =>
+    invoke<EntityCandidate[]>("resolve_entity_candidates", {
+      name,
+      entityType: entityType ?? null,
+      limit: limit ?? null,
+    }),
+  previewEntityMerge: (sourceId: string, targetId: string) =>
+    invoke<ConsolidationPreview>("preview_entity_merge", {
+      sourceId,
+      targetId,
+    }),
+  proposeEntityMerge: (sourceId: string, targetId: string, rationale: string) =>
+    invoke<ConsolidationProposal>("propose_entity_merge", {
+      sourceId,
+      targetId,
+      rationale,
+    }),
+  consolidationProposals: (
+    status?: ConsolidationProposalStatus | null,
+    limit?: number,
+  ) =>
+    invoke<ConsolidationProposal[]>("consolidation_proposals", {
+      status: status ?? null,
+      limit: limit ?? null,
+    }),
+  reviewEntityMerge: (proposalId: string, approve: boolean) =>
+    invoke<ConsolidationProposal>("review_entity_merge", {
+      proposalId,
+      approve,
+    }),
+  applyEntityMerge: (proposalId: string, confirm = false) =>
+    invoke<EntityMergeOutcome>("apply_entity_merge", { proposalId, confirm }),
+  revertEntityMerge: (proposalId: string, confirm = false) =>
+    invoke<EntityMergeOutcome>("revert_entity_merge", { proposalId, confirm }),
+  entityMergeHistory: (entityId: string) =>
+    invoke<EntityMergeRecord[]>("entity_merge_history", { entityId }),
   attributeSummary: (summary: string, memoryIds: string[]) =>
     invoke<AttributedStatement[]>("attribute_summary", {
       summary,

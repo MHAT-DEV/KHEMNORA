@@ -4,6 +4,71 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.17] - 2026-12-23
+
+Internal release-readiness milestone. No schema change (stays v13). Not a public
+release.
+
+### Fixed
+
+- Upgraded `rusqlite` 0.32 → 0.44 and its transitive `libsqlite3-sys`
+  0.30 → 0.41, clearing RUSTSEC-2026-0459 / CVE-2026-119375. The workspace links
+  the SQLite3 Multiple Ciphers amalgamation (SQLite 3.54.1), not the vulnerable
+  bundled copy; a runtime test now pins the linked version above the 3.54.0 fix.
+- The entity/alias retrieval channel used a fusion weight (0.8) above the
+  lexical channel (0.6), so an entity-only hit outranked an exact lexical hit.
+  A controlled test showed entity rank 0 versus lexical rank 1. The weight is
+  now 0.5; the same case ranks lexical first and the hashing retrieval benchmark
+  is unchanged (Recall@10 0.819, MRR 0.944).
+
+### Added
+
+- Desktop claim-history workflow: claim browsing and status filter,
+  supersession chain, previous/current assertions, pair explanation with
+  temporal and compatibility facts, evidence, confidence, and a confirmed undo
+  that is audited and never deletes a claim.
+- Desktop entity-review workflow: aliases, explained identity candidates,
+  merge preview with effects/preserved state/conflicts, propose → approve →
+  apply with confirmation, and snapshot-based revert. Incompatible entity
+  types are refused before a proposal can be applied.
+- Desktop backend commands and integration tests for claim history, confirmed
+  supersession undo, alias review, merge review, apply and revert.
+- Vault hardening tests for fresh-vault restore with audit verification,
+  corrupted encrypted backups, malformed import references and revisions,
+  missing link endpoints, path-like opaque ids, and repeated
+  export/import determinism.
+- Bounded import-size and record-count validation is factored into functions
+  and tested without allocating an oversized document.
+
+### Verified
+
+- Rust workspace: 822 passed, 0 failed, 28 ignored across 64 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 202 passed in 42 files; TypeScript and the production build pass.
+- Packaged Desktop UI Automation against the 0.4.17 release executable: 33
+  checks passed, 0 failed.
+- Packaged restart-persistence E2E: 29 checks passed, 0 failed, with two normal
+  window closes and relaunches of the same executable and vault. Claim undo,
+  alias creation, continued editing, memory/revision counts and the audit chain
+  were verified between runs.
+- Scale harness on Windows x86_64 (56 logical CPUs, 63 GiB RAM): 1K search
+  p50 2.0 ms / p95 4.4 ms / Recall@10 0.90 / 14.4 MiB; 10K p50 13.7 ms /
+  p95 23.4 ms / Recall@10 0.95 / 17.2 MiB; 100K p50 99.0 ms / p95 205.8 ms /
+  Recall@10 0.95 / 459 MB database. No 1M run was requested. An earlier 100K
+  run measured p50 93.6 ms / p95 190.2 ms, so run-to-run variance is material
+  and no single-run improvement is claimed.
+- Multilingual E5 real-model validation: **BLOCKED**, no multilingual E5 GGUF is
+  installed. No fake multilingual result is reported.
+- `chrono` remains unmaintained per RUSTSEC-2026-0543; it has no patched
+  release. Its limited date parsing/formatting use and migration options are
+  documented in KNOWN_LIMITATIONS.
+- Installer validation (21 checks): the MSI and NSIS artifacts built locally,
+  Windows Installer extracted the MSI payload into a path with spaces, and the
+  extracted desktop launched and closed normally. Full fresh-install,
+  uninstall and upgrade E2E are **BLOCKED** on the shared profile (3 blocked,
+  2 not tested); see docs/V050_READINESS.md. A fresh desktop launch created a
+  plaintext vault (1 failed security check), recorded as an open gap.
+
 ## [0.4.16] - 2026-12-23
 
 Internal development milestone: entity-aware retrieval, explainable hit

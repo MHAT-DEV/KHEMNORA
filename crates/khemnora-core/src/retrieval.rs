@@ -30,8 +30,9 @@ const MAX_QUERY_ALIAS_SCAN: usize = 20_000;
 const MAX_ENTITY_MATCHES: usize = 32;
 /// Weight of the entity/alias channel in reciprocal-rank fusion. A named
 /// entity match is strong evidence, but it must not outrank a direct lexical
-/// or dense hit by itself.
-const ENTITY_CHANNEL_WEIGHT: f64 = 0.8;
+/// or dense hit by itself. It stays below the lexical weight (0.6); a
+/// controlled test pins that ordering instead of relying on the comment.
+const ENTITY_CHANNEL_WEIGHT: f64 = 0.5;
 /// Metadata-filter predicate over `memories m`, with positional parameters
 /// starting at `start`.
 ///

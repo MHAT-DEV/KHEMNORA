@@ -243,10 +243,11 @@ both files is required.
 
 - Encryption, MCP authentication and audit protection do not defend against a
   compromised OS session or malware running as the user.
-- Neural embeddings are not implemented. The ANN index is IVF-Flat and has not
-  yet beaten the bounded exact path at the measured sizes; retrieval quality
-  and latency limits are documented in `KNOWN_LIMITATIONS.md` and
-  `PHASE10.md`.
+- Neural embeddings are optional and require an installed compatible GGUF
+  model; multilingual E5 quality is not validated here. The ANN index is
+  IVF-Flat and has not yet beaten the bounded exact path at the measured sizes;
+  retrieval quality and latency limits are documented in
+  `KNOWN_LIMITATIONS.md` and `PHASE10.md`.
 - Prompt-injection defense reduces risk; it cannot prove a model will never be
   swayed by hostile data.
 - The heuristic tokenizer is an estimate.

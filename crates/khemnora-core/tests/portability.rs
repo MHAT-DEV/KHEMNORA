@@ -286,3 +286,143 @@ fn invalid_headers_and_records_are_rejected_before_writing() {
     assert!(partial.skipped_total >= 1);
     assert_eq!(partial.imported_memories, 1);
 }
+
+#[test]
+fn malformed_references_and_revisions_abort_then_report_in_partial_mode() {
+    let source = seeded_store();
+    let mut export = source.export_memories(false).expect("export");
+    let record = export
+        .memories
+        .iter_mut()
+        .find(|record| !record.sources.is_empty() && !record.revisions.is_empty())
+        .expect("record with provenance");
+    record.sources[0].document_id = Some("missing-document".to_string());
+    record.revisions[0].memory_id = "another-memory".to_string();
+
+    let mut target = setup();
+    let refused = target
+        .import_memories(&export, &ImportOptions::default(), "test")
+        .expect_err("malformed record must abort strict import");
+    assert!(refused.to_string().contains("invalid record"), "{refused}");
+    assert!(target
+        .list_memories(&Default::default())
+        .unwrap()
+        .is_empty());
+
+    let partial = target
+        .import_memories(
+            &export,
+            &ImportOptions {
+                dry_run: false,
+                skip_invalid: true,
+            },
+            "test",
+        )
+        .expect("partial import reports instead of writing the bad record");
+    assert!(partial
+        .skipped
+        .iter()
+        .any(|skip| skip.reason.contains("belongs to another memory")));
+    assert_eq!(partial.imported_memories, 1);
+}
+
+#[test]
+fn missing_link_endpoints_are_reported_and_never_inserted() {
+    let source = seeded_store();
+    let mut export = source.export_memories(false).expect("export");
+    let record = export
+        .memories
+        .iter_mut()
+        .find(|record| !record.links.is_empty())
+        .expect("linked record");
+    let memory_id = record.memory.id.clone();
+    record
+        .links
+        .push(khemnora_core::portability::ExportedMemoryLink {
+            from_memory_id: memory_id.clone(),
+            to_memory_id: "missing-memory".to_string(),
+            link_type: "related".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        });
+
+    let mut target = setup();
+    let report = target
+        .import_memories(&export, &ImportOptions::default(), "test")
+        .expect("import keeps the valid records");
+    assert!(report
+        .skipped
+        .iter()
+        .any(|skip| skip.reason.contains("endpoint is not in the vault")));
+    assert_eq!(
+        target
+            .memory_links(&memory_id)
+            .expect("links")
+            .into_iter()
+            .filter(|link| link.to_memory_id == "missing-memory")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn path_like_ids_are_opaque_database_keys_not_filesystem_paths() {
+    let source = seeded_store();
+    let mut export = source.export_memories(false).expect("export");
+    let document_id = "../../outside-document".to_string();
+    export.documents[0].id = document_id.clone();
+    for record in &mut export.memories {
+        for source_link in &mut record.sources {
+            if source_link.document_id.is_some() {
+                source_link.document_id = Some(document_id.clone());
+            }
+        }
+    }
+    let entity_id = "../outside-entity".to_string();
+    let record = export
+        .memories
+        .iter_mut()
+        .find(|record| !record.entities.is_empty())
+        .expect("entity link");
+    record.entities[0].entity_id = entity_id.clone();
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let vault_path = dir.path().join("vault").join("khemnora.db");
+    let mut target = Store::open(&vault_path).expect("open target");
+    target.migrate().expect("migrate");
+    target
+        .import_memories(&export, &ImportOptions::default(), "test")
+        .expect("import path-like ids as data");
+
+    assert!(target
+        .get_document(&document_id)
+        .expect("read document")
+        .is_some());
+    assert!(target
+        .get_entity(&entity_id)
+        .expect("read entity")
+        .is_some());
+    assert!(!dir.path().join("outside-document").exists());
+    assert!(!dir.path().join("outside-entity").exists());
+    assert!(!dir.path().join("..").join("outside-entity").exists());
+}
+
+#[test]
+fn repeated_export_is_record_deterministic_and_reimport_is_idempotent() {
+    let source = seeded_store();
+    let first = source.export_memories(false).expect("first export");
+    let second = source.export_memories(false).expect("second export");
+    assert_eq!(first.documents, second.documents);
+    assert_eq!(first.memories, second.memories);
+
+    let mut target = setup();
+    let one = target
+        .import_memories(&first, &ImportOptions::default(), "test")
+        .expect("first import");
+    let two = target
+        .import_memories(&second, &ImportOptions::default(), "test")
+        .expect("second import");
+    assert_eq!(one.imported_memories, 2);
+    assert_eq!(two.imported_memories, 0);
+    assert_eq!(two.duplicate_memories, 2);
+    assert_eq!(target.list_memories(&Default::default()).unwrap().len(), 2);
+}

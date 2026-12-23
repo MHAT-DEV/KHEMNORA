@@ -87,14 +87,16 @@ where only the user can read it.
 
 ## 6. Distribution integrity
 
-- The 0.2.1 Windows installers are **not Authenticode-signed**; SmartScreen may
-  warn.
+- The locally built 0.4.17 Windows installers are **not Authenticode-signed**
+  with a publicly trusted certificate; SmartScreen may warn. The updater public
+  key is configured, but no signed updater artifact was produced because the
+  private signing key is absent from this environment.
 - Updater artifacts use minisign (Ed25519) signatures. The matching private key
   is held outside the repository.
 - SHA-256 checksums are published with release assets. Verify them before
   running an installer.
-- No 0.2.1 release or updater manifest has been published. See
-  `RELEASE_ARTIFACT_MANIFEST.md`.
+- No 0.4.17 tag, release, updater manifest or public installer has been
+  published. See [`docs/V050_READINESS.md`](docs/V050_READINESS.md).
 
 ## 7. Dependency and supply-chain status
 
@@ -105,15 +107,14 @@ where only the user can read it.
   RCE gadgets). These packages are not shipped in the desktop bundle. Upgrading
   them requires a major Vite/Vitest upgrade and is a follow-up, not a 0.2.1
   runtime blocker. It is recorded rather than silently waived.
-- Rust advisories (`cargo audit`, advisory database of 2026-12-21, 513 crate
-  dependencies): one medium finding, `RUSTSEC-2026-0459` in `libsqlite3-sys`
-  0.30.1 (SQLite CVE-2026-119375, uninitialized page-cache memory with a
-  mismatched sibling WAL). **Assessed as not applicable to the shipped binary:**
-  the vulnerable code is libsqlite3-sys's *bundled* SQLite, which is not
-  compiled here. The workspace links SQLite3 Multiple Ciphers 2.8.0 based on
-  SQLite 3.54.1 (`sqlite3mc-src 208`), above the patched 3.54.0. `chrono 0.4.46`
-  is also flagged as unmaintained (warning, not a vulnerability). The advisory
-  remains visible to scanners until rusqlite is upgraded.
+- Rust advisories (`cargo audit`, advisory database of 2026-12-23): the
+  `RUSTSEC-2026-0459` finding in `libsqlite3-sys` is cleared by the upgrade to
+  `rusqlite 0.44` / `libsqlite3-sys 0.41`. `chrono 0.4.46` remains flagged as
+  unmaintained (`RUSTSEC-2026-0543`, warning only; no fixed release). The
+  workspace links SQLite3 Multiple Ciphers 2.8.0 based on SQLite 3.54.1
+  (`sqlite3mc-src 208`) for its actual SQL execution, and a runtime test asserts
+  the linked SQLite is at least 3.54.0, the CVE fix. This is dependency
+  evidence, not a formal security certification.
 - Licenses: the workspace declares MIT. `cargo metadata` shows every dependency
   declares a license; the set is permissive (MIT, Apache-2.0, BSD, ISC, Zlib,
   Unicode, MPL-2.0). Two `r-efi` packages offer LGPL-2.1-or-later as one option

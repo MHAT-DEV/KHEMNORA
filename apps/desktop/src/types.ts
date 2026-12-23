@@ -1445,6 +1445,165 @@ export interface EntityCluster {
   memory_count: number;
 }
 
+// --------------------------------------------------------- claims & merges
+
+export type ClaimStatus = "asserted" | "superseded" | "retracted" | "rejected";
+
+/** One stored subject-predicate-object assertion, serialized by core. */
+export interface Claim {
+  id: string;
+  memory_id: string | null;
+  subject_entity_id: string | null;
+  subject_text: string;
+  predicate: string;
+  object_text: string;
+  object_entity_id: string | null;
+  object_number: number | null;
+  object_unit: string | null;
+  polarity: number;
+  scope: unknown;
+  valid: { from: string | null; to: string | null };
+  tx_from: string;
+  tx_to: string | null;
+  confidence: number | null;
+  confidence_basis: unknown;
+  status: ClaimStatus;
+  superseded_by: string | null;
+  content_key: string;
+  created_at: string;
+  updated_at: string;
+  metadata: unknown;
+}
+
+export interface ClaimEvidence {
+  id: number;
+  claim_id: string;
+  memory_source_id: number | null;
+  document_id: string | null;
+  locator: string | null;
+  quote: string | null;
+  source_reliability: number | null;
+  reliability_basis: string;
+  created_at: string;
+}
+
+export interface ClaimConfidence {
+  value: number | null;
+  reasons: string[];
+  unknowns: string[];
+}
+
+export type KnowledgeRelationKind =
+  | "duplicate"
+  | "normalized_duplicate"
+  | "near_duplicate"
+  | "contradicts"
+  | "supersedes"
+  | "temporally_distinct"
+  | "related"
+  | "uncertain";
+
+export type TemporalRelation =
+  | "before"
+  | "after"
+  | "overlaps"
+  | "contains"
+  | "contained_by"
+  | "equal"
+  | "uncertain";
+
+/** One claim pair classified by the shared integrity classifier. */
+export interface ClaimRelationCandidate {
+  left: Claim;
+  right: Claim;
+  relation: KnowledgeRelationKind;
+  score: number;
+  reasons: string[];
+  valid_relation: TemporalRelation;
+  scope_compatible: boolean;
+  unit_compatible: boolean;
+  polarity_compatible: boolean;
+  object_compatible: boolean;
+}
+
+export interface EntityAliasRecord {
+  alias: string;
+  normalized: string;
+  kind: string;
+  language: string | null;
+  confidence: number;
+  source_memory_id: string | null;
+  created_at: string | null;
+}
+
+export type EntityMatchKind = "exact_name" | "exact_alias" | "token_overlap";
+
+export interface EntityCandidate {
+  entity: Entity;
+  score: number;
+  match_kind: EntityMatchKind;
+  reasons: string[];
+}
+
+export type ConsolidationKind = "memory_merge" | "entity_merge" | "claim_supersede";
+export type ConsolidationProposalStatus =
+  | "proposed"
+  | "approved"
+  | "rejected"
+  | "applied"
+  | "reverted"
+  | "failed";
+
+export interface ConsolidationPreview {
+  kind: ConsolidationKind;
+  target_id: string;
+  member_ids: string[];
+  effects: string[];
+  preserved: string[];
+  conflicts: string[];
+  reversible: boolean;
+}
+
+export interface ConsolidationProposal {
+  id: string;
+  kind: ConsolidationKind;
+  target_kind: string;
+  target_id: string;
+  member_ids: string[];
+  rationale: string | null;
+  preview: ConsolidationPreview;
+  status: ConsolidationProposalStatus;
+  requested_by: string;
+  created_at: string;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  applied_at: string | null;
+  reverted_at: string | null;
+}
+
+export interface EntityMergeRecord {
+  history_id: string;
+  proposal_id: string | null;
+  source_id: string;
+  target_id: string;
+  applied_at: string;
+  reverted_at: string | null;
+  actor: string;
+  note: string | null;
+}
+
+export interface EntityMergeOutcome {
+  proposal: ConsolidationProposal;
+  history_id: string;
+  source_id: string;
+  target_id: string;
+  aliases_moved: number;
+  memory_links_moved: number;
+  relationships_moved: number;
+  relationships_deduplicated: number;
+  claims_repointed: number;
+}
+
 export interface CognitiveClaim {
   id: string;
   memory_id: string | null;

@@ -230,6 +230,15 @@ hashing-only build for constrained platforms.
 
 - Nomic v1.5 is English-first; Thai semantic quality is limited. Use a
   multilingual GGUF model for Thai meaning-based search.
+- Multilingual E5 real-model validation is **BLOCKED** on this machine: no
+  multilingual E5 GGUF is installed. The capability panel reports architecture,
+  dimensions, prefixes and a multilingual heuristic, but that is metadata, not
+  measured cross-language quality. Do not treat a hashing or nomic run as an E5
+  result.
+- Embedding vectors are stored per model id. Switching models keeps the old
+  rows and indexes the active model separately; prune is explicit. A model with
+  different dimensions cannot reuse stored vectors, and a rebuild is required
+  before relying on the new model.
 - Quantized weights (Q4_K_M here) trade a little quality for size.
 - One context per process; inference calls are serialized. Parallel searches
   queue behind one another.

@@ -80,16 +80,19 @@ for existing installations. Keep a protected copy.
 
 ## One-time GitHub setup
 
-1. The signing key is configured as the repository secret
-   `TAURI_SIGNING_PRIVATE_KEY` (verified 2026-12-20). Never print or commit its
-   value. From the machine holding it, the secret can be replaced with:
+1. The repository secret `TAURI_SIGNING_PRIVATE_KEY` must hold the updater
+   private key. **Status 2026-12-23: not available in this environment**, so no
+   updater artifact was produced for 0.4.17 and the release workflow would stop
+   at its "Require updater signing key" step. Never print or commit the value.
+   When an authorized operator has the key, configure it with:
 
    ```powershell
    gh secret set TAURI_SIGNING_PRIVATE_KEY --repo MHAT-DEV/KHEMNORA < "$env:USERPROFILE\.khemnora-updater\khemnora.key"
    ```
 
-   The key has an empty password, so `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` is not
-   required. If the key is regenerated with a password, add that secret too.
+   If the key has a password, also set
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Do not regenerate a production key
+   just to make a local build produce signatures.
 
 2. Confirm the public key in `tauri.conf.json` matches the private key:
 
@@ -100,30 +103,52 @@ for existing installations. Keep a protected copy.
 3. Repository Actions must be allowed to create releases (`contents: write` is
    declared in the workflow).
 
+## Signing readiness checklist
+
+- Expected secrets: `TAURI_SIGNING_PRIVATE_KEY`, and
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` only when the key is password-protected.
+- Workflow references: `.github/workflows/release.yml` requires the key before
+  building and passes both secrets to `tauri-action`; `scripts/package-windows.ps1`
+  disables updater artifacts when the key is absent.
+- Public key: `plugins.updater.pubkey` in `tauri.conf.json`; the private key
+  must correspond to it.
+- Endpoint: `plugins.updater.endpoints` points at the GitHub `latest.json`
+  release asset.
+- Verification: `apps/desktop/src-tauri/tests/updater_signature.rs` and
+  `updater_download.rs` prove valid, tampered, truncated, missing and
+  wrong-version payloads are handled without bypass.
+- External configuration still required: repository secret, a publicly trusted
+  code-signing certificate if SmartScreen trust is required, and a reachable
+  RFC 3161 timestamp authority.
+- Secret handling: keys are read from the environment, never printed, logged,
+  committed or embedded in the application; only the public key ships.
+
 ## Release process
 
 1. Bump the version in all of:
    - `Cargo.toml` (`[workspace.package] version`)
    - `apps/desktop/src-tauri/Cargo.toml`
    - `apps/desktop/src-tauri/tauri.conf.json`
-   - `apps/desktop/package.json`
+   - `apps/desktop/package.json` and its `package-lock.json`
    - `CHANGELOG.md` (new `## [x.y.z]` section; the workflow fails without it)
-   A test fails if these drift: the updater health report compares the running
-   `CARGO_PKG_VERSION` with the release version.
+   A test fails if these drift, and the release workflow now checks
+   `tauri.conf.json`, `package.json` and the workspace `Cargo.toml` against the
+   tag before building.
 2. Run the local verification:
    `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
    `cargo fmt --all -- --check`, `npm test`, `npm run build`.
 3. Commit, then tag and push:
 
    ```powershell
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 
 4. `.github/workflows/release.yml` rejects a tag that does not match
-   `tauri.conf.json`, runs the Rust tests, builds NSIS and MSI bundles with
-   updater artifacts, and publishes the GitHub Release with `latest.json` and
-   the `.sig` files.
+   `tauri.conf.json`, `package.json` or the workspace `Cargo.toml`, runs
+   formatting, Clippy, frontend tests and Rust tests, builds NSIS and MSI
+   bundles with updater artifacts (when the signing key is configured), and
+   publishes the GitHub Release with `latest.json` and the `.sig` files.
 5. Verify the release page: correct prerelease flag, notes, installers, updater
    manifest and signatures.
 

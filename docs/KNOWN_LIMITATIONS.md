@@ -1,14 +1,19 @@
-# KHEMNORA 0.4.6 - Known Limitations
+# KHEMNORA 0.4.17 - Known Limitations
 
-Honest limits of the 0.4.6 development milestone (schema version 12, an
-additive migration from 11), observed or documented in this repository as of
-2026-12-22. The desktop
+Honest limits of the 0.4.17 development milestone (schema version 13, unchanged
+from 0.4.16), observed or documented in this repository as of 2026-12-23.
+Sections below keep their original version headings as a record. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
 
-- New vaults are encrypted, but **existing plaintext vaults stay plaintext**
-  until `khem vault encrypt --yes` is run. Migration is explicit, not automatic.
+- New vaults created by `khem init` are encrypted, but **existing plaintext
+  vaults stay plaintext** until `khem vault encrypt --yes` is run. Migration is
+  explicit, not automatic.
+- **Open 0.4.17 security gap:** if the Desktop starts with no vault at all, it
+  creates a plaintext database. Use `khem init` first when encryption is
+  required. A first-run encrypted-vault/recovery-key flow is a v0.5.0 blocker;
+  see [`V050_READINESS.md`](V050_READINESS.md).
 - Encryption is SQLCipher-compatible SQLite through SQLite3 Multiple Ciphers.
   The C cryptography is upstream code that KHEMNORA has **not independently
   audited**.
@@ -720,11 +725,16 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   carry claims, consolidation history, cognitive/working state or the audit
   chain; use a vault backup for a complete copy. Import is additive and bounded
   to 100,000 memories and 64 MB, and it re-embeds/reindexes the imported rows.
-- `cargo audit` reports RUSTSEC-2026-0459 for the transitive
-  `libsqlite3-sys 0.30.1` (via `rusqlite 0.32.1`) and an unmaintained-crate
-  warning for `chrono 0.4.46`. KHEMNORA's runtime SQLite is the
+- `cargo audit` reports only the unmaintained-crate warning for
+  `chrono 0.4.46` (RUSTSEC-2026-0543); no fixed release exists. Its uses here are
+  RFC 3339 parsing/formatting and timestamps, not untrusted calendar arithmetic.
+  Migrating to `jiff` or `time` is a tracked follow-up, not a 0.4.17 release
+  blocker. RUSTSEC-2026-0459 was resolved by upgrading to `rusqlite 0.44` /
+  `libsqlite3-sys 0.41`; KHEMNORA's runtime SQLite remains the
   `sqlite3mc-src 2.8.0` amalgamation (SQLite 3.54.1) compiled by
-  `khemnora-sqlite`, not the bundled build of `libsqlite3-sys`; whether the
-  advisory applies to 3.54.1 was not verified here. A `rusqlite` upgrade is the
-  follow-up fix and was not made in this milestone. No advisory is claimed
-  resolved.
+  `khemnora-sqlite`, and a runtime test pins the linked version above the
+  3.54.0 CVE fix.
+- Multilingual E5 model validation is **BLOCKED** on this machine: no
+  multilingual E5 GGUF is installed. Capability detection, prefixes and the
+  Thai/English benchmark fixture exist, but no cross-language E5 quality number
+  is claimed. Hashing and nomic embeddings are not substitutes for that test.

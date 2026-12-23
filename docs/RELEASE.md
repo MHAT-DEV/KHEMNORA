@@ -1,8 +1,9 @@
 # KHEMNORA 0.2.0 - Release
 
-> Historical release record for 0.2.0. The current 0.2.1 candidate status is in
-> [`RELEASE_READINESS_REPORT.md`](../RELEASE_READINESS_REPORT.md) and
-> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md).
+> Historical release record for 0.2.0. The current 0.4.17 status is in
+> [`V050_READINESS.md`](V050_READINESS.md) and
+> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md). No 0.4.17
+> release has been published.
 
 Release notes and verification record for KHEMNORA 0.2.0, the first stable
 release of the 0.2 series. Database schema version: **7**.

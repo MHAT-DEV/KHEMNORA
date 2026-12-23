@@ -618,6 +618,36 @@ fn restore_replaces_vault_and_preserves_previous_one() {
 }
 
 #[test]
+fn restore_into_a_fresh_vault_preserves_data_and_audit_chain() {
+    let dir = TempDir::new().expect("tempdir");
+    let (source_vault, restored_id) = vault_with_memory(&dir, "source", "audit survives restore");
+    let source = Store::open(&source_vault).expect("open source");
+    let source_stats = source.stats().expect("source stats");
+    let backup_path = dir.path().join("fresh-restore.db");
+    source.backup(&backup_path).expect("backup source");
+    drop(source);
+
+    // No database exists at the destination: this is a fresh-vault restore,
+    // not a replacement, so there is nothing to preserve.
+    let fresh = dir.path().join("fresh").join("khemnora.db");
+    let outcome = backup::restore_database(&fresh, &backup_path).expect("restore fresh");
+    assert!(outcome.preserved.is_none());
+    assert_eq!(
+        outcome.schema_version,
+        khemnora_core::migrations::latest_version()
+    );
+
+    let restored = Store::open(&fresh).expect("open restored");
+    assert!(restored.get_memory(&restored_id).unwrap().is_some());
+    assert_eq!(
+        restored.stats().unwrap().memories_total,
+        source_stats.memories_total
+    );
+    let audit = restored.verify_audit(None, None).expect("verify audit");
+    assert!(audit.ok, "{audit:?}");
+}
+
+#[test]
 fn restore_rejects_bad_backup_without_touching_vault() {
     let dir = TempDir::new().expect("tempdir");
     let (target_vault, previous_id) = vault_with_memory(&dir, "target", "must survive");

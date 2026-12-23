@@ -20,7 +20,7 @@ metal = ["neural", "llama-cpp-2/metal"]
 llama-cpp-2 = { version = "0.1.161", optional = true }
 # The native library is supplied by khemnora-sqlite (SQLite3 Multiple Ciphers),
 # not by libsqlite3-sys's plain bundled build.
-rusqlite = { version = "0.32", default-features = false, features = ["backup"] }
+rusqlite = { version = "0.44", default-features = false, features = ["backup", "cache"] }
 khemnora-sqlite = { path = "../khemnora-sqlite" }
 aes-gcm = "0.10"
 getrandom = "0.2"

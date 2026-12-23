@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use khemnora_core::{auth, Capability};
+use khemnora_core::{auth, Capability, MemoryKind, NewClaim, NewEntity, NewMemory};
 use khemnora_desktop_lib::{cli, diagnostics, mcp, vault::VaultState};
 
 const ACTOR: &str = "test";
@@ -176,4 +176,140 @@ fn system_health_is_actionable_without_a_vault() {
             && check.summary.contains("No vault is open")
     }));
     assert!(report.vault.is_none());
+}
+
+#[test]
+fn claim_history_undo_is_confirmed_and_keeps_both_versions() {
+    let (_temp, mut vault) = open_vault();
+    let memory = vault
+        .store
+        .create_memory(
+            &NewMemory::new(MemoryKind::Semantic, "Acme headquarters note"),
+            ACTOR,
+        )
+        .expect("memory");
+    let old = vault
+        .store
+        .add_claim(
+            &NewClaim::new("Acme", "headquarters", "Bangkok").with_memory(memory.id.clone()),
+            ACTOR,
+        )
+        .expect("old claim");
+    let new = vault
+        .store
+        .add_claim(
+            &NewClaim::new("Acme", "headquarters", "Chiang Mai").with_memory(memory.id.clone()),
+            ACTOR,
+        )
+        .expect("new claim");
+    vault
+        .store
+        .supersede_claim(&old.id, &new.id, Some("corrected address"), ACTOR)
+        .expect("supersede");
+
+    let history = vault.claim_history(&old.id).expect("history");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].id, old.id);
+    assert_eq!(history[1].id, new.id);
+    let explanation = vault
+        .explain_claim_pair(&old.id, &new.id)
+        .expect("pair explanation");
+    assert_eq!(explanation.left.id, old.id);
+    assert_eq!(explanation.right.id, new.id);
+
+    let refused = vault
+        .undo_claim_supersession(&old.id, None, false)
+        .expect_err("unconfirmed undo must fail");
+    assert!(refused.to_string().contains("confirm: true"));
+
+    let undone = vault
+        .undo_claim_supersession(&old.id, Some("reviewed undo".to_string()), true)
+        .expect("confirmed undo");
+    assert_eq!(undone.status, khemnora_core::ClaimStatus::Asserted);
+    assert!(undone.superseded_by.is_none());
+    // Nothing was deleted: both claim rows remain in the history.
+    assert_eq!(
+        vault.claim_history(&old.id).expect("history after").len(),
+        2
+    );
+}
+
+#[test]
+fn entity_merge_review_applies_and_reverts_only_with_confirmation() {
+    let (_temp, mut vault) = open_vault();
+    let source = vault
+        .store
+        .create_entity(&NewEntity::new("Acme Corp", "organization"), ACTOR)
+        .expect("source");
+    let target = vault
+        .store
+        .create_entity(&NewEntity::new("Acme", "organization"), ACTOR)
+        .expect("target");
+    vault
+        .add_entity_alias(&source.id, "ACME Corporation", "alias", None, 1.0, None)
+        .expect("alias");
+    let refused = vault
+        .remove_entity_alias(&source.id, "ACME Corporation", false)
+        .expect_err("unconfirmed alias removal must fail");
+    assert!(refused.to_string().contains("confirm: true"));
+
+    let candidates = vault
+        .resolve_entity_candidates("Acme Corp", Some("organization".to_string()), 10)
+        .expect("candidates");
+    assert!(candidates.iter().any(|row| row.entity.id == target.id));
+
+    let preview = vault
+        .preview_entity_merge(&source.id, &target.id)
+        .expect("preview");
+    assert!(preview.reversible, "{preview:?}");
+    assert!(preview.conflicts.is_empty(), "{preview:?}");
+
+    let proposal = vault
+        .propose_entity_merge(&source.id, &target.id, "same organization")
+        .expect("proposal");
+    assert_eq!(proposal.status, khemnora_core::ProposalStatus::Proposed);
+    let approved = vault
+        .review_entity_merge(&proposal.id, true)
+        .expect("approve");
+    assert_eq!(approved.status, khemnora_core::ProposalStatus::Approved);
+
+    let refused = vault
+        .apply_entity_merge(&proposal.id, false)
+        .expect_err("unconfirmed apply must fail");
+    assert!(refused.to_string().contains("confirm: true"));
+    let applied = vault.apply_entity_merge(&proposal.id, true).expect("apply");
+    assert_eq!(applied.source_id, source.id);
+    assert_eq!(applied.target_id, target.id);
+    assert_eq!(
+        vault
+            .store
+            .entity_redirect_target(&source.id)
+            .expect("redirect"),
+        Some(target.id.clone())
+    );
+    assert_eq!(
+        vault
+            .entity_merge_history(&source.id)
+            .expect("history")
+            .len(),
+        1
+    );
+
+    let refused = vault
+        .revert_entity_merge(&proposal.id, false)
+        .expect_err("unconfirmed revert must fail");
+    assert!(refused.to_string().contains("confirm: true"));
+    vault
+        .revert_entity_merge(&proposal.id, true)
+        .expect("revert");
+    assert!(vault
+        .store
+        .entity_redirect_target(&source.id)
+        .expect("redirect after revert")
+        .is_none());
+    assert!(vault
+        .entity_aliases(&source.id)
+        .expect("aliases")
+        .iter()
+        .any(|row| row.alias == "ACME Corporation"));
 }

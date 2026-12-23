@@ -273,8 +273,8 @@ short explanation and an actionable next step where one exists.
 
 ## Knowledge Explorer and supersession undo
 
-The Knowledge area's Explorer is read-only. Entity clusters list how many
-active memories each entity connects. Selecting one shows its memories and
+The Knowledge area's **Explore** tab is read-only. Entity clusters list how
+many active memories each entity connects. Selecting one shows its memories and
 related entities, with paging for the memory list. Inspecting a memory loads
 related knowledge with the same bounded scan shown in the Quality tab: the
 report states how many memories were scanned, how many the vault holds and how
@@ -282,6 +282,23 @@ many were omitted. **Why connected** runs a bounded memory-to-memory search and
 prints every step with the stored edge that reached it (memory-entity link,
 entity relationship with direction and confidence, or memory link). **Open**
 navigates back to the original memory record.
+
+The **Claims** tab browses stored assertions with a status filter. Selecting a
+claim shows its supersession chain, the previous and current versions, pair
+classification (relation, temporal relation, scope/unit/polarity/object
+compatibility and reasons), attached evidence and confidence. **Undo
+supersession** is available only for a superseded claim with a recorded
+replacement; it asks for confirmation and an optional reason. The backend
+refuses an invalid or already-reversed undo, and the old claim is never
+deleted.
+
+The **Entity review** tab lists entities and their aliases. It can add an alias,
+remove one after confirmation, and show alias-aware identity candidates with
+their match kind and reasons. **Preview merge** shows the exact effects,
+preserved state and conflicts before any proposal exists. A merge follows
+propose → approve → apply; apply and revert both require a second confirmation.
+Different entity types are refused, and revert restores the recorded snapshot
+only when the target has not changed.
 
 The Quality tab keeps a supersession decision after **Mark superseded**. The
 **Undo supersession** action opens a confirmation dialog; only after confirming

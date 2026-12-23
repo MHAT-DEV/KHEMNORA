@@ -16,11 +16,14 @@ use khemnora_core::organization::{
     CollectionPatch, MembershipView, SavedView, Space, SpaceDeletion, SpacePatch, TagUsage,
 };
 use khemnora_core::{
-    AssembledContext, AuditEntry, Config, ContextProfile, ContextRequest, Document, Embedder,
-    EmbeddingCapability, EmbeddingPlan, EmbeddingStatus, Entity, GraphNeighborhood, HandoffPackage,
+    AssembledContext, AuditEntry, Claim, ClaimConfidence, ClaimEvidence, ClaimRelationCandidate,
+    Config, ConsolidationPreview, ConsolidationProposal, ContextProfile, ContextRequest, Document,
+    Embedder, EmbeddingCapability, EmbeddingPlan, EmbeddingStatus, Entity, EntityAliasRecord,
+    EntityCandidate, EntityMergeOutcome, EntityMergeRecord, GraphNeighborhood, HandoffPackage,
     HandoffRequest, HeuristicTokenizer, IndexReport, KhemnoraError, LoadedEmbedder, Memory,
     MemoryFilter, MemoryKind, MemoryPatch, MemoryRevision, MemorySource, NewDocument, NewMemory,
-    Relationship, RetrievalQuery, RetrievalResult, SearchMode, Stats, Store, VerificationStatus,
+    ProposalStatus, Relationship, RetrievalQuery, RetrievalResult, SearchMode, Stats, Store,
+    VerificationStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -715,6 +718,179 @@ impl VaultState {
 
     pub fn delete_relationship(&mut self, id: &str) -> Result<bool, KhemnoraError> {
         self.store.delete_relationship(id, DESKTOP_ACTOR)
+    }
+
+    // ------------------------------------------------------ claims & merges
+
+    /// Claims for the history browser. `status` is an optional lifecycle name.
+    pub fn list_claims(
+        &self,
+        status: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<Claim>, KhemnoraError> {
+        let status = status.as_deref().map(str::parse).transpose()?;
+        self.store.list_claims(status, limit)
+    }
+
+    pub fn claim_history(&self, id: &str) -> Result<Vec<Claim>, KhemnoraError> {
+        self.store.claim_history(id)
+    }
+
+    pub fn explain_claim_pair(
+        &self,
+        left_id: &str,
+        right_id: &str,
+    ) -> Result<ClaimRelationCandidate, KhemnoraError> {
+        self.store.explain_claim_pair(left_id, right_id)
+    }
+
+    pub fn claim_evidence(&self, claim_id: &str) -> Result<Vec<ClaimEvidence>, KhemnoraError> {
+        self.store.claim_evidence(claim_id)
+    }
+
+    pub fn explain_claim_confidence(
+        &self,
+        claim_id: &str,
+    ) -> Result<ClaimConfidence, KhemnoraError> {
+        self.store.explain_claim_confidence(claim_id)
+    }
+
+    /// Reopen a superseded claim. The previous closure stays in the audit log.
+    pub fn undo_claim_supersession(
+        &mut self,
+        id: &str,
+        note: Option<String>,
+        confirm: bool,
+    ) -> Result<Claim, KhemnoraError> {
+        if !confirm {
+            return Err(KhemnoraError::Invalid(
+                "undo_claim_supersession changes claim history: pass confirm: true".to_string(),
+            ));
+        }
+        self.store
+            .undo_claim_supersession(id, DESKTOP_ACTOR, note.as_deref())
+    }
+
+    pub fn entity_aliases(&self, entity_id: &str) -> Result<Vec<EntityAliasRecord>, KhemnoraError> {
+        self.store.entity_aliases_detailed(entity_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_entity_alias(
+        &mut self,
+        entity_id: &str,
+        alias: &str,
+        kind: &str,
+        language: Option<String>,
+        confidence: f64,
+        source_memory_id: Option<String>,
+    ) -> Result<bool, KhemnoraError> {
+        self.store.add_entity_alias(
+            entity_id,
+            alias,
+            kind,
+            language.as_deref(),
+            confidence,
+            source_memory_id.as_deref(),
+            DESKTOP_ACTOR,
+        )
+    }
+
+    pub fn remove_entity_alias(
+        &mut self,
+        entity_id: &str,
+        alias: &str,
+        confirm: bool,
+    ) -> Result<bool, KhemnoraError> {
+        if !confirm {
+            return Err(KhemnoraError::Invalid(
+                "remove_entity_alias deletes reviewed metadata: pass confirm: true".to_string(),
+            ));
+        }
+        self.store
+            .remove_entity_alias(entity_id, alias, DESKTOP_ACTOR)
+    }
+
+    pub fn resolve_entity_candidates(
+        &self,
+        name: &str,
+        entity_type: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<EntityCandidate>, KhemnoraError> {
+        self.store
+            .resolve_entity_candidates(name, entity_type.as_deref(), limit)
+    }
+
+    pub fn preview_entity_merge(
+        &self,
+        source_id: &str,
+        target_id: &str,
+    ) -> Result<ConsolidationPreview, KhemnoraError> {
+        self.store.preview_entity_merge(source_id, target_id)
+    }
+
+    /// Record a reviewed proposal. Nothing is merged until it is approved and
+    /// then explicitly applied.
+    pub fn propose_entity_merge(
+        &mut self,
+        source_id: &str,
+        target_id: &str,
+        rationale: &str,
+    ) -> Result<ConsolidationProposal, KhemnoraError> {
+        self.store
+            .propose_entity_merge(source_id, target_id, rationale, DESKTOP_ACTOR)
+    }
+
+    pub fn consolidation_proposals(
+        &self,
+        status: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<ConsolidationProposal>, KhemnoraError> {
+        let status: Option<ProposalStatus> = status.as_deref().map(str::parse).transpose()?;
+        self.store.list_consolidation_proposals(status, limit)
+    }
+
+    pub fn review_entity_merge(
+        &mut self,
+        proposal_id: &str,
+        approve: bool,
+    ) -> Result<ConsolidationProposal, KhemnoraError> {
+        self.store
+            .review_consolidation_proposal(proposal_id, approve, DESKTOP_ACTOR)
+    }
+
+    pub fn apply_entity_merge(
+        &mut self,
+        proposal_id: &str,
+        confirm: bool,
+    ) -> Result<EntityMergeOutcome, KhemnoraError> {
+        if !confirm {
+            return Err(KhemnoraError::Invalid(
+                "apply_entity_merge moves aliases, links and claims: pass confirm: true"
+                    .to_string(),
+            ));
+        }
+        self.store.apply_entity_merge(proposal_id, DESKTOP_ACTOR)
+    }
+
+    pub fn revert_entity_merge(
+        &mut self,
+        proposal_id: &str,
+        confirm: bool,
+    ) -> Result<EntityMergeOutcome, KhemnoraError> {
+        if !confirm {
+            return Err(KhemnoraError::Invalid(
+                "revert_entity_merge restores a recorded snapshot: pass confirm: true".to_string(),
+            ));
+        }
+        self.store.revert_entity_merge(proposal_id, DESKTOP_ACTOR)
+    }
+
+    pub fn entity_merge_history(
+        &self,
+        entity_id: &str,
+    ) -> Result<Vec<EntityMergeRecord>, KhemnoraError> {
+        self.store.entity_merge_history(entity_id)
     }
 
     // ------------------------------------------------------- audit & context

@@ -83,11 +83,7 @@ pub struct MemoryExport {
 impl MemoryExport {
     /// Parse and check the header before any record is touched.
     pub fn from_json(text: &str) -> Result<Self> {
-        if text.len() as u64 > MAX_IMPORT_BYTES {
-            return Err(KhemnoraError::Invalid(format!(
-                "import is larger than the {MAX_IMPORT_BYTES}-byte limit; use a vault backup"
-            )));
-        }
+        check_import_size(text.len() as u64)?;
         let export: MemoryExport = serde_json::from_str(text)
             .map_err(|error| KhemnoraError::Invalid(format!("invalid export JSON: {error}")))?;
         export.check_header()?;
@@ -107,14 +103,28 @@ impl MemoryExport {
                 self.version
             )));
         }
-        if self.memories.len() > MAX_PORTABILITY_MEMORIES {
-            return Err(KhemnoraError::Invalid(format!(
-                "export has {} memories, over the {MAX_PORTABILITY_MEMORIES} limit",
-                self.memories.len()
-            )));
-        }
-        Ok(())
+        check_memory_count(self.memories.len())
     }
+}
+
+/// Reject an oversized import before allocating or parsing its records.
+fn check_import_size(bytes: u64) -> Result<()> {
+    if bytes > MAX_IMPORT_BYTES {
+        return Err(KhemnoraError::Invalid(format!(
+            "import is larger than the {MAX_IMPORT_BYTES}-byte limit; use a vault backup"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject an excessive record count before cloning or writing any record.
+fn check_memory_count(count: usize) -> Result<()> {
+    if count > MAX_PORTABILITY_MEMORIES {
+        return Err(KhemnoraError::Invalid(format!(
+            "export has {count} memories, over the {MAX_PORTABILITY_MEMORIES} limit"
+        )));
+    }
+    Ok(())
 }
 
 /// One record that could not be imported, with a reason.
@@ -792,4 +802,23 @@ fn resolve_entity(conn: &Connection, link: &ExportedEntityLink) -> Result<String
         params![id, link.name, normalized, link.entity_type, now],
     )?;
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_size_and_record_count_limits_are_enforced_before_parsing() {
+        assert!(check_import_size(0).is_ok());
+        assert!(check_import_size(MAX_IMPORT_BYTES).is_ok());
+        let too_large = check_import_size(MAX_IMPORT_BYTES + 1).expect_err("oversized import");
+        assert!(too_large.to_string().contains("larger than"));
+
+        assert!(check_memory_count(0).is_ok());
+        assert!(check_memory_count(MAX_PORTABILITY_MEMORIES).is_ok());
+        let too_many =
+            check_memory_count(MAX_PORTABILITY_MEMORIES + 1).expect_err("excessive records");
+        assert!(too_many.to_string().contains("over the"));
+    }
 }

@@ -16,6 +16,32 @@ fn keyed(path: &std::path::Path, key_hex: &str) -> Connection {
     conn
 }
 
+/// `rusqlite::version()` asks the linked C library, so this is runtime
+/// evidence, not the version declared by a Rust dependency.
+#[test]
+fn linked_sqlite_is_new_enough_for_cve_2026_119375() {
+    fn parse(version: &str) -> (u32, u32, u32) {
+        let mut parts = version.split('.').map(|part| {
+            part.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .unwrap_or(0)
+        });
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    }
+
+    let version = rusqlite::version();
+    assert!(
+        parse(version) >= (3, 54, 0),
+        "linked SQLite {version} is older than the 3.54.0 fix for CVE-2026-119375"
+    );
+}
+
 #[test]
 fn rekey_converts_plaintext_to_encrypted_and_back() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -1,9 +1,14 @@
-//! Desktop bridge for knowledge-graph exploration.
+//! Desktop bridge for knowledge exploration, claim history and entity review.
 //!
-//! These commands are read-only: they return paths, clusters and isolated
-//! records. They never create or remove graph rows.
+//! Read commands never write. Mutating commands require an explicit
+//! `confirm: true` at the boundary and delegate the actual invariants to
+//! [`khemnora_core::Store`]; the desktop layer does not reimplement them.
 
-use khemnora_core::{EntityCluster, Memory, MemoryConnection};
+use khemnora_core::{
+    Claim, ClaimConfidence, ClaimEvidence, ClaimRelationCandidate, ConsolidationPreview,
+    ConsolidationProposal, EntityAliasRecord, EntityCandidate, EntityCluster, EntityMergeOutcome,
+    EntityMergeRecord, Memory, MemoryConnection,
+};
 use tauri::State;
 
 use crate::vault::AppState;
@@ -80,4 +85,174 @@ pub fn attribute_summary(
             &summary, &sources,
         ))
     })
+}
+
+// ------------------------------------------------------------------ claims
+
+#[tauri::command]
+pub fn list_claims(
+    vault: State<'_, AppState>,
+    status: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<Claim>, String> {
+    vault.with_vault(|state| state.list_claims(status, limit.unwrap_or(100)))
+}
+
+#[tauri::command]
+pub fn claim_history(vault: State<'_, AppState>, id: String) -> Result<Vec<Claim>, String> {
+    vault.with_vault(|state| state.claim_history(&id))
+}
+
+#[tauri::command]
+pub fn explain_claim_pair(
+    vault: State<'_, AppState>,
+    left_id: String,
+    right_id: String,
+) -> Result<ClaimRelationCandidate, String> {
+    vault.with_vault(|state| state.explain_claim_pair(&left_id, &right_id))
+}
+
+#[tauri::command]
+pub fn claim_evidence(
+    vault: State<'_, AppState>,
+    claim_id: String,
+) -> Result<Vec<ClaimEvidence>, String> {
+    vault.with_vault(|state| state.claim_evidence(&claim_id))
+}
+
+#[tauri::command]
+pub fn explain_claim_confidence(
+    vault: State<'_, AppState>,
+    claim_id: String,
+) -> Result<ClaimConfidence, String> {
+    vault.with_vault(|state| state.explain_claim_confidence(&claim_id))
+}
+
+/// Confirmed undo of one supersession. Nothing is deleted: the relation is
+/// rejected and the action stays in the audit log.
+#[tauri::command]
+pub fn undo_claim_supersession(
+    vault: State<'_, AppState>,
+    id: String,
+    note: Option<String>,
+    confirm: bool,
+) -> Result<Claim, String> {
+    vault.with_vault(|state| state.undo_claim_supersession(&id, note, confirm))
+}
+
+// ------------------------------------------------------------ entity review
+
+#[tauri::command]
+pub fn entity_aliases(
+    vault: State<'_, AppState>,
+    entity_id: String,
+) -> Result<Vec<EntityAliasRecord>, String> {
+    vault.with_vault(|state| state.entity_aliases(&entity_id))
+}
+
+#[tauri::command]
+pub fn add_entity_alias(
+    vault: State<'_, AppState>,
+    entity_id: String,
+    alias: String,
+    kind: Option<String>,
+    language: Option<String>,
+    confidence: Option<f64>,
+    source_memory_id: Option<String>,
+) -> Result<bool, String> {
+    vault.with_vault(|state| {
+        state.add_entity_alias(
+            &entity_id,
+            &alias,
+            kind.as_deref().unwrap_or("alias"),
+            language,
+            confidence.unwrap_or(1.0),
+            source_memory_id,
+        )
+    })
+}
+
+#[tauri::command]
+pub fn remove_entity_alias(
+    vault: State<'_, AppState>,
+    entity_id: String,
+    alias: String,
+    confirm: bool,
+) -> Result<bool, String> {
+    vault.with_vault(|state| state.remove_entity_alias(&entity_id, &alias, confirm))
+}
+
+#[tauri::command]
+pub fn resolve_entity_candidates(
+    vault: State<'_, AppState>,
+    name: String,
+    entity_type: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<EntityCandidate>, String> {
+    vault.with_vault(|state| {
+        state.resolve_entity_candidates(&name, entity_type, limit.unwrap_or(20))
+    })
+}
+
+#[tauri::command]
+pub fn preview_entity_merge(
+    vault: State<'_, AppState>,
+    source_id: String,
+    target_id: String,
+) -> Result<ConsolidationPreview, String> {
+    vault.with_vault(|state| state.preview_entity_merge(&source_id, &target_id))
+}
+
+#[tauri::command]
+pub fn propose_entity_merge(
+    vault: State<'_, AppState>,
+    source_id: String,
+    target_id: String,
+    rationale: String,
+) -> Result<ConsolidationProposal, String> {
+    vault.with_vault(|state| state.propose_entity_merge(&source_id, &target_id, &rationale))
+}
+
+#[tauri::command]
+pub fn consolidation_proposals(
+    vault: State<'_, AppState>,
+    status: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ConsolidationProposal>, String> {
+    vault.with_vault(|state| state.consolidation_proposals(status, limit.unwrap_or(50)))
+}
+
+#[tauri::command]
+pub fn review_entity_merge(
+    vault: State<'_, AppState>,
+    proposal_id: String,
+    approve: bool,
+) -> Result<ConsolidationProposal, String> {
+    vault.with_vault(|state| state.review_entity_merge(&proposal_id, approve))
+}
+
+#[tauri::command]
+pub fn apply_entity_merge(
+    vault: State<'_, AppState>,
+    proposal_id: String,
+    confirm: bool,
+) -> Result<EntityMergeOutcome, String> {
+    vault.with_vault(|state| state.apply_entity_merge(&proposal_id, confirm))
+}
+
+#[tauri::command]
+pub fn revert_entity_merge(
+    vault: State<'_, AppState>,
+    proposal_id: String,
+    confirm: bool,
+) -> Result<EntityMergeOutcome, String> {
+    vault.with_vault(|state| state.revert_entity_merge(&proposal_id, confirm))
+}
+
+#[tauri::command]
+pub fn entity_merge_history(
+    vault: State<'_, AppState>,
+    entity_id: String,
+) -> Result<Vec<EntityMergeRecord>, String> {
+    vault.with_vault(|state| state.entity_merge_history(&entity_id))
 }

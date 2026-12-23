@@ -313,6 +313,30 @@ clean exit. A crash or forced kill of the desktop can still orphan the child.
   artifacts: no signing key is present in this environment. Nothing was
   published.
 
+## 0.4.17 release-readiness closure
+
+- Dependency audit: `rusqlite` was upgraded from 0.32 to 0.44 and
+  `libsqlite3-sys` from 0.30 to 0.41, clearing RUSTSEC-2026-0459. The runtime C
+  library remains the SQLite3 Multiple Ciphers amalgamation (SQLite 3.54.1);
+  a test in `khemnora-sqlite` asserts the linked runtime is at least 3.54.0.
+  `chrono` remains an unmaintained-crate warning (RUSTSEC-2026-0543).
+- Entity-channel fusion was measured, not guessed: at weight 0.8 an entity-only
+  hit ranked above an exact lexical hit. Weight 0.5 makes the lexical hit win;
+  the retrieval-quality corpus stayed at Recall@10 0.819 / MRR 0.944.
+- Desktop claim history and entity review are implemented through the existing
+  core APIs. Undo, alias removal, merge apply and merge revert each require a
+  confirmation flag enforced in the desktop backend.
+- Scale harness, same corpus and hashing embedder: 1K p50 2.0 ms / p95 4.4 ms /
+  Recall@10 0.90 / 14.4 MiB; 10K p50 13.7 ms / p95 23.4 ms / Recall@10 0.95 /
+  17.2 MiB; 100K p50 99.0 ms / p95 205.8 ms / Recall@10 0.95 / 459 MB database.
+  An earlier 100K run was p50 93.6 ms / p95 190.2 ms; the spread is reported,
+  not hidden. 1M was not run.
+- Packaged restart persistence: 29 checks passed over two close/relaunch cycles.
+- Installer artifacts exist, but fresh-install/uninstall/upgrade runtime checks
+  are blocked by the shared profile's existing installation. A fresh desktop
+  launch was observed to create a plaintext vault; this is an open security gap.
+- Multilingual E5 validation remains **BLOCKED** without a multilingual E5 GGUF.
+
 ## Not qualified
 
 - No multi-hour or multi-day soak test was run. The stress tests above are
