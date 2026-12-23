@@ -491,7 +491,7 @@ impl EmbeddingPlan {
                     .as_deref()
                     .filter(|value| !value.trim().is_empty())
                     .map(|value| {
-                        let path = PathBuf::from(value);
+                        let path = portable_path(value);
                         if path.is_absolute() {
                             path
                         } else {
@@ -695,11 +695,24 @@ impl EmbeddingPlan {
 
 /// Resolve a model path relative to the vault when needed.
 pub fn resolve_model_path(config: &Config, value: &str) -> PathBuf {
-    let path = PathBuf::from(value);
+    let path = portable_path(value);
     if path.is_absolute() {
         path
     } else {
         config.vault_dir.join(path)
+    }
+}
+
+/// Interpret a configured path portably.
+///
+/// A vault configuration written on Windows stores separators as `\`. The same
+/// vault may be opened by the Linux CLI, so `\` is accepted as a separator on
+/// every platform. `/` already works on Windows.
+fn portable_path(value: &str) -> PathBuf {
+    if std::path::MAIN_SEPARATOR == '/' {
+        PathBuf::from(value.replace('\\', "/"))
+    } else {
+        PathBuf::from(value)
     }
 }
 
@@ -1090,7 +1103,15 @@ mod tests {
         assert!(capability.detail.contains("generation model"));
         let loaded = EmbeddingPlan::resolve(&config).load();
         assert_eq!(loaded.provider, EmbeddingProvider::Hashing);
-        assert!(loaded.fallback.unwrap().contains("generation model"));
+        let fallback = loaded.fallback.expect("a fallback reason");
+        if cfg!(feature = "neural") {
+            assert!(fallback.contains("generation model"), "{fallback}");
+        } else {
+            assert!(
+                fallback.contains("no neural embedding support"),
+                "{fallback}"
+            );
+        }
 
         let embedder = model_dir.join("multilingual-e5-small.gguf");
         write_gguf(&embedder, "bert", 384);

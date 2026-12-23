@@ -135,6 +135,87 @@ passed from this machine.
 4. Optional only if the multilingual scope changes: install a licensed
    multilingual E5 GGUF and run the measured Thai/English benchmark.
 
+## Continuation run (2026-12-23, after `dc01ef8`)
+
+The Windows host, WSL2 and the existing VMware Ubuntu VM were used in this
+continuation. Every number below comes from a run in this tree; nothing is
+inherited from the earlier matrix unless explicitly marked historical.
+
+### Windows host
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace` | 866 passed, 0 failed, 28 ignored, 67 suites (affected packages re-run after the fixes) |
+| `npm test` (apps/desktop) | 208 passed in 43 files |
+| `npm run build` (apps/desktop) | PASS |
+| `cargo fmt` / `clippy -D warnings` / `doc` / `audit --no-fetch` / release build | PASS |
+| `installer-validation.ps1` on the 0.4.20 MSI payload | 33 checks, 0 failed, 5 blocked |
+| `packaged-tests.ps1` against the MSI payload executable | 33 passed, 0 failed |
+| `restart-persistence.ps1` | 29 checks, 0 failed |
+| `entity-review.ps1` | 29 checks, 0 failed |
+| `updater-lifecycle.ps1 -TrustOnly` | 14 passed, 0 failed, 2 blocked |
+| Scale harness: 10,000 memories, encrypted, 3 repeats | insert 225/s; search p50 54.5 ms, p95/p99 70.6 ms; FTS p50 1.1 ms; Recall@5/10 0.95, MRR 0.95, NDCG@10 0.95; database 47.2 MB + 23.1 MB WAL; backup 38.1 s; integrity check ok; 22.7 MiB process memory |
+
+The 0.4.20 MSI reports `ProductVersion=0.4.20`,
+`UpgradeCode={A16574CE-C0A8-55B3-896E-B264A29BAA82}` and
+`ProductCode={8F92F698-DE26-49F9-A08A-E84032094A49}`. SHA256:
+MSI `0CFA2E732114817BB7B9D0D6F7F1706589870E5D6639E3A9FAED4CA4ADD1744A`,
+NSIS `31C503EE0A68DCF089A678D8918930BAFD1D4CD5FF12C66DAD5B2EE6A4F10932`.
+Both are unsigned; the Authenticode gate stays BLOCKED.
+
+### WSL2 and VMware Ubuntu
+
+| Environment | Suites | Passed | Failed | Ignored | Notes |
+| --- | --- | --- | --- | --- | --- |
+| WSL2 Ubuntu | 53 | 683 | 0 | 6 | no neural feature; 6 loopback tests skipped |
+| VMware Ubuntu 26.04 | 57 | 725 | 0 | 27 | default features including llama.cpp |
+
+Details and commands are in `docs/LINUX_TESTING.md`. The six WSL2 skips are
+environment-only: an immediate TCP connect after `bind`/`listen` is refused in
+this WSL instance, reproduced with a ten-line C program. The same tests pass on
+Windows and in the VMware VM. The WSL2 neural build is blocked by missing
+clang/cmake and no sudo; the VM received clang, libclang-dev, cmake and
+pkg-config. The Linux desktop crate was built in neither environment
+(WebKitGTK/GTK absent) and is not a shipped artifact.
+
+### Defects fixed in this continuation
+
+1. Vault-relative import paths accepted `..\..\secret.txt` on Unix; backslash
+   separators are now rejected on non-Windows platforms.
+2. Supervisor path checks (`app_exe`, snapshot manifest entries) accepted
+   Windows-style hostile paths on Unix; they now reject separators and drive
+   prefixes explicitly.
+3. Model paths stored with Windows separators did not resolve on Linux.
+4. The `rollback_rehearsal` example and the multilingual E5 test did not
+   compile on non-Windows or without the `neural` feature.
+5. The readiness gate could accept stale evidence: installer/updater reports
+   were only version-checked, signed artifacts from another version were
+   accepted, and a filtered test command that ran zero tests was a PASS. It now
+   binds evidence to `version` + `commit`, rejects stale artifacts, requires a
+   non-zero test count, and has dependency-free self-tests.
+
+### Repository synchronization
+
+`origin/main` was `bd7d367` (0.4.19) at the start. The local 0.4.20 commit is a
+legitimate descendant and was pushed normally with HTTP/1.1 after the default
+HTTP/2 transport repeatedly timed out on port 443. The live remote ref was
+verified as `dc01ef8` after the push. No tag or GitHub Release exists for
+0.4.20 or 0.5.0; the GitHub CLI token is invalid, so the Releases API could not
+be queried.
+
+### Remaining blockers (unchanged)
+
+1. No disposable interactive Windows VM/Sandbox with administrator rights, so
+   fresh install, uninstall, reinstall, upgrade, interruption, repair and
+   rollback cannot be executed safely on the shared host.
+2. No signed 0.4.20 updater manifest/artifact and no disposable environment, so
+   the real in-app update, restart, vault continuity and injected-failure
+   rollback remain BLOCKED. Supervisor rollback unit/integration tests pass.
+3. No publicly trusted production Authenticode certificate or reachable RFC
+   3161 timestamp authority. Only a self-signed development certificate
+   (`CN=KHEMNORA`, thumbprint `56C60645FADB60EB82E984EBF7CB47F8DF656835`)
+   exists; the timestamp endpoint was unreachable.
+
 ## v0.5.0 verdict
 
 **NOT READY** for a production release decision. Engineering gates are largely

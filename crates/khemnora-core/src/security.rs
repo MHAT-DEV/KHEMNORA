@@ -169,6 +169,16 @@ pub fn validate_relative_path(value: &str) -> Result<PathBuf> {
             "path cannot contain NUL bytes".to_string(),
         ));
     }
+    // On Unix a backslash is a legal file-name character, so `..\..\secret`
+    // would pass the component check below as one normal component. The same
+    // string is a traversal when the vault is later read on Windows, so reject
+    // it instead of guessing. Windows handles backslashes as separators.
+    #[cfg(not(windows))]
+    if value.contains('\\') {
+        return Err(KhemnoraError::Invalid(format!(
+            "backslash separators are not allowed on this platform: {value}"
+        )));
+    }
     let path = Path::new(value);
     if path.is_absolute() {
         return Err(KhemnoraError::Invalid(format!(

@@ -10,6 +10,11 @@ browser test: the app under test is the packaged release binary.
 - A release desktop build: `scripts/package-windows.ps1 -SkipTests -NoBundle`.
 - A debug CLI for seeding and vault checks: `cargo build -p khemnora-cli`.
 
+A plain `cargo build --release` is not a packaged desktop build: the resulting
+`target\release\khemnora-desktop.exe` can point at the Tauri dev URL and show no
+workspace. Use the output of `scripts/package-windows.ps1`, or pass `-Exe` with
+the MSI payload executable that `installer-validation.ps1` extracts.
+
 ## Run
 
 ```powershell

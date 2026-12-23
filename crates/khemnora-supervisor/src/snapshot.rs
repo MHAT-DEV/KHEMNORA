@@ -488,6 +488,15 @@ fn validate_relative(path: &str) -> Result<()> {
     if path.is_empty() || path.contains('\0') {
         return Err(SupervisorError::Snapshot("empty snapshot path".into()));
     }
+    // A snapshot written on Windows can contain `\`. On Unix that is an
+    // ordinary character, so reject it explicitly instead of treating
+    // `C:\Windows\...` or `..\..\x` as a single safe component.
+    #[cfg(not(windows))]
+    if path.contains('\\') {
+        return Err(SupervisorError::Snapshot(format!(
+            "snapshot path uses Windows separators: {path}"
+        )));
+    }
     let parsed = Path::new(path);
     if parsed.is_absolute()
         || parsed.components().any(|component| {

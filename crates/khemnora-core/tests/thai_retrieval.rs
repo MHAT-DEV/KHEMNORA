@@ -34,6 +34,7 @@ fn thai_and_english_retrieval_is_measured() {
 /// gap and stops; it never substitutes the lexical hashing embedder for a
 /// multilingual model result.
 #[test]
+#[cfg(feature = "neural")]
 #[ignore = "needs a local multilingual E5 GGUF; set KHEM_E5_MODEL"]
 fn multilingual_e5_cross_language_retrieval() {
     let Ok(path) = std::env::var("KHEM_E5_MODEL") else {

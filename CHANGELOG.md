@@ -4,6 +4,35 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [Unreleased]
+
+Release-evidence hardening and Linux compatibility fixes. No schema change
+(stays v13).
+
+### Security
+
+- Vault-relative import paths reject backslash separators on Unix. Without
+  this, `..\..\secret.txt` passed as one normal component and could escape when
+  the imported path was later read on Windows.
+
+### Fixed
+
+- A model path stored with Windows separators (`models\model.gguf`) now
+  resolves on Linux, so a vault moved between platforms keeps working.
+- The `rollback_rehearsal` example compiles on non-Windows targets (it is a
+  Windows-only rehearsal and now says so instead of failing to build).
+- The multilingual E5 test compiles without the `neural` feature.
+- The readiness gate binds installer and updater evidence to the candidate
+  version and commit, rejects signed artifacts from another version, and fails
+  a filtered test command that executed zero tests.
+
+### Added
+
+- `scripts/release/readiness-lib.ps1` and dependency-free tests for evidence
+  provenance and test-count parsing.
+- A Linux core/SQLite/supervisor job in `.github/workflows/readiness.yml`.
+- Installer and updater lifecycle reports now record the candidate commit.
+
 ## [0.4.20] - 2026-12-23
 
 Release-gate closure and installer/updater recovery milestone. No schema

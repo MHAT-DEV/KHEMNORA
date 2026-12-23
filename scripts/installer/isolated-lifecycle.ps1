@@ -336,6 +336,7 @@ try {
     $blocked = @($checks | Where-Object { $_.status -eq 'BLOCKED' -and $_.required }).Count
     $report = [pscustomobject]@{
         version          = $version
+        commit           = Get-CandidateCommit -Repository $repo
         identity         = $identity
         msi              = if ($currentMsi) { $currentMsi.path } else { $MsiPath }
         msi_sha256       = if ($currentMsi) { $currentMsi.sha256 } else { $null }

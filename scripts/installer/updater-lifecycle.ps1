@@ -357,6 +357,7 @@ try {
         identity      = $identity
         manifest      = $Manifest
         version       = $Version
+        commit        = Get-CandidateCommit -Repository $repo
         artifact      = $UpdateArtifact
         started_at    = $startedAt
         finished_at   = (Get-Date).ToUniversalTime().ToString('o')

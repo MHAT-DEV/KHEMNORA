@@ -13,19 +13,26 @@
 //! Run:
 //!   $env:KHEMNORA_ROLLBACK_REHEARSAL=1
 //!   cargo run -p khemnora-supervisor --example rollback_rehearsal -- --yes
+//!
+//! On non-Windows targets the example compiles to a stub: the supervisor's
+//! cross-platform rollback behaviour is covered by `tests/rollback.rs`.
 
-#![cfg(windows)]
-
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
 use khemnora_supervisor::{
     begin_update, supervise, Layout, Outcome, RecoveryRoot, Relaunch, State, SupervisorOptions,
 };
 
+#[cfg(windows)]
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KHEMNORA";
 
+#[cfg(windows)]
 fn registry_version() -> Option<String> {
     let output = Command::new("reg")
         .args(["query", UNINSTALL_KEY, "/v", "DisplayVersion"])
@@ -38,6 +45,7 @@ fn registry_version() -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(windows)]
 fn set_registry_version(version: &str) {
     let status = Command::new("reg")
         .args([
@@ -56,6 +64,7 @@ fn set_registry_version(version: &str) {
     assert!(status.success(), "cannot set DisplayVersion");
 }
 
+#[cfg(windows)]
 fn main() {
     let confirmed = std::env::args().any(|arg| arg == "--yes");
     if std::env::var("KHEMNORA_ROLLBACK_REHEARSAL").as_deref() != Ok("1") || !confirmed {
@@ -163,4 +172,13 @@ fn main() {
     state.save(&root).expect("clear blocked target");
     let _ = std::fs::remove_file(&holder_exe);
     println!("PASS: executable, registry metadata and supervisor state agree");
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!(
+        "rollback_rehearsal drives a real Windows installation and only runs on Windows.\n\
+         The supervisor rollback behaviour is covered by tests/rollback.rs on this platform."
+    );
+    std::process::exit(2);
 }

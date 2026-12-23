@@ -209,7 +209,11 @@ impl Layout {
     /// The installed executable this layout belongs to.
     pub fn app_exe(&self, file_name: &str) -> Result<PathBuf> {
         let name = Path::new(file_name);
-        if name.components().count() != 1
+        if file_name.is_empty()
+            || file_name
+                .chars()
+                .any(|c| matches!(c, '\\' | '/' | ':' | '\0'))
+            || name.components().count() != 1
             || matches!(name.components().next(), Some(Component::ParentDir))
         {
             return Err(SupervisorError::Path(format!(
@@ -365,6 +369,7 @@ mod tests {
         assert!(Layout::new(nested, &install).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn containment_is_component_wise() {
         assert!(is_within(
@@ -374,6 +379,24 @@ mod tests {
         assert!(!is_within(
             Path::new(r"C:\Users\A\AppData\Local\KHEMNORA2\state.json"),
             Path::new(r"C:\Users\A\AppData\Local\KHEMNORA")
+        ));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn containment_is_component_wise() {
+        assert!(is_within(
+            Path::new("/home/a/recovery/state.json"),
+            Path::new("/home/a/recovery")
+        ));
+        assert!(!is_within(
+            Path::new("/home/a/recovery2/state.json"),
+            Path::new("/home/a/recovery")
+        ));
+        // A component prefix is not a string prefix.
+        assert!(!is_within(
+            Path::new("/home/a/recover"),
+            Path::new("/home/a/recovery")
         ));
     }
 

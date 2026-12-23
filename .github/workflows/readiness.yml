@@ -73,3 +73,18 @@ jobs:
           name: readiness-report
           path: target/readiness/readiness.json
           if-no-files-found: warn
+
+  # The Windows gate does not compile the workspace for Linux. This job runs
+  # the platform-independent crates (no GUI, no neural feature) on Linux so a
+  # non-Windows build break is caught here instead of in a manual VM run.
+  linux-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test core, SQLite and supervisor on Linux
+        run: cargo test -p khemnora-core -p khemnora-sqlite -p khemnora-supervisor --no-default-features

@@ -62,6 +62,7 @@ failure, but it also does not become a release-ready pass.
 | `build.audit` | `cargo audit --no-fetch` (BLOCKED if cargo-audit is absent). |
 | `build.frontend-production` | `npm run build` (TypeScript plus Vite production bundle). |
 | `build.release` | `cargo build --release --workspace`. |
+| `gate.self-tests` | `scripts/release/readiness-gate.tests.ps1` passes; it covers the evidence-provenance and test-count helpers. |
 
 `-SkipTests` and `-SkipBuild` turn these into NOT TESTED instead of silently
 omitting them.
@@ -114,13 +115,32 @@ The installer and updater gates read optional reports from
 `docs/release-evidence/` or from `-InstallerReport` / `-UpdaterReport`. Missing
 reports are BLOCKED. Never edit a report to change a status; rerun the harness.
 
+Every evidence report is bound to the candidate identity recorded in the JSON
+report (`version` and `commit`):
+
+- a report for another version or commit is **FAIL**: it is stale evidence,
+  even if every check inside it passed;
+- a report without a recorded commit is **BLOCKED**: rerun the harness so the
+  provenance is written;
+- a missing report is **BLOCKED**.
+
+The installer and updater harnesses write `version` and `commit` into their
+reports. `trust.real-artifact` follows the same rule: signed artifacts for a
+different version are BLOCKED, never accepted as current evidence.
+
+A filtered test command is only PASS when at least one test actually passed.
+`cargo test <filter>` exits 0 when the filter matches nothing, so the gate
+parses the `test result:` lines and fails a zero-test run.
+
 ## CI
 
 `.github/workflows/readiness.yml` runs the gate on Windows for pull requests,
 pushes to `main` and manual dispatch. The dispatch form chooses Development or
 Production and can skip tests or builds. Development mode is the default so a
-PR does not require production signing material. The workflow has not been
-executed on GitHub from this environment.
+PR does not require production signing material. A second `linux-core` job runs
+`cargo test -p khemnora-core -p khemnora-sqlite -p khemnora-supervisor
+--no-default-features` on `ubuntu-latest`; it does not build the Linux desktop
+bundle. Neither job was executed on GitHub from this environment.
 
 ## Limits
 

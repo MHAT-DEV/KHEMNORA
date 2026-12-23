@@ -350,3 +350,14 @@ function Get-LeftoverState {
         processes    = @(Get-Process -Name 'khemnora-desktop', 'khem' -ErrorAction SilentlyContinue)
     }
 }
+
+function Get-CandidateCommit {
+    <#
+    .SYNOPSIS
+        Returns the commit of the tree under test, so evidence can be bound to it.
+    #>
+    param([string]$Repository)
+    $value = & git -C $Repository rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $value) { return $null }
+    return ($value | Out-String).Trim()
+}

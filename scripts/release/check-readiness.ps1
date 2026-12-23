@@ -55,6 +55,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $repo
+. (Join-Path $PSScriptRoot 'readiness-lib.ps1')
 if (-not $EvidenceDir) { $EvidenceDir = Join-Path $repo 'docs\release-evidence' }
 if (-not $OutputPath) { $OutputPath = Join-Path $repo 'target\readiness\readiness.json' }
 
@@ -101,7 +102,9 @@ function Invoke-GateCommand {
         [string]$Executable,
         [string[]]$Arguments = @(),
         [string]$WorkingDirectory = $repo,
-        [bool]$Mandatory = $true
+        [bool]$Mandatory = $true,
+        [int]$MinimumTests = 0,
+        [string]$RequiredPattern = ''
     )
     if (-not (Get-Command $Executable -ErrorAction SilentlyContinue)) {
         Add-Gate $Id $Area $Name 'BLOCKED' "$Executable is not installed" `
@@ -117,7 +120,14 @@ function Invoke-GateCommand {
         Set-Location -LiteralPath $previousLocation
     }
     $tail = (($output -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
-    if ($code -eq 0) {
+    $measured = Measure-TestResult -Output $output
+    if ($code -eq 0 -and $RequiredPattern -and $output -notmatch $RequiredPattern) {
+        Add-Gate $Id $Area $Name 'FAIL' "exit 0 but output did not match '$RequiredPattern' :: $tail" `
+            'a command that exits 0 without the expected evidence is not a pass' '' $Mandatory
+    } elseif ($code -eq 0 -and $MinimumTests -gt 0 -and $measured.passed -lt $MinimumTests) {
+        Add-Gate $Id $Area $Name 'FAIL' "exit 0 but only $($measured.passed) test(s) passed (minimum $MinimumTests) :: $tail" `
+            'a filter that matches nothing must not count as evidence' '' $Mandatory
+    } elseif ($code -eq 0) {
         Add-Gate $Id $Area $Name 'PASS' $(if ($tail) { $tail } else { 'exit 0' }) '' '' $Mandatory
     } else {
         Add-Gate $Id $Area $Name 'FAIL' "exit $code :: $tail" '' '' $Mandatory
@@ -140,6 +150,7 @@ $schemaVersion = (([regex]::Matches(
 
 # ------------------------------------------------------------ repository gates
 $branch = (& git rev-parse --abbrev-ref HEAD 2>&1 | Out-String).Trim()
+$commit = (& git rev-parse HEAD 2>&1 | Out-String).Trim()
 if ($Mode -eq 'Production') {
     Add-Gate 'repo.branch' 'Repository' 'Expected branch is main' `
         $(if ($branch -eq 'main') { 'PASS' } else { 'FAIL' }) "branch=$branch" '' 'check out main'
@@ -166,7 +177,8 @@ Add-Gate 'repo.schema' 'Repository' 'Schema is v13 (no unexpected migration)' `
 $requiredDocs = @(
     'CHANGELOG.md', 'SECURITY.md', 'INSTALLATION_AND_UPGRADE.md',
     'docs\V050_READINESS.md', 'docs\SIGNING.md', 'docs\UPDATES.md',
-    'docs\MULTILINGUAL.md', 'docs\RELEASE.md', 'docs\READINESS_GATE.md'
+    'docs\MULTILINGUAL.md', 'docs\RELEASE.md', 'docs\READINESS_GATE.md',
+    'docs\LINUX_TESTING.md'
 )
 $missingDocs = @($requiredDocs | Where-Object { -not (Test-Path (Join-Path $repo $_)) })
 Add-Gate 'repo.docs' 'Repository' 'Required release documentation is present' `
@@ -179,21 +191,20 @@ if ($SkipTests) {
             @('build.fmt', 'Rust formatting'), @('build.clippy', 'Clippy with warnings denied'),
             @('build.rust-tests', 'Rust workspace tests'), @('build.frontend-tests', 'Frontend tests'),
             @('build.typescript', 'TypeScript checks'), @('build.doc', 'Documentation build'),
-            @('build.audit', 'Dependency audit'))) {
+            @('build.audit', 'Dependency audit'), @('gate.self-tests', 'Readiness evidence validation self-tests'))) {
         Add-Gate $pair[0] 'Build' $pair[1] 'NOT TESTED' 'skipped by -SkipTests' 'no evidence in this run'
     }
 } else {
+    $testHost = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+    Invoke-GateCommand 'gate.self-tests' 'Build' 'Readiness evidence validation self-tests' $testHost `
+        @('-NoProfile', '-File', (Join-Path $repo 'scripts\release\readiness-gate.tests.ps1')) `
+        -RequiredPattern 'all readiness helper assertions passed' | Out-Null
     Invoke-GateCommand 'build.fmt' 'Build' 'Rust formatting' 'cargo' @('fmt', '--all', '--', '--check') | Out-Null
     Invoke-GateCommand 'build.clippy' 'Build' 'Clippy with warnings denied' 'cargo' @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings') | Out-Null
-    $rustTests = Invoke-GateCommand 'build.rust-tests' 'Build' 'Rust workspace tests' 'cargo' @('test', '--workspace')
+    $rustTests = Invoke-GateCommand 'build.rust-tests' 'Build' 'Rust workspace tests' 'cargo' @('test', '--workspace') -MinimumTests 1
     if ($rustTests) {
-        $passed = 0; $failedTests = 0; $ignored = 0
-        foreach ($match in [regex]::Matches($rustTests, 'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored')) {
-            $passed += [int]$match.Groups[1].Value
-            $failedTests += [int]$match.Groups[2].Value
-            $ignored += [int]$match.Groups[3].Value
-        }
-        $testCounts['rust'] = @{ passed = $passed; failed = $failedTests; ignored = $ignored }
+        $measured = Measure-TestResult -Output $rustTests
+        $testCounts['rust'] = @{ passed = $measured.passed; failed = $measured.failed; ignored = $measured.ignored; suites = $measured.suites }
     }
     $frontendTests = Invoke-GateCommand 'build.frontend-tests' 'Build' 'Frontend tests' 'npm' @('test') (Join-Path $repo 'apps\desktop')
     if ($frontendTests) {
@@ -229,11 +240,18 @@ $manifest = Join-Path $repo 'dist\release\latest.json'
 $checksums = Join-Path $repo 'dist\release\SHA256SUMS.txt'
 if ((Test-Path $verifier) -and (Test-Path $manifest) -and (Test-Path $checksums)) {
     $manifestVersion = (Get-Content $manifest -Raw | ConvertFrom-Json).version
-    $trustOutput = & $verifier --manifest $manifest --version $manifestVersion `
-        --artifacts (Join-Path $repo 'dist\release') --checksums $checksums `
-        --config (Join-Path $repo 'apps\desktop\src-tauri\tauri.conf.json') 2>&1 | Out-String
-    Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' `
-        $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) "manifest=$manifestVersion :: $($trustOutput.Trim())"
+    if ($manifestVersion -ne $version) {
+        Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'BLOCKED' `
+            "dist/release/latest.json is $manifestVersion, candidate is $version" `
+            'stale release artifacts from another version are not evidence' `
+            "produce signed $version artifacts and a matching latest.json/SHA256SUMS.txt"
+    } else {
+        $trustOutput = & $verifier --manifest $manifest --version $manifestVersion `
+            --artifacts (Join-Path $repo 'dist\release') --checksums $checksums `
+            --config (Join-Path $repo 'apps\desktop\src-tauri\tauri.conf.json') 2>&1 | Out-String
+        Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' `
+            $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) "manifest=$manifestVersion :: $($trustOutput.Trim())"
+    }
 } else {
     Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'BLOCKED' `
         'verifier or release artifacts are missing' 'no real artifact evidence' `
@@ -284,8 +302,13 @@ $msiCandidates = @(
     (Join-Path $repo "dist\release\KHEMNORA_${version}_x64_en-US.msi")
 )
 $msi = $msiCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+$msiEvidence = if ($msi) {
+    "$msi :: sha256=$((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash) :: built=$((Get-Item -LiteralPath $msi).LastWriteTimeUtc.ToString('o'))"
+} else {
+    "no $version MSI built"
+}
 Add-Gate 'installer.msi' 'Installer' 'MSI artifact for this version' `
-    $(if ($msi) { 'PASS' } else { 'NOT TESTED' }) $(if ($msi) { $msi } else { "no $version MSI built" }) `
+    $(if ($msi) { 'PASS' } else { 'NOT TESTED' }) $msiEvidence `
     $(if (-not $msi) { 'no MSI was produced for this build' }) `
     $(if (-not $msi) { "build v$version MSI with the Tauri bundler" })
 $harnessFiles = @('scripts\installer\isolated-lifecycle.ps1', 'scripts\installer\updater-lifecycle.ps1',
@@ -336,14 +359,18 @@ if ($InstallerReport -and (Test-Path $InstallerReport)) {
             $name = $_
             -not ($installerChecks | Where-Object { $_.name -eq $name -and $_.status -eq 'PASS' })
         })
-    $installerOk = ($installer.version -eq $version) -and ($installer.failed -eq 0) -and
+    $installerProvenance = Get-EvidenceProvenance -Evidence $installer -ExpectedVersion $version `
+        -ExpectedCommit $commit -Label 'installer lifecycle evidence'
+    $installerOk = ($installerProvenance.status -eq 'PASS') -and ($installer.failed -eq 0) -and
         ($installer.blocked -eq 0) -and (-not $installer.fatal_error) -and ($missingEvidence.Count -eq 0)
     Add-Gate 'installer.lifecycle' 'Installer' 'Full lifecycle E2E evidence' `
-        $(if ($installerOk) { 'PASS' } else { 'FAIL' }) `
-        "$InstallerReport :: version=$($installer.version) passed=$($installer.passed) failed=$($installer.failed) blocked=$($installer.blocked)" `
-        $(if ($missingEvidence.Count -gt 0) { "missing passing checks: $($missingEvidence -join ', ')" } else { '' })
-    Add-Gate 'installer.data-preservation' 'Installer' 'Uninstall and upgrade preserve user data' `
-        $(if ($missingEvidence.Count -eq 0 -and $installer.failed -eq 0) { 'PASS' } else { 'FAIL' }) `
+        $(if ($installerOk) { 'PASS' } else { $installerProvenance.status }) `
+        "$InstallerReport :: version=$($installer.version) commit=$($installer.commit) passed=$($installer.passed) failed=$($installer.failed) blocked=$($installer.blocked)" `
+        $(if ($installerProvenance.status -ne 'PASS') { $installerProvenance.detail } elseif ($missingEvidence.Count -gt 0) { "missing passing checks: $($missingEvidence -join ', ')" } else { '' })
+    $dataStatus = if ($installerProvenance.status -ne 'PASS') { $installerProvenance.status }
+        elseif ($missingEvidence.Count -eq 0 -and $installer.failed -eq 0 -and $installer.blocked -eq 0) { 'PASS' }
+        else { 'FAIL' }
+    Add-Gate 'installer.data-preservation' 'Installer' 'Uninstall and upgrade preserve user data' $dataStatus `
         'vault byte-identity, upgrade preservation and interrupted-install recovery checks'
 } else {
     Add-Gate 'installer.lifecycle' 'Installer' 'Full lifecycle E2E evidence' 'BLOCKED' `
@@ -416,14 +443,21 @@ if ($UpdaterReport -and (Test-Path $UpdaterReport)) {
     $restartEvidence = $updaterChecks | Where-Object { $_.name -eq 'Restarted application reports the new version' -and $_.status -eq 'PASS' }
     $vaultEvidence = $updaterChecks | Where-Object { $_.name -eq 'Updated app opens the existing vault' -and $_.status -eq 'PASS' }
     $rollbackEvidence = $updaterChecks | Where-Object { $_.name -eq 'Supervisor restored the previous version' -and $_.status -eq 'PASS' }
-    $updaterOk = $updater.mode -eq 'runtime' -and $updater.failed -eq 0 -and
+    $updaterProvenance = Get-EvidenceProvenance -Evidence $updater -ExpectedVersion $version `
+        -ExpectedCommit $commit -Label 'updater lifecycle evidence'
+    $updaterOk = ($updaterProvenance.status -eq 'PASS') -and $updater.mode -eq 'runtime' -and $updater.failed -eq 0 -and
         $installEvidence -and $restartEvidence -and $vaultEvidence
-    Add-Gate 'updater.runtime' 'Updater runtime' 'Actual in-app update, restart and vault persistence' `
-        $(if ($updaterOk) { 'PASS' } else { 'PARTIAL' }) `
-        "$UpdaterReport :: mode=$($updater.mode) passed=$($updater.passed) failed=$($updater.failed) blocked=$($updater.blocked)" `
-        $(if (-not $updaterOk) { 'runtime checks are missing or incomplete' } else { '' })
-    Add-Gate 'updater.rollback' 'Updater runtime' 'Update failure rollback evidence' `
-        $(if ($rollbackEvidence) { 'PASS' } else { 'BLOCKED' }) `
+    $updaterStatus = if ($updaterOk) { 'PASS' }
+        elseif ($updater.mode -ne 'runtime') { 'PARTIAL' }
+        elseif ($updaterProvenance.status -ne 'PASS') { $updaterProvenance.status }
+        else { 'PARTIAL' }
+    Add-Gate 'updater.runtime' 'Updater runtime' 'Actual in-app update, restart and vault persistence' $updaterStatus `
+        "$UpdaterReport :: mode=$($updater.mode) version=$($updater.version) commit=$($updater.commit) passed=$($updater.passed) failed=$($updater.failed) blocked=$($updater.blocked)" `
+        $(if ($updaterProvenance.status -ne 'PASS') { $updaterProvenance.detail } elseif (-not $updaterOk) { 'runtime checks are missing or incomplete' } else { '' })
+    $rollbackStatus = if ($rollbackEvidence -and $updaterProvenance.status -eq 'PASS') { 'PASS' }
+        elseif ($rollbackEvidence -and $updaterProvenance.status -eq 'FAIL') { 'FAIL' }
+        else { 'BLOCKED' }
+    Add-Gate 'updater.rollback' 'Updater runtime' 'Update failure rollback evidence' $rollbackStatus `
         $(if ($rollbackEvidence) { 'supervisor restored the previous version' } else { 'failure injection has not run' }) `
         $(if (-not $rollbackEvidence) { 'rollback is only covered by supervisor tests, not a real installer' }) `
         $(if (-not $rollbackEvidence) { 'run updater-lifecycle.ps1 -InjectFailure in a disposable environment' })
@@ -443,7 +477,7 @@ if ($SkipTests) {
 } else {
     $lexical = Invoke-GateCommand 'lang.lexical' 'Multilingual' `
         'Lexical normalization and eight-language retrieval tests' 'cargo' @('test', '-p', 'khemnora-core', 'multilingual') `
-        $repo
+        $repo -MinimumTests 1
 }
 $modelCandidates = @(
     (Join-Path $repo 'models\multilingual-e5-small.gguf'),
@@ -477,6 +511,7 @@ $report = [pscustomobject]@{
     mode           = $Mode
     generated_at   = (Get-Date).ToUniversalTime().ToString('o')
     branch         = $branch
+    commit         = $commit
     verdict        = $verdict
     exit_code      = $exitCode
     counts         = $counts
