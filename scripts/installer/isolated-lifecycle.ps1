@@ -160,10 +160,21 @@ try {
     if (-not $ok) { throw 'first-launch setup did not finish' }
     $database = Join-Path $vault 'khemnora.db'
     Check 'First launch created a database' (Test-Path $database) $database
-    $header = if (Test-Path $database) {
-        $bytes = [IO.File]::ReadAllBytes($database)
-        if ($bytes.Length -ge 16) { [Text.Encoding]::ASCII.GetString($bytes, 0, 16) } else { '' }
-    } else { '' }
+    $header = ''
+    if (Test-Path $database) {
+        # The running app holds the SQLCipher file open. A plain
+        # ReadAllBytes takes FileShare.Read only and fails with a sharing
+        # violation; read the header without denying the app its handle.
+        $stream = [IO.File]::Open($database, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+            ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $bytes = New-Object byte[] 16
+            $read = $stream.Read($bytes, 0, $bytes.Length)
+            if ($read -gt 0) { $header = [Text.Encoding]::ASCII.GetString($bytes, 0, $read) }
+        } finally {
+            $stream.Dispose()
+        }
+    }
     Check 'First-launch database is encrypted at rest' ($header -ne "SQLite format 3`0") "header=$($header.TrimEnd([char]0))"
     Check 'Startup did not create a plaintext database implicitly' (Test-Path $database) 'the UI created the encrypted database explicitly'
 
