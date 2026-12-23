@@ -689,3 +689,42 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   prompts are outside what the automation can address.
 - `SmolLM2-135M-Instruct-Q4_K_M` is not suitable for structured output. Its
   measured capability results are reported as evidence, never as a pass.
+
+## Entity-aware retrieval and claim lifecycle (0.4.16)
+
+- The entity/alias retrieval channel scans at most 10,000 live entities and
+  20,000 alias rows per search, then at most 32 matched entities. A match beyond
+  those bounds is not used; this is a bounded guarantee, not a claim that every
+  alias in an arbitrarily large vault participates.
+- Entity matching is string containment: ASCII terms respect word boundaries,
+  while Thai/CJK terms match as substrings because those scripts have no
+  spaces. It does not transliterate, stem or translate, so a Thai alias and an
+  English name only connect when both are recorded on the entity.
+- The entity channel is fused with a lower weight than a direct lexical or
+  dense match. It can still promote a weakly related memory when many query
+  terms name entities; the hit explanation shows exactly which entities
+  matched.
+- `claim undo-supersede` restores the earlier claim row and marks the recorded
+  relation rejected. The closed interval that was undone remains in the audit
+  log, not in the claim row; this is a reversible review action, not a
+  bitemporal rewind that recreates the old transaction interval.
+- Undo is refused while the replacement claim is no longer current. Undo the
+  later correction first. After undoing several corrections more than one claim
+  can be asserted, which is intentional: the user still believes each of them
+  until they retract one.
+- `claim explain` classifies one pair with stored validity, units, scope and
+  polarity. It explains why the pair looks contradictory or temporally
+  distinct; it does not verify which claim is true.
+- The portable export/import format covers memories, tags, sources and their
+  documents, revision snapshots, entity links and memory links. It does not
+  carry claims, consolidation history, cognitive/working state or the audit
+  chain; use a vault backup for a complete copy. Import is additive and bounded
+  to 100,000 memories and 64 MB, and it re-embeds/reindexes the imported rows.
+- `cargo audit` reports RUSTSEC-2026-0459 for the transitive
+  `libsqlite3-sys 0.30.1` (via `rusqlite 0.32.1`) and an unmaintained-crate
+  warning for `chrono 0.4.46`. KHEMNORA's runtime SQLite is the
+  `sqlite3mc-src 2.8.0` amalgamation (SQLite 3.54.1) compiled by
+  `khemnora-sqlite`, not the bundled build of `libsqlite3-sys`; whether the
+  advisory applies to 3.54.1 was not verified here. A `rusqlite` upgrade is the
+  follow-up fix and was not made in this milestone. No advisory is claimed
+  resolved.

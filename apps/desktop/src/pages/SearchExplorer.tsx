@@ -366,6 +366,65 @@ export default function SearchExplorer() {
                     ) : null}
                   </div>
 
+                  <div className="hit-explanation">
+                    <h4 className="section-title">{t("search.why")}</h4>
+                    <ul className="small">
+                      {hit.fts_rank !== null ? (
+                        <li>
+                          {t("search.whyLexical", {
+                            rank: hit.fts_rank.toFixed(2),
+                          })}
+                        </li>
+                      ) : null}
+                      {hit.vector_similarity !== null ? (
+                        <li>
+                          {t("search.whySemantic", {
+                            similarity: hit.vector_similarity.toFixed(3),
+                          })}
+                        </li>
+                      ) : null}
+                      {hit.entity_matches.length > 0 ? (
+                        <li>
+                          {t("search.whyEntities", {
+                            entities: hit.entity_matches.join(", "),
+                          })}
+                        </li>
+                      ) : null}
+                      {hit.graph_score !== null ? (
+                        <li>
+                          {t("search.whyGraph", {
+                            score: hit.graph_score.toFixed(2),
+                          })}
+                        </li>
+                      ) : null}
+                      {hit.memory.valid_from || hit.memory.valid_to ? (
+                        <li>
+                          {t("search.whyTemporal", {
+                            range: `${
+                              hit.memory.valid_from
+                                ? date(hit.memory.valid_from)
+                                : t("search.validityUnknown")
+                            } – ${
+                              hit.memory.valid_to
+                                ? date(hit.memory.valid_to)
+                                : t("search.validityOpen")
+                            }`,
+                          })}
+                        </li>
+                      ) : null}
+                      {hit.sources.length > 0 ? (
+                        <li>
+                          {t("search.whyEvidence", {
+                            count: hit.sources.length,
+                          })}
+                        </li>
+                      ) : null}
+                      <li>
+                        {t("search.whyFused", { score: hit.score.toFixed(3) })}
+                      </li>
+                    </ul>
+                  </div>
+
                   <div className="hit-meta muted small">
                     <span>{t("common.id")} {shortId(hit.memory.id)}</span>
                     {hit.fts_rank !== null ? (

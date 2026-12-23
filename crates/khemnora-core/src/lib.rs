@@ -39,6 +39,7 @@ pub mod models;
 pub mod neural;
 pub mod notifications;
 pub mod organization;
+pub mod portability;
 pub mod provenance;
 pub mod provider;
 pub mod quality_metrics;
@@ -126,9 +127,9 @@ pub use graph::{
 pub use handoff::{HandoffEvidence, HandoffPackage, HandoffRequest};
 pub use indexing::{EmbeddingStatus, IndexReport, StoredEmbeddingModel};
 pub use intelligence::{
-    calibrate_confidence, score_memory, supersede_memory, temporal_state, DecayAction, DecayPolicy,
-    DecayRecommendation, EvidenceQuality, MemoryExplanation, MemoryScore, MemorySynthesis,
-    NearDuplicatePair, ScoringPolicy, SynthesisClaim, TemporalState,
+    calibrate_confidence, score_memory, supersede_memory, temporal_state, ClaimSupport,
+    DecayAction, DecayPolicy, DecayRecommendation, EvidenceQuality, MemoryExplanation, MemoryScore,
+    MemorySynthesis, NearDuplicatePair, ScoringPolicy, SynthesisClaim, TemporalState,
 };
 pub use knowledge::{
     canonical_pair, canonical_scope, claim_content_key, evaluate_claim_confidence, fold_for_match,
@@ -178,6 +179,11 @@ pub use notifications::{
     NewNotification, Notification, NotificationAction, NotificationCategory, NotificationFilter,
     NotificationPolicy, NotificationProgress, NotificationSeverity, NotificationSummary,
     NotificationTarget, MAX_NOTIFICATION_PAGE,
+};
+pub use portability::{
+    ExportedEntityLink, ExportedMemory, ExportedMemoryLink, ImportOptions, ImportReport,
+    ImportSkip, MemoryExport, EXPORT_FORMAT, EXPORT_VERSION, MAX_IMPORT_BYTES,
+    MAX_PORTABILITY_MEMORIES,
 };
 pub use provenance::{
     ConsolidationOutcome, DocumentEvidence, EvidenceLineage, MAX_JOB_BATCHES, MAX_JOB_BATCH_SIZE,

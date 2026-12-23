@@ -631,6 +631,37 @@ fn knowledge_tools_cover_claim_query_integrity_and_consolidation() {
         .unwrap()
         .iter()
         .any(|unknown| unknown.as_str().unwrap_or_default().contains("reliability")));
+    assert_eq!(query["history"].as_array().unwrap().len(), 1);
+
+    let second_claim = tool_ok(&call(
+        &mut server,
+        "knowledge_claim",
+        json!({
+            "subject": "Acme",
+            "predicate": "employees",
+            "object": "130",
+            "number": 130,
+            "unit": "people",
+            "memory_id": member.clone(),
+            "valid_from": "2024-01-01T00:00:00Z",
+            "valid_to": "2025-01-01T00:00:00Z",
+        }),
+    ));
+    let second_claim_id = second_claim["claim"]["id"].as_str().expect("claim id");
+    let compared = tool_ok(&call(
+        &mut server,
+        "knowledge_query",
+        json!({ "claim_id": claim_id, "compare_claim_id": second_claim_id }),
+    ));
+    assert_eq!(compared["comparison"]["relation"], "contradicts");
+    assert!(compared["comparison"]["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason
+            .as_str()
+            .unwrap_or_default()
+            .contains("contradiction")));
 
     let integrity = tool_ok(&call(
         &mut server,

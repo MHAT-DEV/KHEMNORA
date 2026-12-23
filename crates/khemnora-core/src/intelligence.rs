@@ -505,6 +505,40 @@ impl Store {
 
 // -------------------------------------------------------------- synthesis
 
+/// How the stored evidence supports one synthesized claim.
+///
+/// This is a provenance classification, not fact verification: it says what
+/// KHEMNORA has on record, never that the claim is true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimSupport {
+    /// One attached source reference supports this record.
+    Direct,
+    /// Two or more distinct attached source references.
+    MultipleSources,
+    /// The record was produced by inference, with no attached source.
+    Inferred,
+    /// An explicit contradiction link connects it to another member.
+    Conflicting,
+    /// No attached source and no model-derived origin to explain.
+    Insufficient,
+    /// Model-generated with no attached source.
+    Unsupported,
+}
+
+impl ClaimSupport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClaimSupport::Direct => "direct",
+            ClaimSupport::MultipleSources => "multiple_sources",
+            ClaimSupport::Inferred => "inferred",
+            ClaimSupport::Conflicting => "conflicting",
+            ClaimSupport::Insufficient => "insufficient",
+            ClaimSupport::Unsupported => "unsupported",
+        }
+    }
+}
+
 /// One sourced claim in a synthesis. `content` is copied verbatim from the
 /// memory; synthesis never invents or paraphrases a fact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -513,6 +547,19 @@ pub struct SynthesisClaim {
     pub content: String,
     pub verification: VerificationStatus,
     pub confidence: f64,
+    /// Distinct attached evidence references (document/locator/quote).
+    #[serde(default)]
+    pub source_count: usize,
+    /// Stored quotes or locators, bounded, in source order.
+    #[serde(default)]
+    pub source_excerpts: Vec<String>,
+    /// Provenance classification; never a truth verdict.
+    #[serde(default = "default_claim_support")]
+    pub support: ClaimSupport,
+}
+
+fn default_claim_support() -> ClaimSupport {
+    ClaimSupport::Insufficient
 }
 
 /// Provenance-complete digest of several memories.
@@ -527,6 +574,19 @@ pub struct MemorySynthesis {
     pub document_ids: Vec<String>,
     /// Member ids with no attached source document or quote.
     pub missing_provenance: Vec<String>,
+}
+
+impl MemorySynthesis {
+    /// Count of claims per support classification, for a compact report.
+    pub fn support_counts(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut counts = std::collections::BTreeMap::new();
+        for claim in &self.claims {
+            *counts
+                .entry(claim.support.as_str().to_string())
+                .or_insert(0) += 1;
+        }
+        counts
+    }
 }
 
 impl Store {
@@ -558,9 +618,22 @@ impl Store {
                 .ok_or_else(|| KhemnoraError::NotFound(format!("memory {id}")))?;
             features.push(text_features(&memory.content));
             let sources: Vec<MemorySource> = self.memory_sources(id)?;
+            let mut distinct_refs: BTreeSet<String> = BTreeSet::new();
+            let mut excerpts: Vec<String> = Vec::new();
             for source in &sources {
                 if let Some(document_id) = &source.document_id {
                     document_ids.insert(document_id.clone());
+                }
+                distinct_refs.insert(format!(
+                    "{:?}|{:?}|{:?}",
+                    source.document_id, source.locator, source.quote
+                ));
+                if excerpts.len() < 3 {
+                    if let Some(quote) = &source.quote {
+                        excerpts.push(quote.clone());
+                    } else if let Some(locator) = &source.locator {
+                        excerpts.push(locator.clone());
+                    }
                 }
             }
             if sources
@@ -574,6 +647,10 @@ impl Store {
                 content: memory.content,
                 verification: memory.verification,
                 confidence: memory.confidence,
+                source_count: distinct_refs.len(),
+                source_excerpts: excerpts,
+                // Classified after conflicts are known; never guessed here.
+                support: ClaimSupport::Insufficient,
             });
         }
 
@@ -611,11 +688,32 @@ impl Store {
             }
         }
 
+        let conflicts: Vec<(String, String)> = conflicts.into_iter().collect();
+        let conflicting: BTreeSet<&str> = conflicts
+            .iter()
+            .flat_map(|(left, right)| [left.as_str(), right.as_str()])
+            .collect();
+        for claim in &mut claims {
+            claim.support = if conflicting.contains(claim.memory_id.as_str()) {
+                ClaimSupport::Conflicting
+            } else if claim.source_count >= 2 {
+                ClaimSupport::MultipleSources
+            } else if claim.source_count == 1 {
+                ClaimSupport::Direct
+            } else if claim.verification == VerificationStatus::Inference {
+                ClaimSupport::Inferred
+            } else if claim.verification == VerificationStatus::AiGenerated {
+                ClaimSupport::Unsupported
+            } else {
+                ClaimSupport::Insufficient
+            };
+        }
+
         Ok(MemorySynthesis {
             memory_ids: ids,
             claims,
             shared_terms,
-            conflicts: conflicts.into_iter().collect(),
+            conflicts,
             document_ids: document_ids.into_iter().collect(),
             missing_provenance,
         })

@@ -4,6 +4,96 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.16] - 2026-12-23
+
+Internal development milestone: entity-aware retrieval, explainable hit
+signals, reversible claim corrections and temporal pair explanations. No schema
+change (stays v13). Not a public release.
+
+### Added
+
+- Entity/alias retrieval channel: a query that names an entity, or one of its
+  aliases, retrieves the memories linked to it even when no memory text
+  contains the name. It needs no embedding model, skips merged entities, applies
+  the same metadata filters as every other channel and fuses with a lower
+  weight than a direct lexical or dense match.
+- Retrieval hits report the matched entity names, and their explanation adds
+  shared entities, temporal validity, verification status and attached evidence
+  beside the existing lexical, semantic, graph, cue and filter reasons.
+- `khem search --explain` prints those reasons, and the Desktop Search page
+  shows a "Why this result" list per hit.
+- Claim supersession history (`Store::claim_history`,
+  `khem knowledge claim history`) follows the recorded chain from any version,
+  including corrections that were later undone.
+- Reversible claim corrections: `Store::undo_claim_supersession` and
+  `khem knowledge claim undo-supersede` restore the earlier claim, mark the
+  reviewed relation rejected and keep the action in the audit log. A later
+  correction must be undone first.
+- `Store::explain_claim_pair` and `khem knowledge claim explain` classify one
+  explicit claim pair with the same classifier as the bounded integrity scan:
+  duplicate, supersession, contradiction, temporal difference or uncertainty,
+  with its reasons and validity relation.
+- MCP `knowledge_query` with `claim_id` returns the supersession history, and
+  an optional `compare_claim_id` adds the pair explanation. Read-only.
+- Memory synthesis classifies each claim's stored support as direct,
+  multiple-sources, inferred, conflicting, insufficient or unsupported. It keeps
+  verbatim content, source counts and bounded excerpts, and reports counts per
+  class. This is a provenance label, not fact verification.
+- `khem knowledge entity alias-list` and `alias-remove` expose alias review and
+  removal; both operations are audited.
+- Portable memory export/import (`khem export`, `khem import`): a versioned JSON
+  document with memories, tags, source links and their documents, revision
+  snapshots, entity links and memory links. Import is additive, never
+  overwrites a memory or document, validates every record first, resolves entity
+  identity by name and type, and offers an explicit dry run and partial-recovery
+  mode with a per-record skip report. A full vault backup remains the complete
+  copy: claims, audit chain and cognitive state are not part of this format.
+
+### Fixed
+
+- Two claims with fully unknown validity were classified as having an `equal`
+  interval, so missing dates could be reported as a contradiction. Unknown
+  intervals now stay `uncertain`, as the module already documented.
+
+### Verified
+
+- Rust workspace: 807 passed, 0 failed, 28 ignored across 64 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 195 passed in 40 files; TypeScript and the production build pass.
+- Packaged desktop UI Automation against the 0.4.16 release executable: 33
+  checks passed, 0 failed (Explorer paging, connection evidence,
+  entity-relationship traversal, disconnected/empty states, memory navigation,
+  light/dark brightness, narrow layout and supersession undo with post-undo
+  database and audit verification). The Windows release desktop and CLI were
+  built locally; no updater artifact was produced because no signing key is
+  present.
+- Retrieval benchmarks with the hashing embedder are unchanged from 0.4.15:
+  v1 Recall@10 / MRR / NDCG@10 0.857 / 0.679 / 0.720, v2 0.826 / 0.788 / 0.791,
+  v3 0.889 / 0.778 / 0.800. No ranking regression.
+- Scale harness: 1K search p50 2.1 ms / p95 4.2 ms / Recall@10 0.90 / 13.8 MiB;
+  10K p50 14.6 ms / p95 24.1 ms / Recall@10 0.95 / 17.6 MiB. The 10K p50 is
+  within noise of the 0.4.1 baseline (15.8 ms). 100K/1M were not run.
+- Existing-vault upgrade: a copy of the machine's 0.4.15 vault (schema v13)
+  opened with the 0.4.16 CLI; 7 memories, 7 revisions and 110 audit entries
+  were reported, the checkpoint verified, and search worked.
+- Backup/restore on that copy: the encrypted 1,019,904-byte backup verified,
+  restore kept 7 memories and 7 revisions, the audit chain verified, and a
+  truncated backup was rejected while the vault stayed usable.
+- Portable export/import of the same vault: 7 memories, 7 revisions and 12
+  entity links were exported and re-imported into a fresh vault with no loss
+  of the supported records.
+- Real local embedding with the installed nomic model: 768 dimensions,
+  English/Thai/empty encoded in 294 ms, `multilingual: false`.
+- Real local generation with SmolLM2-135M: 16 tokens in a 4096-token context in
+  403 ms. Capability probes: structured output 0/5, instruction following 1/2,
+  summarization 1/2, and 0 for text generation, memory enrichment, structured
+  extraction and knowledge comparison.
+- Multilingual E5 real-model validation: **BLOCKED**, no multilingual E5 GGUF is
+  installed on this machine.
+- `cargo audit`: RUSTSEC-2026-0459 on transitive `libsqlite3-sys 0.30.1` and an
+  unmaintained `chrono` warning are recorded in KNOWN_LIMITATIONS; not resolved.
+- No schema change: the vault stays at v13.
+
 ## [0.4.15] - 2026-12-23
 
 Internal development milestone: knowledge-explorer validation, bounded-scan

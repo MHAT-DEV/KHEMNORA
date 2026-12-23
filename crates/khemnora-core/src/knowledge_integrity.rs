@@ -543,6 +543,30 @@ impl Store {
         Ok(classify_claim_groups(&groups, Some(memory_id), limit))
     }
 
+    /// Explain how two specific claims relate: duplicate, explicit
+    /// supersession, contradiction, temporal difference or uncertainty.
+    ///
+    /// It uses the same classifier as the bounded scans, so an explicit pair
+    /// explanation cannot disagree with the integrity report. It is read-only.
+    pub fn explain_claim_pair(
+        &self,
+        left_id: &str,
+        right_id: &str,
+    ) -> Result<ClaimRelationCandidate> {
+        if left_id == right_id {
+            return Err(KhemnoraError::Invalid(
+                "a claim cannot be compared with itself".to_string(),
+            ));
+        }
+        let left = self
+            .get_claim(left_id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("claim {left_id}")))?;
+        let right = self
+            .get_claim(right_id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("claim {right_id}")))?;
+        Ok(classify_claims(&left, &right))
+    }
+
     /// Claim pairs classified as contradictions, temporal differences or
     /// uncertainty. Optionally restricted to one subject text.
     pub fn temporal_conflicts(

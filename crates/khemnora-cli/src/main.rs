@@ -11,10 +11,10 @@ use khemnora_core::{
     persist_extraction, provider_for_vault, related_memories, suggest_relationships,
     summarize_memories, summarize_memory, Config, ContextProfile, ContextRequest, EmbeddingPlan,
     EmbeddingProvider, Entity, EvaluationCase, HandoffRequest, HeuristicTokenizer, HfClient,
-    LoadedEmbedder, Memory, MemoryFilter, MemoryKind, MemoryPatch, ModelFeature, NewDocument,
-    NewEntity, NewMemory, NewNotification, NewRelationship, Notification, NotificationCategory,
-    NotificationFilter, NotificationSeverity, RetrievalQuery, SearchMode, Store, SummaryOptions,
-    VerificationStatus,
+    ImportOptions, LoadedEmbedder, Memory, MemoryExport, MemoryFilter, MemoryKind, MemoryPatch,
+    ModelFeature, NewDocument, NewEntity, NewMemory, NewNotification, NewRelationship,
+    Notification, NotificationCategory, NotificationFilter, NotificationSeverity, RetrievalQuery,
+    SearchMode, Store, SummaryOptions, VerificationStatus,
 };
 
 #[derive(Parser)]
@@ -62,6 +62,27 @@ enum Command {
         /// Confirm replacing the vault (the previous vault is kept next to it)
         #[arg(long)]
         yes: bool,
+    },
+    /// Export memories with supported provenance as a JSON document
+    Export {
+        /// Destination file; must not already exist
+        #[arg(long)]
+        to: PathBuf,
+        /// Include archived memories
+        #[arg(long)]
+        include_archived: bool,
+    },
+    /// Import a memory export (additive; never overwrites)
+    Import {
+        /// Source export file
+        #[arg(long)]
+        from: PathBuf,
+        /// Keep valid records when some records are invalid
+        #[arg(long)]
+        skip_invalid: bool,
+        /// Validate and report without writing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show, verify, checkpoint or export the audit log
     Audit {
@@ -129,6 +150,9 @@ enum Command {
         /// Drop dense matches below this cosine similarity (0.0 - 1.0)
         #[arg(long)]
         min_similarity: Option<f64>,
+        /// Print why each hit was returned (measured signals only)
+        #[arg(long)]
+        explain: bool,
     },
     /// Assemble a compact, budgeted context for a task
     Context {
@@ -489,6 +513,16 @@ enum KnowledgeClaimCommand {
         #[arg(long)]
         note: Option<String>,
     },
+    /// Undo a supersession and make the earlier claim current again
+    UndoSupersede {
+        id: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Show the supersession chain for a claim, oldest first
+    History { id: String },
+    /// Explain how two claims relate: contradiction, temporal, duplicate
+    Explain { left: String, right: String },
     /// Withdraw a claim without a replacement
     Retract {
         id: String,
@@ -540,6 +574,10 @@ enum KnowledgeEntityCommand {
         #[arg(long)]
         memory: Option<String>,
     },
+    /// List an entity's aliases with their review metadata
+    AliasList { entity: String },
+    /// Remove one alias by name
+    AliasRemove { entity: String, alias: String },
     /// Preview an entity merge
     MergePreview { source: String, target: String },
     /// Propose an entity merge (nothing changes)
@@ -2777,6 +2815,113 @@ fn run_cli() -> Result<()> {
                 }
             }
         }
+        Command::Export {
+            to,
+            include_archived,
+        } => {
+            let export = store.export_memories(include_archived)?;
+            let text = serde_json::to_string_pretty(&export)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)
+                .with_context(|| {
+                    format!(
+                        "cannot create {} (an export never overwrites an existing file)",
+                        to.display()
+                    )
+                })?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            let sources: usize = export
+                .memories
+                .iter()
+                .map(|record| record.sources.len())
+                .sum();
+            if cli.json {
+                print_json(&serde_json::json!({
+                    "path": to,
+                    "memories": export.memories.len(),
+                    "documents": export.documents.len(),
+                    "sources": sources,
+                }))?;
+            } else {
+                println!(
+                    "export: {} ({} memories, {} sources, {} documents)",
+                    to.display(),
+                    export.memories.len(),
+                    sources,
+                    export.documents.len()
+                );
+            }
+        }
+        Command::Import {
+            from,
+            skip_invalid,
+            dry_run,
+        } => {
+            let metadata =
+                fs::metadata(&from).with_context(|| format!("cannot read {}", from.display()))?;
+            if metadata.len() > khemnora_core::MAX_IMPORT_BYTES {
+                bail!(
+                    "{} is {} bytes, over the {}-byte import limit; use a vault backup instead",
+                    from.display(),
+                    metadata.len(),
+                    khemnora_core::MAX_IMPORT_BYTES
+                );
+            }
+            let text = fs::read_to_string(&from)
+                .with_context(|| format!("cannot read {}", from.display()))?;
+            let export = MemoryExport::from_json(&text)?;
+            let report = store.import_memories(
+                &export,
+                &ImportOptions {
+                    dry_run,
+                    skip_invalid,
+                },
+                &actor,
+            )?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "import{}{}: {} memories, {} sources, {} revisions, {} entity links, {} memory links",
+                    if dry_run { " (dry run)" } else { "" },
+                    if dry_run { ", nothing written" } else { "" },
+                    report.imported_memories,
+                    report.imported_sources,
+                    report.imported_revisions,
+                    report.imported_entity_links,
+                    report.imported_memory_links
+                );
+                if report.duplicate_memories > 0 {
+                    println!("duplicates skipped: {}", report.duplicate_memories);
+                }
+                if report.imported_documents + report.reused_documents > 0 {
+                    println!(
+                        "documents: {} created, {} reused",
+                        report.imported_documents, report.reused_documents
+                    );
+                }
+                if report.skipped_total > 0 {
+                    println!("skipped: {}", report.skipped_total);
+                    for skip in &report.skipped {
+                        println!("  {}: {}", skip.record, skip.reason);
+                    }
+                    if report.skipped_total > report.skipped.len() {
+                        println!(
+                            "  ... {} more not shown",
+                            report.skipped_total - report.skipped.len()
+                        );
+                    }
+                }
+            }
+            if !dry_run {
+                // Imported rows are authoritative; derived indexes must catch up.
+                let loaded = load_embedder(&config);
+                store.reindex(loaded.as_ref())?;
+            }
+        }
         Command::Audit {
             limit,
             verify,
@@ -2921,6 +3066,7 @@ fn run_cli() -> Result<()> {
             no_ann,
             mode,
             min_similarity,
+            explain,
         } => {
             let (plan, loaded) = load_embedder_with_plan(&config);
             let embedder = loaded.as_ref();
@@ -2971,6 +3117,11 @@ fn run_cli() -> Result<()> {
                     );
                     if let Some(similarity) = hit.vector_similarity {
                         println!("   vector similarity: {similarity:.3}");
+                    }
+                    if explain {
+                        for reason in hit.explanation() {
+                            println!("   why: {reason}");
+                        }
                     }
                     for source in &hit.sources {
                         println!(
@@ -6733,6 +6884,51 @@ fn run_knowledge_claim(
             let claim = store.supersede_claim(&old, &new, note.as_deref(), actor)?;
             print_claim(&claim, json)
         }
+        KnowledgeClaimCommand::UndoSupersede { id, note } => {
+            let claim = store.undo_claim_supersession(&id, actor, note.as_deref())?;
+            print_claim(&claim, json)
+        }
+        KnowledgeClaimCommand::History { id } => {
+            let history = store.claim_history(&id)?;
+            if json {
+                print_json(&history)
+            } else {
+                for (index, claim) in history.iter().enumerate() {
+                    println!(
+                        "{}. {}  [{}]  tx {} .. {}  valid {} .. {}",
+                        index + 1,
+                        claim.id,
+                        claim.status,
+                        claim.tx_from,
+                        claim.tx_to.clone().unwrap_or_else(|| "open".into()),
+                        claim.valid.from.clone().unwrap_or_else(|| "unknown".into()),
+                        claim.valid.to.clone().unwrap_or_else(|| "unknown".into()),
+                    );
+                }
+                Ok(())
+            }
+        }
+        KnowledgeClaimCommand::Explain { left, right } => {
+            let pair = store.explain_claim_pair(&left, &right)?;
+            if json {
+                print_json(&pair)
+            } else {
+                println!("relation:   {}", pair.relation.as_str());
+                println!("score:      {:.3}", pair.score);
+                println!("valid time: {}", pair.valid_relation.as_str());
+                println!(
+                    "compatible: unit={} scope={} polarity={} object={}",
+                    pair.unit_compatible,
+                    pair.scope_compatible,
+                    pair.polarity_compatible,
+                    pair.object_compatible
+                );
+                for reason in &pair.reasons {
+                    println!("  reason: {reason}");
+                }
+                Ok(())
+            }
+        }
         KnowledgeClaimCommand::Retract { id, reason } => {
             let claim = store.retract_claim(&id, &reason, actor)?;
             print_claim(&claim, json)
@@ -6825,6 +7021,47 @@ fn run_knowledge_entity(
                 println!(
                     "alias {alias} -> {entity}: {}",
                     if inserted { "added" } else { "updated" }
+                );
+                Ok(())
+            }
+        }
+        KnowledgeEntityCommand::AliasList { entity } => {
+            let aliases = store.entity_aliases_detailed(&entity)?;
+            if json {
+                print_json(&aliases)
+            } else if aliases.is_empty() {
+                println!("no aliases for {entity}");
+                Ok(())
+            } else {
+                for alias in aliases {
+                    println!(
+                        "{}  [{}]{}  confidence {:.2}{}",
+                        alias.alias,
+                        alias.kind,
+                        alias
+                            .language
+                            .as_deref()
+                            .map(|language| format!(" ({language})"))
+                            .unwrap_or_default(),
+                        alias.confidence,
+                        alias
+                            .source_memory_id
+                            .as_deref()
+                            .map(|memory| format!("  from memory {memory}"))
+                            .unwrap_or_default()
+                    );
+                }
+                Ok(())
+            }
+        }
+        KnowledgeEntityCommand::AliasRemove { entity, alias } => {
+            let removed = store.remove_entity_alias(&entity, &alias, actor)?;
+            if json {
+                print_json(&serde_json::json!({ "removed": removed }))
+            } else {
+                println!(
+                    "alias {alias} -> {entity}: {}",
+                    if removed { "removed" } else { "not found" }
                 );
                 Ok(())
             }

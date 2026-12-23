@@ -408,7 +408,13 @@ impl TimeInterval {
     }
 
     /// Classify the relation to another interval.
+    ///
+    /// A fully unknown interval never equals another one: two missing
+    /// timestamps are not evidence that the facts were valid at the same time.
     pub fn relation_to(&self, other: &Self) -> Result<TemporalRelation> {
+        if self.is_fully_unknown() || other.is_fully_unknown() {
+            return Ok(TemporalRelation::Uncertain);
+        }
         if self == other {
             return Ok(TemporalRelation::Equal);
         }
@@ -1667,6 +1673,153 @@ impl Store {
             .ok_or_else(|| KhemnoraError::NotFound(format!("claim {old_id} after supersede")))
     }
 
+    /// Undo one explicit claim supersession.
+    ///
+    /// The superseded claim becomes current again and the recorded
+    /// `supersedes` relation is marked rejected with the reviewing actor. The
+    /// closure that was undone stays in the audit log: nothing is deleted and
+    /// no claim row is rewritten into a different claim.
+    ///
+    /// It refuses when the replacement is no longer current. Undo the later
+    /// change first, so two branches never become current at once by accident.
+    pub fn undo_claim_supersession(
+        &mut self,
+        id: &str,
+        actor: &str,
+        note: Option<&str>,
+    ) -> Result<Claim> {
+        let tx = self.transaction()?;
+        let claim =
+            read_claim(&tx, id)?.ok_or_else(|| KhemnoraError::NotFound(format!("claim {id}")))?;
+        if claim.status != ClaimStatus::Superseded {
+            return Err(KhemnoraError::Conflict(format!(
+                "claim {id} is not superseded (status {})",
+                claim.status
+            )));
+        }
+        let replacement_id = claim.superseded_by.clone().ok_or_else(|| {
+            KhemnoraError::Conflict(format!("claim {id} has no recorded supersession to undo"))
+        })?;
+        let replacement = read_claim(&tx, &replacement_id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("claim {replacement_id}")))?;
+        if !replacement.is_current() {
+            return Err(KhemnoraError::Conflict(format!(
+                "replacement claim {replacement_id} is no longer current; undo its later change first"
+            )));
+        }
+
+        let now = now_rfc3339();
+        tx.execute(
+            "UPDATE claims SET status = 'asserted', tx_to = NULL, superseded_by = NULL, \
+             updated_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        let reviewed = tx.execute(
+            "UPDATE knowledge_relations SET status = 'rejected', reviewed_at = ?1, \
+             reviewed_by = ?2 WHERE left_kind = 'claim' AND left_id = ?3 \
+             AND right_kind = 'claim' AND right_id = ?4 AND relation = 'supersedes'",
+            params![now, actor, id, replacement_id],
+        )?;
+        audit(
+            &tx,
+            actor,
+            "claim.undo_supersede",
+            "claim",
+            Some(id),
+            serde_json::json!({
+                "superseded_by": replacement_id,
+                "note": note,
+                "relation_marked_rejected": reviewed,
+            }),
+        )?;
+        tx.commit()?;
+        self.get_claim(id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("claim {id} after undo")))
+    }
+
+    /// Full supersession history for one claim, oldest first.
+    ///
+    /// It walks the recorded chain back to the root and then forward, bounded
+    /// to 64 versions. Both the live `superseded_by` pointer and reviewed or
+    /// rejected `supersedes` relations are followed, so an undone correction
+    /// still leaves its history inspectable. Rows are returned unchanged: each
+    /// version keeps its own validity, status and transaction interval.
+    pub fn claim_history(&self, id: &str) -> Result<Vec<Claim>> {
+        const MAX_HISTORY: usize = 64;
+        let mut root = self
+            .get_claim(id)?
+            .ok_or_else(|| KhemnoraError::NotFound(format!("claim {id}")))?;
+
+        // Directed (earlier, later) edges. A supersession is recorded twice
+        // during its live period and once in the relation after an undo; the
+        // set removes the duplicates.
+        let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, superseded_by FROM claims WHERE superseded_by IS NOT NULL \
+                 ORDER BY tx_from, id LIMIT 4096",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                edges.insert(row?);
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT left_id, right_id FROM knowledge_relations \
+                 WHERE relation = 'supersedes' AND left_kind = 'claim' \
+                 AND right_kind = 'claim' AND status IN ('confirmed', 'rejected') \
+                 ORDER BY created_at, id LIMIT 4096",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                edges.insert(row?);
+            }
+        }
+
+        // Back to the root. The set only guards the backward walk; the forward
+        // walk must be able to include the claim we started from.
+        let mut backward_seen = BTreeSet::new();
+        backward_seen.insert(root.id.clone());
+        for _ in 0..MAX_HISTORY {
+            let Some((predecessor, _)) = edges.iter().find(|(_, later)| *later == root.id) else {
+                break;
+            };
+            if !backward_seen.insert(predecessor.clone()) {
+                break;
+            }
+            match self.get_claim(predecessor)? {
+                Some(claim) => root = claim,
+                None => break,
+            }
+        }
+
+        let mut forward_seen = BTreeSet::new();
+        forward_seen.insert(root.id.clone());
+        let mut history = vec![root];
+        while history.len() < MAX_HISTORY {
+            let current = history
+                .last()
+                .map(|claim| claim.id.clone())
+                .unwrap_or_default();
+            let Some((_, next_id)) = edges.iter().find(|(earlier, _)| *earlier == current) else {
+                break;
+            };
+            if !forward_seen.insert(next_id.clone()) {
+                break;
+            }
+            match self.get_claim(next_id)? {
+                Some(claim) => history.push(claim),
+                None => break,
+            }
+        }
+        Ok(history)
+    }
+
     /// Withdraw a claim without a replacement. The row and its evidence stay.
     pub fn retract_claim(&mut self, id: &str, reason: &str, actor: &str) -> Result<Claim> {
         if reason.trim().is_empty() {
@@ -2571,6 +2724,12 @@ mod tests {
         assert_eq!(unknown.overlaps(&bounded).unwrap(), None);
         assert_eq!(
             unknown.relation_to(&bounded).unwrap(),
+            TemporalRelation::Uncertain
+        );
+        // Two missing timestamps are not evidence of equality: classifying
+        // them as Equal turned unknown dates into a contradiction.
+        assert_eq!(
+            unknown.relation_to(&TimeInterval::unbounded()).unwrap(),
             TemporalRelation::Uncertain
         );
         assert_eq!(unknown.contains("2024-03-01T00:00:00Z").unwrap(), None);

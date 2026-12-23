@@ -36,6 +36,7 @@ const hit: RetrievalHit = {
   fts_rank: -1.2,
   vector_similarity: 0.81,
   graph_score: null,
+  entity_matches: ["Acme Corporation"],
   sources: [],
 };
 
@@ -86,6 +87,11 @@ describe("SearchExplorer", () => {
     expect(screen.getByText("fts")).toBeInTheDocument();
     expect(screen.getByText("vector")).toBeInTheDocument();
     expect(screen.getByText("0.870")).toBeInTheDocument();
+    expect(screen.getByText("Why this result")).toBeInTheDocument();
+    expect(
+      screen.getByText("shared entities: Acme Corporation"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("semantic similarity 0.810")).toBeInTheDocument();
 
     await waitFor(() =>
       expect(apiMock.search).toHaveBeenCalledWith(

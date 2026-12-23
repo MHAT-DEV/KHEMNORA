@@ -245,6 +245,74 @@ clean exit. A crash or forced kill of the desktop can still orphan the child.
   The prefixes, capability diagnostic and benchmark fixture are ready, but no
   E5 quality number is claimed.
 
+## 0.4.16 entity retrieval, claim lifecycle and portability
+
+- Entity/alias retrieval is model-free and bounded: at most 10,000 live
+  entities, 20,000 alias rows and 32 matched entities per search. It applies
+  the same metadata filters as every other channel and fuses at weight 0.8, so
+  an entity match does not by itself outrank a direct lexical or dense hit.
+- A corpus-level test links 20 memories to entities whose abbreviations appear
+  in no memory text: alias recall@5 improves after linking, no memory is
+  returned twice, and a repeated run returns identical Recall and MRR.
+- Hit explanations now include shared entity names, temporal validity,
+  verification status and attached evidence. `khem search --explain` and the
+  Desktop Search page expose them; unavailable signals are omitted, not
+  estimated.
+- Claim corrections are reversible and inspectable: history follows the chain
+  from any version (including after an undo), undo restores the earlier claim,
+  marks the reviewed relation rejected and writes an audit entry, and it
+  refuses while the replacement is no longer current.
+- Two claims can be explained as duplicate, supersession, contradiction,
+  temporal difference or uncertainty with the same classifier as the bounded
+  integrity scan.
+- Fixed: two fully unknown validity intervals were classified as `equal`, so
+  missing dates could be reported as a contradiction. They are now
+  `uncertain`; the quality review still labels a differing assertion as a
+  *possible* contradiction for review.
+- Memory synthesis classifies stored support per claim (direct,
+  multiple-sources, inferred, conflicting, insufficient, unsupported) with
+  bounded excerpts. It is a provenance label, not fact verification.
+- Export/import is additive and validated before writing: memories, tags,
+  sources and documents, revision snapshots, entity links and memory links.
+  A dry run writes nothing, a conflicting id is refused (or reported in the
+  explicit partial mode), and a document id collision creates a new document
+  instead of overwriting the user's.
+- Real vault upgrade: a copy of the machine's 0.4.15 vault (schema v13) opened
+  with the 0.4.16 CLI. It reported 7 memories, 7 revisions and 110 audit
+  entries; `vault verify` returned database ok and checkpoint
+  `Verified { seq: 110 }`, and search worked with the lexical fallback.
+- Real backup/restore on that vault copy: the 1,019,904-byte encrypted backup
+  verified, restore kept 7 memories and 7 revisions, and the audit chain
+  verified with one new restore entry (the signed checkpoint is then one entry
+  behind, as the restore note says). A truncated backup was rejected and the
+  vault stayed usable.
+- Real local embedding with the installed nomic model: 768 dimensions,
+  English/Thai/empty encoded in 294 ms, `multilingual: false`.
+- Real local generation with SmolLM2-135M: 16 tokens in a 4096-token context
+  in 403 ms. Capability probes: structured output 0/5, instruction following
+  1/2, summarization 1/2, text generation/memory enrichment/structured
+  extraction/knowledge comparison 0 of their probes. It is not presented as a
+  structured-output model.
+- Multilingual E5 retrieval is **BLOCKED**: no multilingual E5 GGUF is
+  installed on this machine. Prefixes, capability diagnostics and the benchmark
+  fixture are ready; no E5 quality number is claimed.
+- Retrieval benchmarks with the hashing embedder are unchanged from 0.4.15:
+  v1 Recall@10 0.857 / MRR 0.679 / NDCG@10 0.720, v2 0.826 / 0.788 / 0.791,
+  v3 0.889 / 0.778 / 0.800. The entity channel adds no signal to these corpora
+  (they contain no entities), so no ranking regression and no improvement.
+- Scale harness: 1K search p50 2.1 ms, p95 4.2 ms, Recall@10 0.90, 13.8 MiB
+  process memory; 10K search p50 14.6 ms, p95 24.1 ms, Recall@10 0.95,
+  17.6 MiB. The 10K p50 is within noise of the 0.4.1 baseline (15.8 ms); no
+  improvement is claimed. 100K/1M were not run in this milestone.
+- Packaged desktop UI Automation against the 0.4.16 release executable: 33
+  checks passed, 0 failed. Explorer paging, connection evidence,
+  entity-relationship traversal, disconnected and empty results, memory
+  navigation, light/dark brightness, narrow layout and supersession undo with
+  post-undo database and audit verification were driven.
+- Local packaging produced the desktop executable and CLI without updater
+  artifacts: no signing key is present in this environment. Nothing was
+  published.
+
 ## Not qualified
 
 - No multi-hour or multi-day soak test was run. The stress tests above are

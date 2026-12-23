@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::{memory_sources_for, read_memories, Store};
 use crate::embedding::{CosineScorer, Embedder};
 use crate::error::Result;
+use crate::intelligence::{temporal_state, TemporalState};
 use crate::models::{Memory, MemoryKind, MemorySource, VerificationStatus};
 
 /// Reciprocal-rank-fusion smoothing constant.
@@ -21,6 +22,16 @@ const MAX_FTS_TOKENS: usize = 16;
 const MAX_GRAPH_ENTITIES: usize = 1000;
 /// How many fused hits may seed graph expansion.
 const MAX_SEED_HITS: usize = 10;
+/// Maximum entity rows examined for one query-entity match.
+const MAX_QUERY_ENTITY_SCAN: usize = 10_000;
+/// Maximum alias rows examined for one query-entity match.
+const MAX_QUERY_ALIAS_SCAN: usize = 20_000;
+/// Maximum matched entities that may contribute memories to one search.
+const MAX_ENTITY_MATCHES: usize = 32;
+/// Weight of the entity/alias channel in reciprocal-rank fusion. A named
+/// entity match is strong evidence, but it must not outrank a direct lexical
+/// or dense hit by itself.
+const ENTITY_CHANNEL_WEIGHT: f64 = 0.8;
 /// Metadata-filter predicate over `memories m`, with positional parameters
 /// starting at `start`.
 ///
@@ -232,6 +243,9 @@ pub struct RetrievalHit {
     pub vector_similarity: Option<f64>,
     /// Graph proximity score.
     pub graph_score: Option<f64>,
+    /// Entity names or aliases from the query that are linked to this memory.
+    #[serde(default)]
+    pub entity_matches: Vec<String>,
     /// Evidence sources, populated when `include_sources` is set.
     pub sources: Vec<MemorySource>,
 }
@@ -239,8 +253,8 @@ pub struct RetrievalHit {
 impl RetrievalHit {
     /// Human-readable reasons for this hit's rank.
     ///
-    /// It reports only measured channel contributions; it never invents a
-    /// reranker or a model score.
+    /// It reports only measured channel contributions and stored facts about
+    /// the memory; it never invents a reranker, a model score or a confidence.
     pub fn explanation(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         if let Some(rank) = self.fts_rank {
@@ -249,8 +263,55 @@ impl RetrievalHit {
         if let Some(similarity) = self.vector_similarity {
             reasons.push(format!("semantic similarity {similarity:.3}"));
         }
+        if !self.entity_matches.is_empty() {
+            reasons.push(format!(
+                "shared entities: {}",
+                self.entity_matches.join(", ")
+            ));
+        }
         if let Some(score) = self.graph_score {
             reasons.push(format!("knowledge graph proximity {score:.2}"));
+        }
+        match temporal_state(&self.memory, &crate::now_rfc3339()) {
+            TemporalState::Archived => reasons.push("archived".to_string()),
+            TemporalState::Future => reasons.push(
+                self.memory
+                    .valid_from
+                    .as_deref()
+                    .map(|from| format!("not valid yet (valid from {from})"))
+                    .unwrap_or_else(|| "not valid yet".to_string()),
+            ),
+            TemporalState::Expired => reasons.push(
+                self.memory
+                    .valid_to
+                    .as_deref()
+                    .map(|to| format!("expired (valid until {to})"))
+                    .unwrap_or_else(|| "expired".to_string()),
+            ),
+            TemporalState::Active => {
+                if self.memory.valid_from.is_some() || self.memory.valid_to.is_some() {
+                    reasons.push("currently valid".to_string());
+                }
+            }
+        }
+        match self.memory.verification {
+            VerificationStatus::Verified => reasons.push("verification: verified".to_string()),
+            VerificationStatus::UserProvided => {
+                reasons.push("verification: user-provided".to_string())
+            }
+            VerificationStatus::Conflicting => {
+                reasons.push("verification: conflicting (sources disagree)".to_string())
+            }
+            VerificationStatus::Outdated => reasons.push("verification: outdated".to_string()),
+            VerificationStatus::Inference
+            | VerificationStatus::AiGenerated
+            | VerificationStatus::Unverified => {}
+        }
+        if !self.sources.is_empty() {
+            reasons.push(format!(
+                "{} attached evidence source(s)",
+                self.sources.len()
+            ));
         }
         if self.channels.iter().any(|channel| channel == "cue") {
             reasons.push("matched a cue anchor".to_string());
@@ -305,6 +366,10 @@ struct AnnDiagnostics {
     added: usize,
     ms: u64,
 }
+
+/// Output of the entity/alias channel: scored memories and the matched entity
+/// labels per memory.
+type EntityChannel = (Vec<(String, f64)>, HashMap<String, Vec<String>>);
 
 /// Output of the graph channel: scored memories and the entities visited.
 struct GraphChannelOutput {
@@ -402,6 +467,14 @@ impl Store {
         }
         let candidate_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
 
+        // Entity/alias channel: a query that names an entity, or one of its
+        // aliases, also retrieves the memories linked to it. It needs no
+        // embedding model and never merges or invents entities.
+        let (entity_entries, entity_labels) = match query.text.as_deref() {
+            Some(text) => self.entity_query_channel(text, query, pool)?,
+            None => (Vec::new(), HashMap::new()),
+        };
+
         // 2-4. Lexical, exact dense and cue channels. ANN only proposes
         // candidates; the dense score is always exact cosine over them.
         let mut channels: Vec<(&'static str, Vec<(String, f64)>)> = Vec::new();
@@ -425,6 +498,9 @@ impl Store {
         lap("vector", &mut mark, &mut timings);
         if query.cue.is_some() {
             channels.push(("cue", cue_entries));
+        }
+        if !entity_entries.is_empty() {
+            channels.push(("entity", entity_entries));
         }
         let filter_only = query.text.is_none() && query.cue.is_none() && query.entity_id.is_none();
         if filter_only {
@@ -547,6 +623,7 @@ impl Store {
                 fts_rank: entry.fts_rank,
                 vector_similarity: entry.vector_similarity,
                 graph_score: entry.graph_score,
+                entity_matches: entity_labels.get(&memory_id).cloned().unwrap_or_default(),
                 sources,
             });
         }
@@ -918,6 +995,200 @@ impl Store {
             visited_entities: visited.into_iter().collect(),
         })
     }
+
+    /// Entity/alias channel: memories linked to entities named in the query.
+    ///
+    /// The entity and alias scans are bounded and deterministic, merged entities
+    /// are skipped (their memories belong to the redirect target), and the
+    /// returned labels are the matched names for the hit explanation. It works
+    /// without an embedding model.
+    fn entity_query_channel(
+        &self,
+        text: &str,
+        query: &RetrievalQuery,
+        pool: usize,
+    ) -> Result<EntityChannel> {
+        let folded = crate::knowledge::fold_for_match(text);
+        if folded.trim().is_empty() || pool == 0 {
+            return Ok((Vec::new(), HashMap::new()));
+        }
+
+        // Longest matched term per entity: a specific name beats a shorter
+        // alias, and the label shown to the user is the term that matched.
+        let mut best: HashMap<String, (String, usize)> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, name FROM entities WHERE merged_into IS NULL \
+                 ORDER BY id LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([MAX_QUERY_ENTITY_SCAN as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, name) = row?;
+                if let Some(length) = matched_term_length(&folded, &name) {
+                    match best.get_mut(&id) {
+                        Some(entry) if entry.1 >= length => {}
+                        Some(entry) => *entry = (name, length),
+                        None => {
+                            best.insert(id, (name, length));
+                        }
+                    }
+                }
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT a.entity_id, a.alias FROM entity_aliases a \
+                 JOIN entities e ON e.id = a.entity_id \
+                 WHERE e.merged_into IS NULL \
+                 ORDER BY a.entity_id, a.normalized_alias LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([MAX_QUERY_ALIAS_SCAN as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, alias) = row?;
+                if let Some(length) = matched_term_length(&folded, &alias) {
+                    match best.get_mut(&id) {
+                        Some(entry) if entry.1 >= length => {}
+                        Some(entry) => *entry = (alias, length),
+                        None => {
+                            best.insert(id, (alias, length));
+                        }
+                    }
+                }
+            }
+        }
+        if best.is_empty() {
+            return Ok((Vec::new(), HashMap::new()));
+        }
+
+        let mut matched: Vec<(String, String, usize)> = best
+            .into_iter()
+            .map(|(id, (label, length))| (id, label, length))
+            .collect();
+        matched.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        matched.truncate(MAX_ENTITY_MATCHES);
+
+        // Entity ids occupy ?1..?n, so the filter clause starts after them and
+        // its values must be bound in that same order.
+        let (filter, filter_values) = filter_clause(query, matched.len() + 1);
+        let placeholders = (1..=matched.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut values: Vec<rusqlite::types::Value> = matched
+            .iter()
+            .map(|(entity_id, _, _)| rusqlite::types::Value::Text(entity_id.clone()))
+            .collect();
+        values.extend(filter_values);
+        let limit_placeholder = values.len() + 1;
+        values.push(rusqlite::types::Value::Integer(pool as i64));
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.id FROM memories m WHERE EXISTS (\
+               SELECT 1 FROM memory_entities me \
+               WHERE me.memory_id = m.id AND me.entity_id IN ({placeholders})\
+             ) AND {filter} \
+             ORDER BY m.importance DESC, m.updated_at DESC, m.id \
+             LIMIT ?{limit_placeholder}"
+        ))?;
+        let memory_ids: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(values), |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if memory_ids.is_empty() {
+            return Ok((Vec::new(), HashMap::new()));
+        }
+
+        let mut labels: HashMap<String, BTreeSet<String>> = HashMap::new();
+        {
+            let entity_placeholders = (1..=matched.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let memory_start = matched.len() + 1;
+            let memory_placeholders = (memory_start..memory_start + memory_ids.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut params_values: Vec<rusqlite::types::Value> = matched
+                .iter()
+                .map(|(entity_id, _, _)| rusqlite::types::Value::Text(entity_id.clone()))
+                .collect();
+            params_values.extend(memory_ids.iter().cloned().map(rusqlite::types::Value::Text));
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT memory_id, entity_id FROM memory_entities \
+                 WHERE entity_id IN ({entity_placeholders}) \
+                 AND memory_id IN ({memory_placeholders})"
+            ))?;
+            let labels_by_entity: HashMap<&str, &str> = matched
+                .iter()
+                .map(|(id, label, _)| (id.as_str(), label.as_str()))
+                .collect();
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_values), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (memory_id, entity_id) = row?;
+                if let Some(label) = labels_by_entity.get(entity_id.as_str()) {
+                    labels
+                        .entry(memory_id)
+                        .or_default()
+                        .insert((*label).to_string());
+                }
+            }
+        }
+
+        let mut entries: Vec<(String, f64)> = memory_ids
+            .into_iter()
+            .map(|memory_id| {
+                let count = labels.get(&memory_id).map(|set| set.len()).unwrap_or(0) as f64;
+                (memory_id, count)
+            })
+            .collect();
+        entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let labels: HashMap<String, Vec<String>> = labels
+            .into_iter()
+            .map(|(memory_id, set)| (memory_id, set.into_iter().take(3).collect()))
+            .collect();
+        Ok((entries, labels))
+    }
+}
+
+/// Length of `term` when it occurs in `haystack` as a meaningful match.
+///
+/// ASCII terms respect word boundaries so `AI` never matches inside `said`;
+/// unspaced scripts (Thai, CJK) are matched as substrings, which is the only
+/// available boundary there. One-character terms are ignored as noise.
+fn matched_term_length(haystack: &str, term: &str) -> Option<usize> {
+    let normalized = crate::knowledge::fold_for_match(term);
+    let normalized = normalized.trim();
+    if normalized.chars().count() < 2 {
+        return None;
+    }
+    if normalized.is_ascii() {
+        contains_ascii_term(haystack, normalized).then_some(normalized.len())
+    } else if haystack.contains(normalized) {
+        Some(normalized.chars().count())
+    } else {
+        None
+    }
+}
+
+/// ASCII term match that respects word boundaries.
+fn contains_ascii_term(haystack: &str, term: &str) -> bool {
+    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    let mut start = 0usize;
+    while let Some(position) = haystack[start..].find(term) {
+        let absolute = start + position;
+        let before = haystack[..absolute].chars().next_back();
+        let after = haystack[absolute + term.len()..].chars().next();
+        if boundary(before) && boundary(after) {
+            return true;
+        }
+        start = absolute + term.len().max(1);
+    }
+    false
 }
 
 /// Content units for overlap comparison: words plus Thai bigram phrases.
@@ -1029,7 +1300,11 @@ fn fuse_channel(
         // tail is weaker evidence than a dense neighbor. Weighting the lexical
         // channel below the dense one keeps exact matches strong without
         // letting weak keyword overlap outrank a semantic hit.
-        let weight = if name == "fts" { 0.6 } else { 1.0 };
+        let weight = match name {
+            "fts" => 0.6,
+            "entity" => ENTITY_CHANNEL_WEIGHT,
+            _ => 1.0,
+        };
         entry.score += weight / (RRF_K + index as f64 + 1.0);
         entry.channels.insert(name);
         match name {
@@ -1934,5 +2209,237 @@ mod tests {
         let result = store.hybrid_search(&earlier, &embedder).expect("search");
         assert_eq!(result.candidate_count, 1);
         assert_eq!(result.hits[0].memory.id, old.id);
+    }
+
+    #[test]
+    fn entity_alias_in_query_retrieves_linked_memory_without_lexical_overlap() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let entity = store
+            .create_entity(&NewEntity::new("Acme Corporation", "organization"), "test")
+            .unwrap();
+        store
+            .add_entity_alias(&entity.id, "ACME", "abbreviation", None, 0.9, None, "test")
+            .unwrap();
+        // The memory never contains the word Acme, so only the entity channel
+        // can connect the query to it.
+        let memory = semantic(&mut store, "Quarterly revenue grew by ten percent");
+        let unrelated = semantic(&mut store, "Cats sleep for many hours");
+        store
+            .link_memory_entity(&memory.id, &entity.id, "subject", "test")
+            .unwrap();
+
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("what did ACME report")
+                },
+                &embedder,
+            )
+            .expect("search");
+        let hit = result
+            .hits
+            .iter()
+            .find(|hit| hit.memory.id == memory.id)
+            .expect("alias-linked memory is retrieved");
+        assert!(hit.channels.iter().any(|channel| channel == "entity"));
+        assert_eq!(hit.entity_matches, vec!["ACME".to_string()]);
+        assert!(
+            hit.explanation()
+                .iter()
+                .any(|reason| reason.contains("shared entities: ACME")),
+            "{:?}",
+            hit.explanation()
+        );
+        assert!(result.hits.iter().all(|hit| hit.memory.id != unrelated.id));
+    }
+
+    #[test]
+    fn entity_matching_respects_word_boundaries_and_metadata_filters() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let entity = store
+            .create_entity(&NewEntity::new("AI", "field"), "test")
+            .unwrap();
+        let mut new = NewMemory::new(MemoryKind::Project, "Model evaluation notes");
+        new.importance = 1.0;
+        let memory = store.create_memory(&new, "test").unwrap();
+        let semantic = NewMemory::new(MemoryKind::Semantic, "Model evaluation summary");
+        let semantic = store.create_memory(&semantic, "test").unwrap();
+        for linked in [&memory, &semantic] {
+            store
+                .link_memory_entity(&linked.id, &entity.id, "subject", "test")
+                .unwrap();
+        }
+
+        // "said" contains the letters "ai" but not the word AI.
+        let inside_word = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("she said nothing")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(inside_word
+            .hits
+            .iter()
+            .all(|hit| hit.entity_matches.is_empty()));
+
+        let exact = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("AI evaluation")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(exact
+            .hits
+            .iter()
+            .any(|hit| hit.memory.id == memory.id && hit.entity_matches == vec!["AI".to_string()]));
+
+        // The entity channel applies the same metadata filters as every other
+        // channel: a Semantic-only request must keep the linked Semantic memory
+        // and drop the linked Project memory.
+        let filtered = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    kind: Some(MemoryKind::Semantic),
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("AI evaluation")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(filtered.hits.iter().all(|hit| hit.memory.id != memory.id));
+        assert!(
+            filtered.hits.iter().any(|hit| hit.memory.id == semantic.id),
+            "the filter must keep the matching memory: {:?}",
+            filtered
+                .hits
+                .iter()
+                .map(|hit| hit.memory.id.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn entity_channel_deduplicates_memories_and_skips_merged_entities() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let alpha = store
+            .create_entity(&NewEntity::new("Alpha Project", "project"), "test")
+            .unwrap();
+        let beta = store
+            .create_entity(&NewEntity::new("Beta Project", "project"), "test")
+            .unwrap();
+        let memory = semantic(&mut store, "Shared planning document");
+        store
+            .link_memory_entity(&memory.id, &alpha.id, "mentioned", "test")
+            .unwrap();
+        store
+            .link_memory_entity(&memory.id, &beta.id, "mentioned", "test")
+            .unwrap();
+
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("Alpha Project and Beta Project status")
+                },
+                &embedder,
+            )
+            .expect("search");
+        let matches: Vec<&RetrievalHit> = result
+            .hits
+            .iter()
+            .filter(|hit| hit.memory.id == memory.id)
+            .collect();
+        assert_eq!(matches.len(), 1, "one memory, not one hit per entity");
+        assert_eq!(
+            matches[0].entity_matches,
+            vec!["Alpha Project".to_string(), "Beta Project".to_string()]
+        );
+
+        // A merged entity is a redirect, not a live identity: its name must not
+        // seed the channel even if rows still reference it.
+        store
+            .conn
+            .execute(
+                "UPDATE entities SET merged_into = ?1 WHERE id = ?2",
+                params![alpha.id, beta.id],
+            )
+            .unwrap();
+        let after_merge = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    mode: SearchMode::Lexical,
+                    ..RetrievalQuery::for_text("Beta Project status")
+                },
+                &embedder,
+            )
+            .expect("search");
+        assert!(after_merge
+            .hits
+            .iter()
+            .all(|hit| hit.entity_matches.is_empty()));
+    }
+
+    #[test]
+    fn explanation_reports_temporal_and_evidence_facts() {
+        let mut store = setup();
+        let embedder = HashingEmbedder::default();
+        let mut new = NewMemory::new(MemoryKind::Semantic, "Retired policy text");
+        new.valid_from = Some("2020-01-01T00:00:00Z".into());
+        new.valid_to = Some("2021-01-01T00:00:00Z".into());
+        new.verification = VerificationStatus::Verified;
+        let memory = store.create_memory(&new, "test").unwrap();
+        store
+            .attach_source(&memory.id, None, Some("page 2"), Some("quote"), "test")
+            .unwrap();
+
+        // No text query: the metadata/filter channel materializes every
+        // candidate, so the explanation can be inspected in isolation.
+        let result = store
+            .hybrid_search(
+                &RetrievalQuery {
+                    include_sources: true,
+                    ..RetrievalQuery::default()
+                },
+                &embedder,
+            )
+            .expect("search");
+        let hit = result
+            .hits
+            .iter()
+            .find(|hit| hit.memory.id == memory.id)
+            .expect("hit");
+        let explanation = hit.explanation();
+        assert!(
+            explanation
+                .iter()
+                .any(|reason| reason.starts_with("expired")),
+            "{explanation:?}"
+        );
+        assert!(explanation
+            .iter()
+            .any(|reason| reason == "verification: verified"));
+        assert!(explanation
+            .iter()
+            .any(|reason| reason == "1 attached evidence source(s)"));
+    }
+
+    #[test]
+    fn ascii_term_matching_never_matches_inside_words() {
+        // Callers fold both sides; this helper only decides boundaries.
+        assert!(contains_ascii_term("use the ai model", "ai"));
+        assert!(!contains_ascii_term("she said nothing", "ai"));
+        assert!(!contains_ascii_term("trust the result", "rust"));
+        assert!(contains_ascii_term("rust and sqlite", "rust"));
+        assert!(contains_ascii_term("(ai)", "ai"));
     }
 }

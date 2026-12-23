@@ -299,6 +299,7 @@ khem init
 khem mem add semantic "SQLite WAL lets readers run during a write" --tag sqlite --verification user_provided
 khem mem list --kind semantic
 khem search "how does WAL work" --tag sqlite --limit 5
+khem search "WAL concurrency" --explain   # why each hit was returned
 
 # Context and handoff for an LLM task
 khem context "explain WAL concurrency" --profile balanced --budget 1200
@@ -312,6 +313,11 @@ khem graph show <entity-id> --depth 2
 # Knowledge intelligence: claims, integrity, reversible consolidation
 khem knowledge claim add Acme employees 120 --number 120 --unit people --valid-from 2024-01-01T00:00:00Z --valid-to 2025-01-01T00:00:00Z
 khem knowledge claim list --subject Acme
+khem knowledge claim history <claim-id>        # every superseded version, oldest first
+khem knowledge claim explain <claim-a> <claim-b>  # contradiction, temporal, duplicate
+khem knowledge claim undo-supersede <claim-id> --note "wrong correction"
+khem knowledge entity alias-list <entity-id>
+khem knowledge entity alias-remove <entity-id> "ACME"
 khem knowledge scan --near-threshold 0.5
 khem knowledge consolidate preview <target-memory-id> <member-memory-id>
 khem knowledge proposal review <proposal-id> --approve
@@ -327,6 +333,11 @@ khem ann verify
 khem audit --verify
 khem backup --to D:\backups\khemnora.db
 khem recovery status
+
+# Portable user-owned knowledge (memories, sources, revisions, links)
+khem export --to D:\exports\khemnora-memories.json
+khem import --from D:\exports\khemnora-memories.json --dry-run
+khem import --from D:\exports\khemnora-memories.json
 ```
 
 Every command accepts `--json` for machine-readable output.
@@ -603,6 +614,14 @@ coverage and detect a changed vault, summary attribution works per claim with
 Thai-aware matching and conflict/outdated flags, and a GGUF capability check
 refuses generation models before they are loaded as embedders. Internal
 milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.16 makes retrieval entity-aware without a model: a query that names an
+entity or alias also finds its linked memories, and every hit can explain its
+lexical, semantic, entity, graph, temporal and evidence signals in the CLI and
+Desktop. Claim corrections become reversible and inspectable as a history, and
+two claims can be explained as duplicate, supersession, contradiction,
+temporal difference or uncertainty. It also fixes unknown validity dates being
+treated as equal and therefore as a possible contradiction. Internal milestone,
+no public release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

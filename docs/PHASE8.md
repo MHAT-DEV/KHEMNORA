@@ -51,7 +51,10 @@ Implemented in `intelligence.rs` and covered by `tests/intelligence.rs`:
   partial-overlap detection and never merges.
 - **Synthesis with provenance**: `synthesize_memories` returns verbatim claims
   with memory ids, collected document ids, conflicts from explicit
-  `contradicts` links and a `missing_provenance` list. A missing id fails the
+  `contradicts` links and a `missing_provenance` list. Each claim is classified
+  by its stored support (`direct`, `multiple_sources`, `inferred`,
+  `conflicting`, `insufficient`, `unsupported`) with bounded source excerpts;
+  this is a provenance label, not fact verification. A missing id fails the
   request instead of being dropped.
 - **Explainability**: `explain_memory` returns the memory, temporal state,
   score, revision summaries, sources, links and supersession direction.

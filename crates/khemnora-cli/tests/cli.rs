@@ -821,6 +821,142 @@ fn knowledge_claim_scan_and_consolidation_round_trip() {
 }
 
 #[test]
+fn claim_history_undo_and_pair_explanation_round_trip() {
+    use serde_json::Value;
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    assert!(run(&vault, &["init"]).status.success());
+
+    let add_claim = |object: &str, from: &str| -> String {
+        let output = run(
+            &vault,
+            &[
+                "--json",
+                "knowledge",
+                "claim",
+                "add",
+                "Bangkok",
+                "population",
+                object,
+                "--valid-from",
+                from,
+            ],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        let value: Value = serde_json::from_str(&stdout(&output)).expect("claim json");
+        value["id"].as_str().expect("claim id").to_string()
+    };
+    let first = add_claim("8 million", "2020-01-01T00:00:00Z");
+    let second = add_claim("9 million", "2024-01-01T00:00:00Z");
+
+    let superseded = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "claim",
+            "supersede",
+            &first,
+            &second,
+            "--note",
+            "new census",
+        ],
+    );
+    assert!(superseded.status.success(), "{}", stderr(&superseded));
+
+    let history = run(&vault, &["--json", "knowledge", "claim", "history", &first]);
+    assert!(history.status.success(), "{}", stderr(&history));
+    let history: Value = serde_json::from_str(&stdout(&history)).expect("history json");
+    assert_eq!(history.as_array().map(Vec::len), Some(2), "{history}");
+
+    let explained = run(
+        &vault,
+        &["--json", "knowledge", "claim", "explain", &first, &second],
+    );
+    assert!(explained.status.success(), "{}", stderr(&explained));
+    let explained: Value = serde_json::from_str(&stdout(&explained)).expect("explain json");
+    assert_eq!(
+        explained["relation"].as_str(),
+        Some("supersedes"),
+        "{explained}"
+    );
+
+    let undone = run(
+        &vault,
+        &[
+            "--json",
+            "knowledge",
+            "claim",
+            "undo-supersede",
+            &first,
+            "--note",
+            "wrong correction",
+        ],
+    );
+    assert!(undone.status.success(), "{}", stderr(&undone));
+    let undone: Value = serde_json::from_str(&stdout(&undone)).expect("undo json");
+    assert_eq!(undone["status"].as_str(), Some("asserted"), "{undone}");
+
+    // The undone correction is still inspectable from the other side.
+    let history = run(
+        &vault,
+        &["--json", "knowledge", "claim", "history", &second],
+    );
+    assert!(history.status.success(), "{}", stderr(&history));
+    let history: Value = serde_json::from_str(&stdout(&history)).expect("history json");
+    assert_eq!(history.as_array().map(Vec::len), Some(2), "{history}");
+
+    let entity = run(
+        &vault,
+        &[
+            "--json",
+            "entity",
+            "add",
+            "Acme Corporation",
+            "--type",
+            "organization",
+        ],
+    );
+    assert!(entity.status.success(), "{}", stderr(&entity));
+    let entity: Value = serde_json::from_str(&stdout(&entity)).expect("entity json");
+    let entity_id = entity["id"].as_str().expect("entity id");
+
+    let added = run(
+        &vault,
+        &[
+            "knowledge",
+            "entity",
+            "alias-add",
+            entity_id,
+            "ACME",
+            "--kind",
+            "abbreviation",
+        ],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    let listed = run(
+        &vault,
+        &["--json", "knowledge", "entity", "alias-list", entity_id],
+    );
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains("ACME"), "{}", stdout(&listed));
+    let removed = run(
+        &vault,
+        &["knowledge", "entity", "alias-remove", entity_id, "ACME"],
+    );
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(stdout(&removed).contains("removed"), "{}", stdout(&removed));
+    let listed = run(
+        &vault,
+        &["--json", "knowledge", "entity", "alias-list", entity_id],
+    );
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(!stdout(&listed).contains("ACME"), "{}", stdout(&listed));
+}
+
+#[test]
 fn embeddings_status_and_models_work_without_a_model() {
     let _guard = vault_lock();
     let dir = TempDir::new().expect("tempdir");
@@ -869,12 +1005,101 @@ fn search_modes_round_trip() {
         );
     }
 
+    let explained = run(&vault, &["search", "capital of Thailand", "--explain"]);
+    assert!(explained.status.success(), "{}", stderr(&explained));
+    let text = stdout(&explained);
+    assert!(text.contains("why:"), "{text}");
+    assert!(text.contains("fused score"), "{text}");
+
     let bad = run(&vault, &["search", "anything", "--mode", "telepathic"]);
     assert!(!bad.status.success());
     assert!(
         stderr(&bad).contains("unknown search mode"),
         "{}",
         stderr(&bad)
+    );
+}
+
+#[test]
+fn memory_export_and_import_round_trip_between_vaults() {
+    use serde_json::Value;
+
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let source = dir.path().join("source");
+    let target = dir.path().join("target");
+    let file = dir.path().join("memories.json");
+    assert!(run(&source, &["init"]).status.success());
+    assert!(run(&target, &["init"]).status.success());
+    let added = run(
+        &source,
+        &[
+            "mem",
+            "add",
+            "semantic",
+            "Back up before upgrading the database",
+            "--tag",
+            "ops",
+        ],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let exported = run(
+        &source,
+        &["--json", "export", "--to", file.to_str().unwrap()],
+    );
+    assert!(exported.status.success(), "{}", stderr(&exported));
+    let exported: Value = serde_json::from_str(&stdout(&exported)).expect("export json");
+    assert_eq!(exported["memories"], 1);
+
+    // An export never overwrites an existing file.
+    let again = run(&source, &["export", "--to", file.to_str().unwrap()]);
+    assert!(!again.status.success());
+
+    let dry = run(
+        &target,
+        &[
+            "--json",
+            "import",
+            "--from",
+            file.to_str().unwrap(),
+            "--dry-run",
+        ],
+    );
+    assert!(dry.status.success(), "{}", stderr(&dry));
+    let dry: Value = serde_json::from_str(&stdout(&dry)).expect("dry json");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["imported_memories"], 1);
+    let empty = run(&target, &["mem", "list"]);
+    assert!(empty.status.success());
+    assert!(!stdout(&empty).contains("Back up before upgrading"));
+
+    let imported = run(
+        &target,
+        &["--json", "import", "--from", file.to_str().unwrap()],
+    );
+    assert!(imported.status.success(), "{}", stderr(&imported));
+    let imported: Value = serde_json::from_str(&stdout(&imported)).expect("import json");
+    assert_eq!(imported["imported_memories"], 1);
+    let listed = run(&target, &["mem", "list"]);
+    assert!(listed.status.success());
+    assert!(stdout(&listed).contains("Back up before upgrading"));
+
+    let duplicate = run(
+        &target,
+        &["--json", "import", "--from", file.to_str().unwrap()],
+    );
+    assert!(duplicate.status.success(), "{}", stderr(&duplicate));
+    let duplicate: Value = serde_json::from_str(&stdout(&duplicate)).expect("duplicate json");
+    assert_eq!(duplicate["imported_memories"], 0);
+    assert_eq!(duplicate["duplicate_memories"], 1);
+
+    let missing = run(&target, &["import", "--from", "does-not-exist.json"]);
+    assert!(!missing.status.success());
+    assert!(
+        stderr(&missing).contains("cannot read"),
+        "{}",
+        stderr(&missing)
     );
 }
 

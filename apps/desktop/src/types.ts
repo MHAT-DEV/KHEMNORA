@@ -113,6 +113,8 @@ export interface RetrievalHit {
   fts_rank: number | null;
   vector_similarity: number | null;
   graph_score: number | null;
+  /** Query entity names or aliases linked to this memory. */
+  entity_matches: string[];
   sources: MemorySource[];
 }
 

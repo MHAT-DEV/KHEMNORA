@@ -861,10 +861,19 @@ impl McpServer {
                     },
                 )
                 .map_err(tool_error)?;
+            let history = self.store.claim_history(&claim_id).map_err(tool_error)?;
             out.insert("claim".into(), as_json(claim)?);
             out.insert("evidence".into(), as_json(evidence)?);
             out.insert("confidence".into(), as_json(confidence)?);
+            out.insert("history".into(), as_json(history)?);
             out.insert("relations".into(), as_json(relations)?);
+            if let Some(other) = optional_str(args, "compare_claim_id")? {
+                let pair = self
+                    .store
+                    .explain_claim_pair(&claim_id, &other)
+                    .map_err(tool_error)?;
+                out.insert("comparison".into(), as_json(pair)?);
+            }
             selected = true;
         }
 
@@ -2702,11 +2711,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": tool_name::KNOWLEDGE_QUERY,
-            "description": "Explain claims, evidence, confidence, provenance lineage and knowledge relations for a claim, memory, entity or subject.",
+            "description": "Explain claims, evidence, confidence, supersession history, pairwise claim relations, provenance lineage and knowledge relations for a claim, memory, entity or subject. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "claim_id": { "type": "string" },
+                    "compare_claim_id": { "type": "string", "description": "Second claim to classify against claim_id." },
                     "memory_id": { "type": "string" },
                     "entity_id": { "type": "string" },
                     "subject": { "type": "string", "description": "Claim subject text." },

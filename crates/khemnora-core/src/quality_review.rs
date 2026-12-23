@@ -613,7 +613,15 @@ impl Store {
                     }
                 }
                 KnowledgeRelationKind::Related => RelatedKnowledgeKind::Complementary,
-                KnowledgeRelationKind::Uncertain => RelatedKnowledgeKind::Uncertain,
+                KnowledgeRelationKind::Uncertain => {
+                    if !candidate.object_compatible || !candidate.polarity_compatible {
+                        // Different assertion, unknown validity: review it as a
+                        // possible conflict instead of hiding it as uncertain.
+                        RelatedKnowledgeKind::PossibleConflict
+                    } else {
+                        RelatedKnowledgeKind::Uncertain
+                    }
+                }
             };
             let mut evidence = candidate.reasons.clone();
             evidence.push(format!(
@@ -1208,12 +1216,25 @@ fn claim_issue(
                 "Claims differ and are valid at different times",
             )
         }
-        KnowledgeRelationKind::Uncertain => (
-            QualityIssueKind::Uncertain,
-            QualityCertainty::Candidate,
-            QualityAssessment::Uncertain,
-            "Claims cannot be compared confidently",
-        ),
+        KnowledgeRelationKind::Uncertain => {
+            if !candidate.object_compatible || !candidate.polarity_compatible {
+                // Same subject and predicate but different assertion, with an
+                // unknown boundary: a possible conflict, never a verdict.
+                (
+                    QualityIssueKind::Contradiction,
+                    QualityCertainty::Candidate,
+                    QualityAssessment::PossibleContradiction,
+                    "Claims may contradict each other; validity is unknown",
+                )
+            } else {
+                (
+                    QualityIssueKind::Uncertain,
+                    QualityCertainty::Candidate,
+                    QualityAssessment::Uncertain,
+                    "Claims cannot be compared confidently",
+                )
+            }
+        }
         KnowledgeRelationKind::Related => return None,
     };
 
