@@ -307,21 +307,22 @@ try {
         $app = $null
 
         # Manual rollback path: a binary rollback alone cannot open a vault that
-        # was migrated to a newer schema. The product keeps a verified
-        # pre-migration copy, so restore it first, then reinstall the old build.
+        # was migrated to a newer schema. Reinstall the old build first, then
+        # restore the verified pre-migration copy with that version's CLI: the
+        # current CLI migrates the restored vault forward again.
         # The supervisor handles the in-app binary rollback.
         $migrationBackup = Get-ChildItem -LiteralPath $upgradeVault -Filter 'khemnora.db.pre-migrate-*.bak' -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         Check 'Pre-migration vault backup exists for rollback' ($null -ne $migrationBackup) `
             $(if ($migrationBackup) { $migrationBackup.FullName } else { 'no pre-migration backup was kept' })
-        if ($migrationBackup) {
-            & $cli --vault $upgradeVault recovery restore $migrationBackup.FullName --yes | Out-Null
-            Check 'Pre-migration vault backup restores' ($LASTEXITCODE -eq 0)
-        }
         $rollbackUninstall = Uninstall-Msi -Path $MsiPath -Label 'rollback'
         Check 'New version uninstalls for the rollback test' ($rollbackUninstall.ExitCode -eq 0 -or $rollbackUninstall.ExitCode -eq 3010) "exit=$($rollbackUninstall.ExitCode)"
         $rollbackInstall = Install-Msi -Path $PreviousMsi -Label 'rollback'
         Check 'Previous version reinstalls for the rollback test' ($rollbackInstall.ExitCode -eq 0 -or $rollbackInstall.ExitCode -eq 3010) "exit=$($rollbackInstall.ExitCode)"
+        if ($migrationBackup) {
+            & $oldCliStable --vault $upgradeVault recovery restore $migrationBackup.FullName --yes | Out-Null
+            Check 'Pre-migration vault backup restores under the previous version' ($LASTEXITCODE -eq 0)
+        }
         $rollbackState = Get-VaultState -Vault $upgradeVault -Cli $oldCliStable -Label 'after rollback'
         Compare-VaultState -Before $upgradeBefore -After $rollbackState -Label 'after rollback' `
             -AllowDatabaseChange -ConfigMayChange
