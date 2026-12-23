@@ -648,6 +648,14 @@ bundling and fails closed without production signing. It also migrates from
 unmaintained `chrono` to `jiff`, normalizes multilingual text with NFKC, and
 adds a read-only installer isolation preflight. Internal milestone, no public
 release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.20 closes release-gate gaps: a reproducible readiness gate with explicit
+PASS/FAIL/BLOCKED/NOT TESTED states, hardened installer and updater lifecycle
+harnesses (production-profile rejection, MSI validation, vault integrity,
+deliberate interruption, retry/repair and rollback), an updater origin and
+downgrade guard, and an explicit lexical/English-first v0.5.0 retrieval scope.
+Installer lifecycle and in-app updater runtime evidence remain blocked without
+a disposable Windows machine. Internal milestone, no public release
+([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

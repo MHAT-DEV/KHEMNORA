@@ -1,7 +1,7 @@
 //! Verify signed updater artifacts before a release is published.
 //!
 //! Usage:
-//!   khem-release-trust --manifest latest.json --version 0.4.19 \
+//!   khem-release-trust --manifest latest.json --version 0.4.20 \
 //!       --artifacts DIR --checksums SHA256SUMS.txt [--config tauri.conf.json]
 //!
 //! Exit code 0 means every Windows platform entry in the manifest has an

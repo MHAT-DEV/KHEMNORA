@@ -28,7 +28,7 @@
     development build as trusted.
 
 .EXAMPLE
-    ./scripts/verify-windows-signature.ps1 -Path dist/release/KHEMNORA_0.4.19_x64-setup.exe -RequireTimestamp -RequireTrusted
+    ./scripts/verify-windows-signature.ps1 -Path dist/release/KHEMNORA_0.4.20_x64-setup.exe -RequireTimestamp -RequireTrusted
 #>
 [CmdletBinding()]
 param(

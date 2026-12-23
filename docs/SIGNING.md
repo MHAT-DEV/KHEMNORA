@@ -1,12 +1,15 @@
 # Release signing and trust chain
 
-Status in this environment (2026-12-23, 0.4.19): the updater private key is
-present outside the repository and its public key matches the embedded key. A
-0.4.19 NSIS installer was signed locally and verified against the real release
-trust gate; an installed in-app update is still **NOT TESTED**. Production
-Authenticode is **BLOCKED**: only a self-signed development certificate exists
-and no timestamp authority is reachable from this network. No release, tag or
-public artifact was produced.
+Status in this environment (2026-12-23, 0.4.20): the updater public key
+embedded in the app matches the local public key. The local 0.4.20 MSI and
+NSIS installers were built **unsigned by Authenticode** and **without updater
+`.sig` artifacts** because no signing key was provided to this session; they
+are lifecycle-test artifacts only. The read-only updater trust matrix against
+the existing signed 0.2.1 manifest passed 14 checks with 0 failures (2 runtime
+checks blocked). An installed in-app update is still **NOT TESTED**.
+Production Authenticode is **BLOCKED**: only a self-signed development
+certificate exists and no timestamp authority is reachable from this network.
+No release, tag or public artifact was produced.
 
 ## Updater signing (Tauri / minisign)
 
@@ -84,6 +87,32 @@ public artifact was produced.
   certificate and no reachable timestamp authority. Local installers carry
   only a self-signed development signature; the updater packages are
   minisign-signed.
+
+## Development signing vs production signing (0.4.20)
+
+| Aspect | Development | Production |
+| --- | --- | --- |
+| Certificate | Self-signed `CN=KHEMNORA` in the user store | Publicly trusted OV/EV code-signing certificate |
+| Timestamp | Usually absent (no reachable TSA) | Required RFC 3161 timestamp |
+| Trust result | `UntrustedRoot`/`UnknownError` | `Valid` with a trusted chain |
+| Updater signature | Real key when supplied locally | Required CI secret, never in Git |
+| Readiness status | **PARTIAL** | **BLOCKED** until all prerequisites exist |
+
+A self-signed development signature is never accepted as proof of production
+trust. The readiness gate reports it as **BLOCKED**, not PASS, and Production
+mode fails closed. The signing helper refuses to sign at all when no
+certificate thumbprint is configured (`scripts/sign-windows.ps1`, verified by
+the gate). PFX files, private keys and passwords must stay outside the
+repository and must never be logged.
+
+0.4.20 local evidence: `KHEMNORA_0.4.20_x64_en-US.msi` and
+`KHEMNORA_0.4.20_x64-setup.exe` were produced without Authenticode signatures
+and without updater `.sig` files (no signing key in this session). The
+`khem-release-trust` matrix against the existing signed 0.2.1 manifest and
+artifact accepted the valid pair and rejected a flipped artifact byte, a
+modified manifest signature, a wrong version, an HTTP URL, a modified checksum,
+a missing signature and a wrong trusted key: 14 passed, 0 failed, 2 runtime
+checks blocked.
 
 ## Fail-closed release flow
 

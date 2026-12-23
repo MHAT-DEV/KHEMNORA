@@ -121,7 +121,16 @@ try {
     Check 'First launch did not create a vault database' (-not (Test-Path $database)) $database
 
     Click-Button -Root $window -Name 'Create encrypted vault' -Mouse
-    Check 'Encrypted creation shows the one-time recovery key' (Wait-TextLike -Root $window -Pattern '^[0-9A-F]{8}(-[0-9A-F]{8}){7}$' -TimeoutSeconds 30)
+    $keyShown = Wait-TextLike -Root $window -Pattern '^[0-9A-F]{8}(-[0-9A-F]{8}){7}$' -TimeoutSeconds 30
+    if (-not $keyShown) {
+        # A click can land before the setup panel is interactive; retry once
+        # rather than reporting a false product failure.
+        Write-Host 'RETRY Encrypted creation click did not show the recovery key; retrying once.'
+        Click-Button -Root $window -Name 'Create encrypted vault' -Mouse
+        $keyShown = Wait-TextLike -Root $window -Pattern '^[0-9A-F]{8}(-[0-9A-F]{8}){7}$' -TimeoutSeconds 30
+    }
+    Check 'Encrypted creation shows the one-time recovery key' $keyShown
+    if (-not $keyShown) { throw 'encrypted vault creation did not show a recovery key' }
     Check 'Encrypted creation wrote a vault database' (Test-Path $database) $database
     $header = Get-DatabaseHeader $database
     Check 'First-launch vault is encrypted at rest' ((Test-Path $database) -and $header -ne "SQLite format 3`0") "header=$($header.TrimEnd([char]0))"

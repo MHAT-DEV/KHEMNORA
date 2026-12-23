@@ -23,7 +23,7 @@
     Optional release notes text.
 
 .EXAMPLE
-    ./scripts/build-updater-manifest.ps1 -ArtifactsDir dist/release -Version 0.4.19
+    ./scripts/build-updater-manifest.ps1 -ArtifactsDir dist/release -Version 0.4.20
 #>
 [CmdletBinding()]
 param(

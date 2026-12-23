@@ -76,6 +76,7 @@ with the same prominence as fixes.
 | K-26 | Medium | Fixed | The pre-publication updater gate verified the artifact signature but not the application version bound into its trusted comment, so `latest.json` could announce a different version than the signed artifact. The gate now requires a matching `version:` and rejects signatures without one. |
 | K-27 | Info | Fixed | `chrono` became unmaintained (RUSTSEC-2026-0543). RFC 3339 timestamp handling migrated to `jiff` with format-compatibility tests; `cargo audit` reports no remaining warning. |
 | K-28 | Medium | Blocked | Windows installer and executable Authenticode is not production-signed: no publicly trusted certificate exists here and no timestamp authority is reachable. The release workflow now fails closed unless signing is configured, or an explicit unsigned non-production flag is set. |
+| K-29 | Low | Fixed | The in-app updater validated the manifest origin but not the downloaded package origin, and did not explicitly reject a downgrade or a manifest built for another running version. It now requires the package URL to be HTTPS on the KHEMNORA GitHub release channel and requires the offered version to be newer than the running one (0.4.20). Signature verification was already enforced. |
 
 ## Controls implemented
 
@@ -253,14 +254,18 @@ both files is required.
 - Encryption, MCP authentication and audit protection do not defend against a
   compromised OS session or malware running as the user.
 - Neural embeddings are optional and require an installed compatible GGUF
-  model; multilingual E5 quality is not validated here. The ANN index is
-  IVF-Flat and has not yet beaten the bounded exact path at the measured sizes;
-  retrieval quality and latency limits are documented in
-  `KNOWN_LIMITATIONS.md` and `PHASE10.md`.
+  model; multilingual E5 quality is not validated here. v0.5.0 is explicitly
+  scoped to lexical multilingual retrieval plus English-first neural
+  embeddings (`docs/MULTILINGUAL.md`), so UI translation is not evidence of
+  multilingual semantic capability. The ANN index is IVF-Flat and has not yet
+  beaten the bounded exact path at the measured sizes; retrieval quality and
+  latency limits are documented in `KNOWN_LIMITATIONS.md` and `PHASE10.md`.
 - Windows installers and executables are not production-Authenticode-signed in
   this environment. Only a self-signed development certificate exists, and no
-  timestamp authority was reachable. Fresh-install/uninstall/upgrade runtime
-  testing is also blocked without a disposable Windows environment.
+  timestamp authority was reachable. Fresh-install/uninstall/upgrade,
+  interrupted-MSI and in-app updater runtime testing are also blocked without
+  a disposable Windows environment. A self-signed development signature is
+  never counted as production trust.
 - Prompt-injection defense reduces risk; it cannot prove a model will never be
   swayed by hostile data.
 - The heuristic tokenizer is an estimate.
@@ -276,5 +281,8 @@ both files is required.
 - `cargo test -p khemnora-core --test encryption --test auth --test audit`
 - `cargo test -p khemnora-cli --test security`
 - `cd apps/desktop; npm test; npm run build`
+- `./scripts/installer/updater-lifecycle.ps1 -TrustOnly`
+- `./scripts/release/check-readiness.ps1 -Mode Development`
 
-Results for this tree are recorded in `docs/PHASE9.md`.
+Results for this tree are recorded in `docs/PHASE9.md` and
+`docs/V050_READINESS.md`.

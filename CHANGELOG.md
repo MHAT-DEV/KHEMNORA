@@ -4,6 +4,52 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.20] - 2026-12-23
+
+Release-gate closure and installer/updater recovery milestone. No schema
+change (stays v13). Not a public release.
+
+### Security
+
+- The updater refuses to install a package whose download URL is not the
+  HTTPS KHEMNORA GitHub release channel, even when the artifact signature is
+  valid. It also refuses a manifest built for another running version and a
+  target that is not newer than the current version.
+- The installer and updater harnesses reject the known production profile and
+  any profile with an existing KHEMNORA installation or vault, and require
+  both `-ConfirmDisposable` and `-ConfirmDestructive` before any install,
+  interruption or uninstall.
+
+### Added
+
+- `scripts/release/check-readiness.ps1`: reproducible release readiness gate
+  with PASS, FAIL, BLOCKED, NOT TESTED, PARTIAL and NOT APPLICABLE states,
+  Production and Development modes, a JSON report and fail-closed Production
+  verdicts.
+- `.github/workflows/readiness.yml`: CI entry point for the readiness gate.
+- `scripts/installer/updater-lifecycle.ps1`: read-only updater trust/tamper
+  matrix plus a disposable-environment runtime phase for in-app update,
+  restart, vault continuity, failure injection and rollback evidence.
+- `scripts/installer/lifecycle-lib.ps1`: shared guards and verification helpers
+  for the installer and updater harnesses.
+
+### Changed
+
+- `scripts/installer/isolated-lifecycle.ps1` now validates MSI metadata and
+  hashes, verifies vault and audit state before and after each destructive
+  phase, deliberately terminates an MSI install and upgrade, retries and
+  repairs, tests rollback to the previous MSI, detects leftover registration,
+  shortcuts and processes, and exits 0 (pass), 1 (fail) or 2 (blocked).
+- v0.5.0 retrieval scope is explicitly lexical multilingual plus English-first
+  neural embeddings. Multilingual neural E5 remains blocked without a
+  validated model; no semantic quality is claimed.
+
+### Evidence
+
+- Updater trust matrix: 14 passed, 0 failed, 2 blocked (runtime phases).
+- Installer lifecycle, in-app update and production signing remain blocked on
+  this shared machine; see `docs/V050_READINESS.md`.
+
 ## [0.4.19] - 2026-12-23
 
 Internal release-readiness and reliability milestone. No schema change (stays

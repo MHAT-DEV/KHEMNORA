@@ -204,6 +204,22 @@ pub fn allowed_manifest_url(url: &str) -> bool {
         || (url.starts_with(RELEASE_DOWNLOAD_PREFIX) && url.ends_with("/latest.json"))
 }
 
+/// The downloaded package must come from the same HTTPS release channel as the
+/// manifest. A valid signature proves who built the bytes, not that the
+/// manifest was allowed to fetch them from an arbitrary host.
+pub fn allowed_update_url(url: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str() == Some("github.com")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed
+            .path()
+            .starts_with("/MHAT-DEV/KHEMNORA/releases/download/")
+}
+
 fn now_epoch_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -897,6 +913,14 @@ async fn install_update_inner(
             "Refusing an update manifest outside the KHEMNORA GitHub release channel.".to_string(),
         );
     }
+    let current = current_version()?;
+    let requested =
+        parse_version(version).ok_or_else(|| format!("Invalid update version: {version}"))?;
+    if requested <= current {
+        return Err(format!(
+            "Refusing to install {requested}: the running version is {current}."
+        ));
+    }
     if state
         .installing
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -931,6 +955,25 @@ async fn install_update_inner(
         return Err(format!(
             "Manifest version {} does not match the selected release {version}.",
             update.version
+        ));
+    }
+    let offered = parse_version(&update.version)
+        .ok_or_else(|| format!("Manifest version is not valid: {}", update.version))?;
+    if offered != requested || offered <= current {
+        return Err(format!(
+            "Manifest version {offered} is not an upgrade from {current} to {requested}."
+        ));
+    }
+    if update.current_version != current.to_string() {
+        return Err(format!(
+            "Manifest was built for version {}, not the running {current}.",
+            update.current_version
+        ));
+    }
+    if !allowed_update_url(update.download_url.as_str()) {
+        return Err(format!(
+            "Refusing an update package outside the KHEMNORA GitHub release channel: {}",
+            redact(update.download_url.as_str())
         ));
     }
 
@@ -1179,6 +1222,24 @@ mod tests {
         assert!(!allowed_manifest_url(
             "http://github.com/MHAT-DEV/KHEMNORA/releases/latest/download/latest.json"
         ));
+
+        // Packages must come from the same release channel over HTTPS.
+        assert!(allowed_update_url(
+            "https://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.2.0/KHEMNORA_0.2.0_x64-setup.exe"
+        ));
+        assert!(!allowed_update_url(
+            "http://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.2.0/KHEMNORA_0.2.0_x64-setup.exe"
+        ));
+        assert!(!allowed_update_url(
+            "https://example.com/KHEMNORA_0.2.0_x64-setup.exe"
+        ));
+        assert!(!allowed_update_url(
+            "https://github.com/other/repo/releases/download/v0.2.0/KHEMNORA_0.2.0_x64-setup.exe"
+        ));
+        assert!(!allowed_update_url(
+            "https://user:secret@github.com/MHAT-DEV/KHEMNORA/releases/download/v0.2.0/KHEMNORA_0.2.0_x64-setup.exe"
+        ));
+        assert!(!allowed_update_url("not a url"));
     }
 
     #[test]

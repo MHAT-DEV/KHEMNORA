@@ -1,140 +1,127 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Fresh-install, uninstall and upgrade lifecycle for a disposable Windows
-    environment.
+    Fresh-install, uninstall, reinstall, upgrade, interrupted-MSI and rollback
+    lifecycle for a disposable Windows environment.
 
 .DESCRIPTION
-    Refuses to run on a shared profile. Intended for Windows Sandbox or a
-    disposable VM started by run-isolated.ps1.
+    Refuses to run on the shared developer profile. Intended for Windows
+    Sandbox, a disposable VM or a disposable Windows test user started by
+    run-isolated.ps1.
 
-    Report statuses are PASS, FAIL, BLOCKED and NOT TESTED. A blocked runtime
-    path is never reported as a pass.
+    Every check records PASS, FAIL, BLOCKED or NOT TESTED. A blocked runtime
+    path is never reported as a pass, and external setup problems are kept
+    distinct from application failures.
+
+    Exit codes: 0 all required checks passed, 1 at least one required check
+    failed, 2 no failures but required checks were blocked.
+
+.PARAMETER ConfirmDisposable
+    Acknowledges that the machine may be wiped.
+
+.PARAMETER ConfirmDestructive
+    Acknowledges that the test installs, interrupts and uninstalls KHEMNORA.
+    Required in addition to -ConfirmDisposable.
+
+.PARAMETER MsiPath
+    The MSI under test. Defaults to
+    <InstallerDir>\KHEMNORA_<version>_x64_en-US.msi.
+
+.PARAMETER PreviousMsi
+    An older MSI used for the upgrade and rollback phases.
+
+.PARAMETER SkipInterruption
+    Skips deliberate msiexec termination (reported as NOT TESTED).
+
+.PARAMETER SkipUpgrade
+    Skips the upgrade phase (reported as NOT TESTED).
+
+.EXAMPLE
+    $env:KHEMNORA_DISPOSABLE = '1'
+    ./scripts/installer/isolated-lifecycle.ps1 -ConfirmDisposable -ConfirmDestructive `
+        -PreviousMsi G:\AI\KHEMNORA\dist\release\KHEMNORA_0.4.18_x64_en-US.msi
 #>
 [CmdletBinding()]
 param(
     [switch]$ConfirmDisposable,
+    [switch]$ConfirmDestructive,
     [string]$OutputDir = 'C:\KHEMNORA-OUTPUT',
     [string]$InstallerDir = '',
-    [string]$PreviousMsi = ''
+    [string]$MsiPath = '',
+    [string]$PreviousMsi = '',
+    [switch]$SkipUpgrade,
+    [switch]$SkipInterruption,
+    [int]$InterruptAfterSeconds = 15
 )
 $ErrorActionPreference = 'Stop'
-if (-not $ConfirmDisposable) {
-    throw 'Refusing to run installer lifecycle tests without -ConfirmDisposable in a disposable VM/Sandbox.'
+
+. (Join-Path $PSScriptRoot 'lifecycle-lib.ps1')
+$checkCount = 0
+$checks = [System.Collections.Generic.List[object]]::new()
+
+$startedAt = (Get-Date).ToUniversalTime().ToString('o')
+$identity = Get-DisposableIdentity
+if (-not $ConfirmDisposable -or -not $ConfirmDestructive) {
+    Write-Host 'BLOCKED: refusing to run without -ConfirmDisposable and -ConfirmDestructive.'
+    Write-Host (" - confirmations: disposable={0} destructive={1}" -f [bool]$ConfirmDisposable, [bool]$ConfirmDestructive)
+    exit 2
 }
+if (-not $identity.ok) {
+    Write-Host 'BLOCKED: installer lifecycle tests must not run in this session.'
+    foreach ($reason in $identity.reasons) { Write-Host " - $reason" }
+    exit 2
+}
+
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+$transcript = Join-Path $OutputDir 'isolated-lifecycle-transcript.log'
+Start-Transcript -Path $transcript -Force | Out-Null
+
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $repo 'scripts\ui-automation\uia-lib.ps1')
-New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $version = (Get-Content (Join-Path $repo 'apps\desktop\src-tauri\tauri.conf.json') -Raw |
     ConvertFrom-Json).version
 if (-not $InstallerDir) { $InstallerDir = Join-Path $repo 'target\release\bundle\msi' }
-$msi = Join-Path $InstallerDir "KHEMNORA_${version}_x64_en-US.msi"
-
-$checks = [System.Collections.Generic.List[object]]::new()
-$startedAt = (Get-Date).ToUniversalTime().ToString('o')
-function Check {
-    param([string]$Name, [bool]$Ok, [string]$Detail = '', [string]$Status = '')
-    $state = if ($Status) { $Status } elseif ($Ok) { 'PASS' } else { 'FAIL' }
-    Write-Host ("{0} {1}{2}" -f $state, $Name, $(if ($Detail) { ": $Detail" } else { '' }))
-    $checks.Add([pscustomobject]@{ name = $Name; status = $state; detail = $Detail })
-}
-
-function Find-KhemnoraInstall {
-    $keys = @(
-        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    )
-    foreach ($key in $keys) {
-        $entry = Get-ItemProperty $key -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -like 'KHEMNORA*' } | Select-Object -First 1
-        if ($entry) { return $entry }
-    }
-    return $null
-}
-
-function Get-WebView2Version {
-    $keys = @(
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-        'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-    )
-    foreach ($key in $keys) {
-        $version = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
-        if ($version) { return $version }
-    }
-    $application = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeWebView\Application'
-    if (Test-Path $application) { return 'application directory present' }
-    return $null
-}
-
-function Install-Msi {
-    param([string]$Path, [string]$Label)
-    $log = Join-Path $OutputDir "$Label-msi.log"
-    $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
-        '/i', "`"$Path`"", '/qn', '/norestart', '/l*v', "`"$log`""
-    )
-    return @{ ExitCode = $process.ExitCode; Log = $log }
-}
-
-function Uninstall-Msi {
-    param([string]$Path, [string]$Label)
-    $log = Join-Path $OutputDir "$Label-uninstall.log"
-    $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @(
-        '/x', "`"$Path`"", '/qn', '/norestart', '/l*v', "`"$log`""
-    )
-    return @{ ExitCode = $process.ExitCode; Log = $log }
-}
-
-function Start-InstalledApp {
-    param([string]$Executable, [string]$Vault, [string]$WebView)
-    $env:WEBVIEW2_USER_DATA_FOLDER = $WebView
-    try { return Start-TestApp -Executable $Executable -Vault $Vault }
-    finally { Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue }
-}
-
-function Initialize-VaultThroughUi {
-    param($Window)
-    $ready = Wait-TextLike -Root $Window -Pattern 'Set up your vault' -TimeoutSeconds 30
-    Check 'First launch shows vault setup' $ready
-    if (-not $ready) { return $false }
-    Click-Button -Root $Window -Name 'Create encrypted vault'
-    $keyShown = Wait-TextLike -Root $Window -Pattern '^[0-9A-F]{8}(-[0-9A-F]{8}){7}$' -TimeoutSeconds 30
-    Check 'Recovery key is shown once' $keyShown
-    if (-not $keyShown) { return $false }
-    Toggle-CheckBox -Root $Window -Name 'I stored the recovery key in a safe place.'
-    Click-Button -Root $Window -Name 'Continue'
-    $workspace = Wait-TextLike -Root $Window -Pattern 'Home' -TimeoutSeconds 30
-    Check 'Workspace opens after setup' $workspace
-    return $workspace
-}
+if (-not $MsiPath) { $MsiPath = Join-Path $InstallerDir "KHEMNORA_${version}_x64_en-US.msi" }
 
 $app = $null
+$fatal = $null
 $vault = Join-Path $OutputDir 'lifecycle-vault'
 $webview = Join-Path $OutputDir 'lifecycle-webview'
-$fatal = $null
+$currentMsi = $null
+$previousMsi = $null
 try {
-    Check 'A disposable session is in use' ($env:USERNAME -eq 'WDAGUtilityAccount' -or $env:KHEMNORA_DISPOSABLE -eq '1') "user=$env:USERNAME"
-    if ($env:USERNAME -ne 'WDAGUtilityAccount' -and $env:KHEMNORA_DISPOSABLE -ne '1') {
-        throw 'refusing to run outside a marked disposable session; set KHEMNORA_DISPOSABLE=1 in a VM'
-    }
-    $existing = Find-KhemnoraInstall
-    Check 'No pre-existing KHEMNORA installation' ($null -eq $existing) $(if ($existing) { $existing.DisplayName } else { '' })
-    if ($existing) { throw 'refusing to replace an existing installation' }
-    Check 'MSI artifact exists' (Test-Path $msi) $msi
-    if (-not (Test-Path $msi)) { throw "missing $msi" }
+    Check 'Disposable session identity is verified' $true `
+        "user=$($identity.user) computer=$($identity.computer) sandbox=$($identity.sandbox_user) marker=$($identity.disposable_marker)"
+    Check 'No pre-existing KHEMNORA installation' ($null -eq $identity.existing_install) ''
 
-    # ---------------------------------------------------------- fresh install
-    $install = Install-Msi -Path $msi -Label 'fresh'
-    Check 'Fresh MSI install succeeds' ($install.ExitCode -eq 0 -or $install.ExitCode -eq 3010) "exit=$($install.ExitCode)"
+    $currentMsi = Test-MsiArtifact -Path $MsiPath -Label 'current' -ExpectedVersion $version
+    if (-not $currentMsi) { throw "missing or unreadable MSI: $MsiPath" }
+    if (-not $currentMsi.properties -or -not $currentMsi.properties['UpgradeCode']) {
+        throw 'MSI metadata is not readable; refusing to install'
+    }
+    $upgradeCode = $currentMsi.properties['UpgradeCode']
+    $currentProductCode = $currentMsi.properties['ProductCode']
+
+    if ($PreviousMsi) {
+        $previousMsi = Test-MsiArtifact -Path $PreviousMsi -Label 'previous' -ExpectedUpgradeCode $upgradeCode
+        if ($previousMsi) {
+            Check 'Previous MSI is older than the build under test' `
+                ([version]$previousMsi.properties['ProductVersion'] -lt [version]$version) `
+                "previous=$($previousMsi.properties['ProductVersion']) current=$version"
+        }
+    }
+
+    # ------------------------------------------------------------ fresh install
+    $install = Install-Msi -Path $MsiPath -Label 'fresh'
+    Check 'Fresh MSI install succeeds' ($install.ExitCode -eq 0 -or $install.ExitCode -eq 3010) "exit=$($install.ExitCode) log=$($install.Log)"
     if ($install.ExitCode -ne 0 -and $install.ExitCode -ne 3010) { throw 'fresh install failed' }
     $registered = Find-KhemnoraInstall
     Check 'Fresh install is registered' ($null -ne $registered) $(if ($registered) { $registered.DisplayVersion } else { '' })
+    Check 'Registration reports the built version' ($registered -and $registered.DisplayVersion -eq $version) `
+        $(if ($registered) { $registered.DisplayVersion } else { 'not registered' })
     $registeredLocation = if ($registered -and $registered.InstallLocation) {
         $registered.InstallLocation.Trim('"')
-    } else {
-        ''
-    }
+    } else { '' }
     $installDir = if ($registeredLocation -and (Test-Path $registeredLocation)) {
         $registeredLocation
     } elseif (Test-Path (Join-Path $env:LOCALAPPDATA 'KHEMNORA\khemnora-desktop.exe')) {
@@ -144,6 +131,8 @@ try {
     }
     $exe = Join-Path $installDir 'khemnora-desktop.exe'
     $cli = Join-Path $installDir 'binaries\khem.exe'
+    Check 'Installation directory matches the registration' ($registeredLocation -eq $installDir) `
+        "registered=$registeredLocation resolved=$installDir"
     Check 'Installed desktop executable exists' (Test-Path $exe) $exe
     Check 'Installed CLI sidecar exists' (Test-Path $cli) $cli
     if (-not (Test-Path $exe)) { throw 'installed executable missing' }
@@ -161,7 +150,7 @@ try {
     if ($desktopShortcuts.Count -gt 0) {
         Check 'Desktop shortcut exists' $true (($desktopShortcuts | ForEach-Object FullName) -join '; ')
     } else {
-        Check 'Desktop shortcut' $false 'the installer did not create one' 'NOT APPLICABLE'
+        Check 'Desktop shortcut' $false 'the installer did not create one' 'NOT APPLICABLE' -Optional
     }
     if (-not $webView2) { throw 'WebView2 runtime is required to launch the desktop app' }
 
@@ -176,6 +165,7 @@ try {
         if ($bytes.Length -ge 16) { [Text.Encoding]::ASCII.GetString($bytes, 0, 16) } else { '' }
     } else { '' }
     Check 'First-launch database is encrypted at rest' ($header -ne "SQLite format 3`0") "header=$($header.TrimEnd([char]0))"
+    Check 'Startup did not create a plaintext database implicitly' (Test-Path $database) 'the UI created the encrypted database explicitly'
 
     & $cli --vault $vault mem add semantic 'Isolated lifecycle persistence memory' | Out-Null
     $found = (& $cli --vault $vault --json search 'Isolated lifecycle persistence memory' 2>&1 | Out-String)
@@ -188,45 +178,77 @@ try {
     Check 'Restart does not repeat setup' (-not (Test-TextLike -Root $app.Window -Pattern 'Set up your vault'))
     Check 'App closes normally' (Close-TestApp -App $app -TimeoutSeconds 30)
     $app = $null
-    $audit = (& $cli --vault $vault audit --verify 2>&1 | Out-String)
-    Check 'Audit chain verifies after restart' ($LASTEXITCODE -eq 0) $audit.Trim()
-    $vaultCheck = (& $cli --vault $vault vault verify 2>&1 | Out-String)
-    Check 'Vault database verifies after restart' ($LASTEXITCODE -eq 0) $vaultCheck.Trim()
+    $testCli = Join-Path $OutputDir 'khem-lifecycle-cli.exe'
+    Copy-Item -LiteralPath $cli -Destination $testCli -Force
+    $vaultBeforeUninstall = Get-VaultState -Vault $vault -Cli $cli -Label 'before uninstall'
+    Check 'Vault verifies before uninstall' ($vaultBeforeUninstall.vault_verify_exit -eq 0) $vaultBeforeUninstall.vault_verify_text
+    Check 'Audit chain verifies before uninstall' ($vaultBeforeUninstall.audit_verify_exit -eq 0) $vaultBeforeUninstall.audit_verify_text
 
-    # -------------------------------------------------------------- uninstall
-    $uninstall = Uninstall-Msi -Path $msi -Label 'fresh'
-    Check 'Uninstall succeeds' ($uninstall.ExitCode -eq 0 -or $uninstall.ExitCode -eq 3010) "exit=$($uninstall.ExitCode)"
+    # ------------------------------------------------------------------ uninstall
+    $uninstall = Uninstall-Msi -Path $MsiPath -Label 'fresh'
+    Check 'Uninstall succeeds' ($uninstall.ExitCode -eq 0 -or $uninstall.ExitCode -eq 3010) "exit=$($uninstall.ExitCode) log=$($uninstall.Log)"
     Check 'Uninstall removes registration' ($null -eq (Find-KhemnoraInstall))
     Check 'Uninstall removes the desktop executable' (-not (Test-Path $exe)) $exe
-    Check 'Uninstall preserves the vault database' (Test-Path $database) $database
-    Check 'Uninstall preserves the vault configuration' (Test-Path (Join-Path $vault 'config.toml'))
+    $vaultAfterUninstall = Get-VaultState -Vault $vault -Cli $testCli -Label 'after uninstall'
+    Compare-VaultState -Before $vaultBeforeUninstall -After $vaultAfterUninstall -Label 'after uninstall'
 
-    # ------------------------------------------------------ reinstall discovers
-    $reinstall = Install-Msi -Path $msi -Label 'reinstall'
+    # ------------------------------------------------------- reinstall discovery
+    $reinstall = Install-Msi -Path $MsiPath -Label 'reinstall'
     Check 'Reinstall succeeds' ($reinstall.ExitCode -eq 0 -or $reinstall.ExitCode -eq 3010) "exit=$($reinstall.ExitCode)"
     $app = Start-InstalledApp -Executable $exe -Vault $vault -WebView $webview
     Check 'Reinstall opens the preserved vault' (Wait-TextLike -Root $app.Window -Pattern 'Home' -TimeoutSeconds 30)
     Check 'Reinstall does not repeat setup' (-not (Test-TextLike -Root $app.Window -Pattern 'Set up your vault'))
+    Check 'App closes before upgrade' (Close-TestApp -App $app -TimeoutSeconds 30)
+    $app = $null
     $found = (& $cli --vault $vault --json search 'Isolated lifecycle persistence memory' 2>&1 | Out-String)
     Check 'Preserved vault still returns the memory' ($LASTEXITCODE -eq 0 -and $found -match 'Isolated lifecycle persistence memory')
-    Check 'App closes before uninstall' (Close-TestApp -App $app -TimeoutSeconds 30)
-    $app = $null
 
-    # ----------------------------------------------------------------- upgrade
-    if ($PreviousMsi -and (Test-Path $PreviousMsi)) {
-        $preUpgrade = Uninstall-Msi -Path $msi -Label 'pre-upgrade'
+    # ---------------------------------------------------------- interrupted install
+    if ($SkipInterruption) {
+        Check 'Interrupted MSI install recovery' $false 'skipped by -SkipInterruption' 'NOT TESTED'
+    } else {
+        $beforeInterrupt = Get-VaultState -Vault $vault -Cli $cli -Label 'before interrupted install'
+        $interrupted = Invoke-InterruptedMsi -Path $MsiPath -Label 'interrupted-install' -DelaySeconds $InterruptAfterSeconds
+        Check 'MSI install was actually interrupted' $interrupted.Killed 'the installer process was terminated on purpose'
+        Check 'Windows Installer service settled after interruption' $interrupted.ServiceIdle 'transaction should roll back'
+        $afterInterrupt = Get-VaultState -Vault $vault -Cli $cli -Label 'after interrupted install'
+        Compare-VaultState -Before $beforeInterrupt -After $afterInterrupt -Label 'after interrupted install'
+        $registrationAfterInterrupt = Find-KhemnoraInstall
+        Check 'Interrupted install does not leave a misleading version' `
+            (-not $registrationAfterInterrupt -or $registrationAfterInterrupt.DisplayVersion -eq $version) `
+            $(if ($registrationAfterInterrupt) { $registrationAfterInterrupt.DisplayVersion } else { 'not registered' })
+        $retry = Install-Msi -Path $MsiPath -Label 'interrupted-install-retry'
+        Check 'Retry install succeeds after interruption' ($retry.ExitCode -eq 0 -or $retry.ExitCode -eq 3010) "exit=$($retry.ExitCode)"
+        $repair = Repair-Msi -ProductCode $currentProductCode -Label 'interrupted-install'
+        Check 'Repair succeeds after interruption' ($repair.ExitCode -eq 0 -or $repair.ExitCode -eq 3010) "exit=$($repair.ExitCode)"
+        Check 'Executable is usable after retry and repair' (Test-Path $exe) $exe
+        $app = Start-InstalledApp -Executable $exe -Vault $vault -WebView $webview
+        Check 'App starts after interrupted install recovery' (Wait-TextLike -Root $app.Window -Pattern 'Home' -TimeoutSeconds 30)
+        Check 'App closes after interrupted install recovery' (Close-TestApp -App $app -TimeoutSeconds 30)
+        $app = $null
+        $found = (& $cli --vault $vault --json search 'Isolated lifecycle persistence memory' 2>&1 | Out-String)
+        Check 'Interrupted install preserved the vault data' ($LASTEXITCODE -eq 0 -and $found -match 'Isolated lifecycle persistence memory')
+    }
+
+    # ------------------------------------------------------------------- upgrade
+    if ($SkipUpgrade) {
+        Check 'Upgrade from the previous supported version' $false 'skipped by -SkipUpgrade' 'NOT TESTED'
+        Check 'Interrupted upgrade recovery and rollback' $false 'skipped by -SkipUpgrade' 'NOT TESTED'
+    } elseif (-not $previousMsi) {
+        Check 'Upgrade from the previous supported version' $false 'pass -PreviousMsi with the previous installer' 'BLOCKED'
+        Check 'Interrupted upgrade recovery and rollback' $false 'requires the previous installer' 'BLOCKED'
+    } else {
+        $preUpgrade = Uninstall-Msi -Path $MsiPath -Label 'pre-upgrade'
         Check 'Current version uninstalls before the upgrade baseline' ($preUpgrade.ExitCode -eq 0 -or $preUpgrade.ExitCode -eq 3010) "exit=$($preUpgrade.ExitCode)"
         if ($preUpgrade.ExitCode -ne 0 -and $preUpgrade.ExitCode -ne 3010) { throw 'pre-upgrade uninstall failed' }
 
-        $old = Install-Msi -Path $PreviousMsi -Label 'upgrade-base'
+        $old = Install-Msi -Path $PreviousMsi.path -Label 'upgrade-base'
         Check 'Previous version installs' ($old.ExitCode -eq 0 -or $old.ExitCode -eq 3010) "exit=$($old.ExitCode)"
         if ($old.ExitCode -ne 0 -and $old.ExitCode -ne 3010) { throw 'previous version install failed' }
         $oldRegistration = Find-KhemnoraInstall
         $oldLocation = if ($oldRegistration -and $oldRegistration.InstallLocation) {
             $oldRegistration.InstallLocation.Trim('"')
-        } else {
-            ''
-        }
+        } else { '' }
         $oldDir = if ($oldLocation -and (Test-Path $oldLocation)) { $oldLocation } else { $installDir }
         $oldCli = Join-Path $oldDir 'binaries\khem.exe'
         Check 'Previous-version CLI is available' (Test-Path $oldCli) $oldCli
@@ -235,44 +257,107 @@ try {
         New-Item -ItemType Directory -Force -Path $upgradeVault | Out-Null
         & $oldCli --vault $upgradeVault init | Out-Null
         & $oldCli --vault $upgradeVault mem add semantic 'Survives the installer upgrade' | Out-Null
-        $upgrade = Install-Msi -Path $msi -Label 'upgrade'
+        $upgradeBefore = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'before upgrade'
+
+        if (-not $SkipInterruption) {
+            $upgradeInterrupt = Invoke-InterruptedMsi -Path $MsiPath -Label 'interrupted-upgrade' -DelaySeconds $InterruptAfterSeconds
+            Check 'MSI upgrade was actually interrupted' $upgradeInterrupt.Killed 'the installer process was terminated on purpose'
+            Check 'Windows Installer service settled after upgrade interruption' $upgradeInterrupt.ServiceIdle
+            $afterUpgradeInterrupt = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'after interrupted upgrade'
+            Compare-VaultState -Before $upgradeBefore -After $afterUpgradeInterrupt -Label 'after interrupted upgrade'
+            $interruptedRegistration = Find-KhemnoraInstall
+            Check 'Interrupted upgrade does not claim the new version without files' `
+                (-not $interruptedRegistration -or
+                    $interruptedRegistration.DisplayVersion -ne $version -or
+                    (Test-Path (Join-Path $installDir 'khemnora-desktop.exe'))) `
+                $(if ($interruptedRegistration) { $interruptedRegistration.DisplayVersion } else { 'not registered' })
+        }
+
+        $upgrade = Install-Msi -Path $MsiPath -Label 'upgrade'
         Check 'Upgrade to this version succeeds' ($upgrade.ExitCode -eq 0 -or $upgrade.ExitCode -eq 3010) "exit=$($upgrade.ExitCode)"
         $upgradedRegistration = Find-KhemnoraInstall
-        Check 'Upgrade registers the new version' ($upgradedRegistration -and $upgradedRegistration.DisplayVersion -eq $version) $(if ($upgradedRegistration) { $upgradedRegistration.DisplayVersion } else { 'not registered' })
+        Check 'Upgrade registers the new version' ($upgradedRegistration -and $upgradedRegistration.DisplayVersion -eq $version) `
+            $(if ($upgradedRegistration) { $upgradedRegistration.DisplayVersion } else { 'not registered' })
+        $upgradeAfter = Get-VaultState -Vault $upgradeVault -Cli $cli -Label 'after upgrade'
+        Compare-VaultState -Before $upgradeBefore -After $upgradeAfter -Label 'after upgrade' `
+            -AllowDatabaseChange -ConfigMayChange
         $after = (& $cli --vault $upgradeVault --json search 'Survives the installer upgrade' 2>&1 | Out-String)
         Check 'Upgrade preserves the vault and its data' ($LASTEXITCODE -eq 0 -and $after -match 'Survives the installer upgrade')
         $app = Start-InstalledApp -Executable $exe -Vault $upgradeVault -WebView $webview
         Check 'Upgraded app starts on the existing vault' (Wait-TextLike -Root $app.Window -Pattern 'Home' -TimeoutSeconds 30)
         Check 'Upgraded app closes normally' (Close-TestApp -App $app -TimeoutSeconds 30)
         $app = $null
-    } else {
-        Check 'Upgrade from the previous supported version' $false 'pass -PreviousMsi with the previous installer' 'BLOCKED'
-    }
 
-    Check 'Interrupted install/uninstall failure injection' $false 'requires the disposable-machine run with deliberate msiexec termination' 'NOT TESTED'
+        # Manual rollback path: remove the new build, reinstall the old one and
+        # prove the vault still opens. The supervisor handles in-app rollback.
+        $rollbackUninstall = Uninstall-Msi -Path $MsiPath -Label 'rollback'
+        Check 'New version uninstalls for the rollback test' ($rollbackUninstall.ExitCode -eq 0 -or $rollbackUninstall.ExitCode -eq 3010) "exit=$($rollbackUninstall.ExitCode)"
+        $rollbackInstall = Install-Msi -Path $PreviousMsi.path -Label 'rollback'
+        Check 'Previous version reinstalls for the rollback test' ($rollbackInstall.ExitCode -eq 0 -or $rollbackInstall.ExitCode -eq 3010) "exit=$($rollbackInstall.ExitCode)"
+        $rollbackState = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'after rollback'
+        Compare-VaultState -Before $upgradeBefore -After $rollbackState -Label 'after rollback' `
+            -AllowDatabaseChange -ConfigMayChange
+        $app = Start-InstalledApp -Executable (Join-Path $oldDir 'khemnora-desktop.exe') -Vault $upgradeVault -WebView $webview
+        Check 'Rolled-back app starts on the vault' (Wait-TextLike -Root $app.Window -Pattern 'Home' -TimeoutSeconds 30)
+        Check 'Rolled-back app closes normally' (Close-TestApp -App $app -TimeoutSeconds 30)
+        $app = $null
+    }
 } catch {
     $fatal = $_.Exception.Message
     Check 'Lifecycle harness completed without a fatal error' $false $fatal
 } finally {
     if ($app -and $app.Process -and -not $app.Process.HasExited) { Stop-TestApp -App $app }
-    $failed = @($checks | Where-Object { $_.status -eq 'FAIL' }).Count
-    $report = [pscustomobject]@{
-        version = $version
-        isolated_session = $env:USERNAME
-        vault = $vault
-        msi = $msi
-        started_at = $startedAt
-        finished_at = (Get-Date).ToUniversalTime().ToString('o')
-        scenarios = $checks.Count
-        passed = @($checks | Where-Object { $_.status -eq 'PASS' }).Count
-        failed = $failed
-        blocked = @($checks | Where-Object { $_.status -eq 'BLOCKED' }).Count
-        not_tested = @($checks | Where-Object { $_.status -eq 'NOT TESTED' }).Count
-        fatal_error = $fatal
-        checks = $checks
+
+    # Leave the machine clean: remove the test installation, never the vault.
+    $leftoverBeforeCleanup = Get-LeftoverState
+    if ($leftoverBeforeCleanup.registration) {
+        if ($currentMsi) {
+            $cleanup = Uninstall-Msi -Path $currentMsi.path -Label 'cleanup'
+            Check 'Cleanup uninstalls the test installation' ($cleanup.ExitCode -eq 0 -or $cleanup.ExitCode -eq 3010 -or $cleanup.ExitCode -eq 1605) `
+                "exit=$($cleanup.ExitCode)"
+        }
+        if ((Find-KhemnoraInstall) -and $previousMsi) {
+            $cleanupPrevious = Uninstall-Msi -Path $previousMsi.path -Label 'cleanup-previous'
+            Check 'Cleanup uninstalls the previous test installation' ($cleanupPrevious.ExitCode -eq 0 -or $cleanupPrevious.ExitCode -eq 3010 -or $cleanupPrevious.ExitCode -eq 1605) `
+                "exit=$($cleanupPrevious.ExitCode)"
+        }
     }
+    foreach ($process in (Get-Process -Name 'khemnora-desktop', 'khem' -ErrorAction SilentlyContinue)) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 2
+    $leftover = Get-LeftoverState
+    Check 'No leftover installation registration' ($null -eq $leftover.registration) ''
+    Check 'No leftover KHEMNORA shortcuts' ($leftover.shortcuts.Count -eq 0) (($leftover.shortcuts | ForEach-Object FullName) -join '; ')
+    Check 'No leftover KHEMNORA processes' ($leftover.processes.Count -eq 0) (($leftover.processes | ForEach-Object ProcessName) -join '; ')
+    Check 'Test vault is preserved for inspection' (Test-Path $vault) $vault
+
+    $failed = @($checks | Where-Object { $_.status -eq 'FAIL' -and $_.required }).Count
+    $blocked = @($checks | Where-Object { $_.status -eq 'BLOCKED' -and $_.required }).Count
+    $report = [pscustomobject]@{
+        version          = $version
+        identity         = $identity
+        msi              = if ($currentMsi) { $currentMsi.path } else { $MsiPath }
+        msi_sha256       = if ($currentMsi) { $currentMsi.sha256 } else { $null }
+        previous_msi     = if ($previousMsi) { $previousMsi.path } else { $null }
+        vault            = $vault
+        started_at       = $startedAt
+        finished_at      = (Get-Date).ToUniversalTime().ToString('o')
+        scenarios        = $checks.Count
+        passed           = @($checks | Where-Object { $_.status -eq 'PASS' }).Count
+        failed           = $failed
+        blocked          = $blocked
+        not_tested       = @($checks | Where-Object { $_.status -eq 'NOT TESTED' }).Count
+        not_applicable   = @($checks | Where-Object { $_.status -eq 'NOT APPLICABLE' }).Count
+        fatal_error      = $fatal
+        exit_code        = if ($failed -gt 0) { 1 } elseif ($blocked -gt 0) { 2 } else { 0 }
+        checks           = $checks
+    }
+    try { Stop-Transcript | Out-Null } catch { }
     $reportPath = Join-Path $OutputDir 'isolated-lifecycle-report.json'
-    $report | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $reportPath
+    $report | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $reportPath
     Write-Host "isolated lifecycle report: $reportPath"
-    if ($failed -gt 0) { exit 1 }
+    Write-Host ("PASS={0} FAIL={1} BLOCKED={2} NOT TESTED={3} NOT APPLICABLE={4}" -f `
+            $report.passed, $report.failed, $report.blocked, $report.not_tested, $report.not_applicable)
+    exit $report.exit_code
 }

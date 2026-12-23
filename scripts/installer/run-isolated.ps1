@@ -19,9 +19,13 @@
 param(
     [string]$OutputDir = (Join-Path $env:TEMP ('khem-installer-isolated-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
     [string]$InstallerDir = '',
-    [string]$PreviousMsi = ''
+    [string]$PreviousMsi = '',
+    [switch]$ConfirmDestructive
 )
 $ErrorActionPreference = 'Stop'
+if (-not $ConfirmDestructive) {
+    throw 'Refusing to start a lifecycle run that installs, interrupts and uninstalls KHEMNORA without -ConfirmDestructive.'
+}
 $repo = (Resolve-Path -LiteralPath (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))).Path
 $sandbox = Join-Path $env:SystemRoot 'System32\WindowsSandbox.exe'
 if (-not (Test-Path -LiteralPath $sandbox)) {
@@ -84,7 +88,7 @@ $mappedFolders
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\KHEMNORA\scripts\installer\isolated-lifecycle.ps1 -ConfirmDisposable -OutputDir C:\KHEMNORA-OUTPUT$installerArgument$previousArgument</Command>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\KHEMNORA\scripts\installer\isolated-lifecycle.ps1 -ConfirmDisposable -ConfirmDestructive -OutputDir C:\KHEMNORA-OUTPUT$installerArgument$previousArgument</Command>
   </LogonCommand>
 </Configuration>
 "@

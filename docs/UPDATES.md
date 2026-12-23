@@ -72,7 +72,9 @@ honest limit of an application-side fix.
   package over HTTPS, verifies the signature and signed version, and only then
   runs the installer. A bad or missing signature is never bypassed.
 - The install command refuses manifests outside the KHEMNORA GitHub release
-  path and refuses a second concurrent installation.
+  path, refuses a package whose download URL is outside the same HTTPS release
+  channel, refuses a target that is not newer than the running version, and
+  refuses a second concurrent installation. These checks were added in 0.4.20.
 - The user must consent: the app never installs or restarts on its own.
 
 If the private key or its password is lost, no further updates can be signed
@@ -248,12 +250,25 @@ Verified locally:
   termination, wrong-version rejection, tampered-snapshot refusal, concurrency
   lock, cancel-before-install, blocked retry and vault preservation
   (`crates/khemnora-supervisor/tests/rollback.rs`).
+- 0.4.20 updater trust matrix (`scripts/installer/updater-lifecycle.ps1
+  -TrustOnly`): the valid signed manifest/artifact/checksum pair was accepted;
+  a flipped artifact byte, a modified manifest signature, a wrong version, an
+  HTTP URL, a modified checksum, a missing signature and a wrong trusted key
+  were rejected. 14 passed, 0 failed, 2 runtime checks blocked.
+- 0.4.20 MSI-payload first launch (administrative extraction, not a fresh
+  install): 33 checks, 0 failed, 5 blocked. Encrypted creation, recovery key,
+  store/search, restart, vault and audit verification passed; the existing
+  user installation and uninstall registration were byte-identical afterwards.
+  One earlier run hit a UI click race; the harness now retries that click once
+  instead of reporting a false product failure.
 
 Not verified here:
 
-- An in-app update from an installed build could not be checked while GitHub
-  was unreachable from the development machine; the install path is covered by
-  the local updater stub and signature tests.
+- An in-app update from an installed build is still not executed. The 0.4.20
+  updater harness (`scripts/installer/updater-lifecycle.ps1`) covers the trust
+  matrix locally and the install/restart/rollback phase only in a disposable
+  environment; this machine has an existing installation and vault and is not
+  disposable. That remains **BLOCKED**, not passed.
 
 - **Update from 0.1.0 is manual.** The 0.1.0 release predates the updater, so
   it cannot discover or install 0.2.0. Install the 0.2.0 Windows installer over

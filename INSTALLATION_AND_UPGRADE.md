@@ -1,14 +1,14 @@
 # Installation and Upgrade
 
 **Product:** KHEMNORA
-**Documented version:** 0.4.19 (internal milestone)
+**Documented version:** 0.4.20 (internal milestone)
 **Platforms:** Windows x64 (desktop + CLI), Linux x64 (CLI only)
 **Vault schema:** 13
 
 This document describes the installation identities, upgrade paths, data
 preservation and recovery procedures. The 0.2.1 packages described in later
-sections are historical. **No 0.4.19 installer or release is published**; the
-0.4.19 build exists only as local artifacts. The current readiness gaps are in
+sections are historical. **No 0.4.20 installer or release is published**; the
+0.4.20 build exists only as local artifacts. The current readiness gaps are in
 [`docs/V050_READINESS.md`](docs/V050_READINESS.md). Local installers are not
 signed with a publicly trusted certificate, so SmartScreen warnings remain
 expected.
@@ -187,16 +187,28 @@ backup, and remove the PATH entry first.
 - Interrupted migration: the migration is transactional and recovers on the
   next open.
 - Interrupted update: the Windows supervisor restores the previous binaries when
-  the new version fails its startup health check.
+  the new version fails its startup health check. Inspect it with
+  `khem recovery app status`; use `khem recovery app rollback --yes` to restore
+  the previous version manually, or `khem recovery app clear` to forget a
+  blocked target after a rollback.
+- Interrupted MSI install or upgrade: the vault is outside the installation
+  directory and is never modified by the installer. Re-run the same MSI to
+  retry; if the registration is inconsistent, run `msiexec /famus <ProductCode>`
+  to repair, or uninstall and reinstall. Do not delete the vault directory. The
+  automated proof of this path is in `scripts/installer/isolated-lifecycle.ps1`,
+  which deliberately terminates msiexec; it has not been executed on a
+  disposable machine yet.
 
 ## 12. Verification and current limitations
 
 Verified in this repository:
 
 - NSIS and MSI configuration compile (static inspection and disposable builds).
-- The compiled 0.4.19 MSI contains the coexistence guard, the downgrade launch
+- The compiled 0.4.20 MSI contains the coexistence guard, the downgrade launch
   condition and the pinned UpgradeCode
-  (`{A16574CE-C0A8-55B3-896E-B264A29BAA82}`); its `ProductVersion` is 0.4.19.
+  (`{A16574CE-C0A8-55B3-896E-B264A29BAA82}`); its `ProductVersion` is 0.4.20.
+  The 0.4.20 MSI and NSIS installers were built locally without Authenticode
+  signatures and without updater `.sig` artifacts.
 - The generated NSIS script uses `INSTALLMODE "currentUser"` and
   `ALLOWDOWNGRADES "false"`.
 - PATH ownership logic is unit-tested.
@@ -204,11 +216,17 @@ Verified in this repository:
 - The isolation preflight refuses this shared profile: an existing KHEMNORA
   0.4.0 installation and vault are present, and no disposable Sandbox/VM
   session exists. It changes nothing.
-- A 0.4.18 NSIS updater artifact signed with the real updater key is accepted
-  by `khem-release-trust`; tampered, wrong-version, wrong-host and
-  unsigned-signature variants are rejected.
-- A copy of the 0.4.18 MSI signed with the self-signed development certificate
-  verifies structurally. Strict trust and timestamp verification fails closed.
+- The 0.4.20 MSI-payload first-launch run (administrative extraction, not a
+  fresh install) passed 33 checks with 0 failed and 5 blocked: encrypted
+  creation, one-time recovery key, store/search, restart, vault and audit
+  verification. Existing user installation files and the uninstall registry
+  entry were unchanged afterwards.
+- The 0.4.20 updater trust matrix passed 14 checks with 0 failed and 2 runtime
+  checks blocked: valid manifest/artifact accepted; flipped artifact, modified
+  signature, wrong version, HTTP URL, bad checksum, missing signature and wrong
+  key rejected.
+- The readiness gate (`scripts/release/check-readiness.ps1`) reports the
+  remaining external blockers instead of passing them.
 
 Not verified:
 
@@ -217,6 +235,9 @@ Not verified:
   is available, and installing on the primary machine is not authorized. The
   harness in `scripts/installer/` is ready for a disposable machine; this
   machine reports those runtime paths as **BLOCKED**.
+- Deliberate MSI termination, MSI rollback, retry/repair and rollback to the
+  previous MSI. The scenarios are implemented in
+  `scripts/installer/isolated-lifecycle.ps1` but have not run.
 - Signed updater *installation* and rollback end to end. The artifact signing
   and pre-publication verification path is tested; running the update inside an
   installed app is not.

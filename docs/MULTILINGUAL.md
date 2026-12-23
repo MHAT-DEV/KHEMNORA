@@ -1,9 +1,10 @@
 # Multilingual readiness
 
-Status: **PARTIAL.** Lexical retrieval and text preparation support the eight
+Status: **SCOPED.** Lexical retrieval and text preparation support the eight
 target languages. Cross-language *semantic* retrieval depends on a multilingual
 neural model that is not installed or bundled in this repository, so it is
-**BLOCKED**, not passed.
+**BLOCKED** and explicitly outside the v0.5.0 scope (see the scope decision
+below). UI translation is not evidence of multilingual AI capability.
 
 Target languages: English, Thai, Japanese, Korean, Simplified Chinese, Spanish,
 German, French.
@@ -86,6 +87,34 @@ It reports the model's GGUF metadata (architecture, dimensions, context), then
 Recall@10, MRR and NDCG@10 for the Thai/English benchmark. A run with the
 hashing embedder is a lexical baseline and must never be presented as an E5
 result.
+
+## v0.5.0 scope decision
+
+**Decision (2026-12-23): Option B - explicit lexical/English-first retrieval
+scope.**
+
+v0.5.0 supports:
+
+- Multilingual **lexical** retrieval: NFKC normalization, script-aware bigram
+  tokenization for Thai/Han/Hiragana/Katakana/Hangul, and ordinary word tokens
+  for English, Spanish, German and French.
+- **English-first neural** semantic retrieval when the user installs a
+  supported model such as `nomic-embed-text-v1.5`. Other languages still get
+  lexical retrieval, and the UI must not claim otherwise.
+
+Multilingual **neural semantic** retrieval is not supported or validated in
+v0.5.0. `multilingual-e5-small` remains a curated target, not a shipped or
+tested capability.
+
+Why this option: no multilingual E5 GGUF is present on any available machine,
+no cross-language benchmark has been measured, and the model's packaging,
+size, startup cost, redistribution and Windows runtime behavior have not been
+validated. Downloading or bundling weights without that decision would create
+a large, unmeasured dependency. Translated UI strings are not evidence of
+multilingual AI capability.
+
+Revisit when a licensed model artifact is available, installed offline, and
+measured against the Thai/English benchmark with Recall@10, MRR and NDCG@10.
 
 ## Known limitations
 

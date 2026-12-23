@@ -1,0 +1,75 @@
+name: Release readiness
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Readiness mode
+        type: choice
+        options: [Development, Production]
+        default: Development
+      skip_tests:
+        description: Skip cargo/npm test and lint commands
+        type: boolean
+        default: false
+      skip_build:
+        description: Skip production builds
+        type: boolean
+        default: false
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: readiness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  readiness:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Run readiness gate
+        shell: pwsh
+        run: |
+          $arguments = @{
+            Mode = '${{ inputs.mode || 'Development' }}'
+          }
+          if ('${{ inputs.skip_tests }}' -eq 'true') { $arguments.SkipTests = $true }
+          if ('${{ inputs.skip_build }}' -eq 'true') { $arguments.SkipBuild = $true }
+          ./scripts/release/check-readiness.ps1 @arguments
+
+      - name: Upload readiness report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: readiness-report
+          path: target/readiness/readiness.json
+          if-no-files-found: warn

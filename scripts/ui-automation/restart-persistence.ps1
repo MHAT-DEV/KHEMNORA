@@ -135,7 +135,7 @@ try {
     # ================================================== first desktop run
     $app = Start-IsolatedApp
     $window = $app.Window
-    Click-Button -Root $window -Name 'Knowledge'
+    Click-ButtonPrefix -Root $window -Prefix 'Knowledge'
     Open-KnowledgeTab -Window $window -Name 'Explore'
     Open-KnowledgeTab -Window $window -Name 'Claims'
     Check 'Claim history tab opens' (Wait-TextLike -Root $window -Pattern 'Claim history')
@@ -180,7 +180,7 @@ try {
     $restartCount++
     $app = Start-IsolatedApp
     $window = $app.Window
-    Click-Button -Root $window -Name 'Knowledge'
+    Click-ButtonPrefix -Root $window -Prefix 'Knowledge'
     Open-KnowledgeTab -Window $window -Name 'Explore'
     Open-KnowledgeTab -Window $window -Name 'Claims'
     Click-ButtonPrefix -Root $window -Prefix 'Acme · headquarters · Bangkok'

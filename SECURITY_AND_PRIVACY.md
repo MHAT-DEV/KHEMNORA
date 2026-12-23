@@ -1,7 +1,7 @@
 # Security and Privacy
 
 **Product:** KHEMNORA
-**Version documented:** 0.4.19 (internal milestone)
+**Version documented:** 0.4.20 (internal milestone)
 **Date:** 2026-12-23
 
 This is a product-level summary. The detailed review, findings and residual

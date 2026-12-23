@@ -1,6 +1,6 @@
-# KHEMNORA 0.4.19 - Known Limitations
+# KHEMNORA 0.4.20 - Known Limitations
 
-Honest limits of the 0.4.19 development milestone (schema version 13, unchanged
+Honest limits of the 0.4.20 development milestone (schema version 13, unchanged
 from 0.4.18), observed or documented in this repository as of 2026-12-23.
 Sections below keep their original version headings as a record. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
