@@ -348,8 +348,7 @@ credential entry is lost, the recovery key is the only way back into the vault.
 
 ## Vault encryption and key lifecycle
 
-New vaults created by `khem init` are encrypted. Older plaintext vaults keep
-working until migrated explicitly.
+New vaults are encrypted by default: `khem init` and the desktop first-launch setup both create encrypted storage and show a recovery key once. Older plaintext vaults keep working until migrated explicitly. The desktop never creates a vault silently, never converts one without consent, and offers recovery for interrupted operations. See [`docs/FIRST_LAUNCH.md`](docs/FIRST_LAUNCH.md).
 
 ```powershell
 khem vault status
@@ -449,9 +448,12 @@ Vault keys come from the OS credential store, `KHEMNORA_MASTER_KEY` or
 ## Desktop application
 
 The desktop app uses the same core and vault. Run `npm run tauri dev` in
-`apps/desktop`, or install a packaged build. It needs an unlocked vault: the OS
-credential store is used automatically, otherwise set `KHEMNORA_MASTER_KEY` or
-`KHEMNORA_RECOVERY_KEY` before launching.
+`apps/desktop`, or install a packaged build. On first launch it shows vault
+setup instead of creating a database: create an encrypted vault (primary),
+open an existing one, unlock one, convert a legacy plaintext vault or run
+recovery. It needs an unlocked vault afterwards: the OS credential store is
+used automatically, otherwise set `KHEMNORA_MASTER_KEY` or
+`KHEMNORA_RECOVERY_KEY` before launching, or enter the recovery key in the UI.
 
 The **Integrations** area manages MCP clients and one-time credentials, installs
 and verifies the CLI, and reports system health. See
@@ -631,6 +633,14 @@ retrieval weight is pinned by a controlled ordering test, and the 100K scale
 harness has measured evidence. Multilingual E5 model validation remains
 blocked because no such GGUF is installed. Internal milestone, no public
 release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.18 makes first launch secure-by-default: the desktop no longer creates a
+plaintext vault, new vaults are encrypted with a one-time recovery key, legacy
+plaintext vaults are opened only explicitly and can be converted with a verified
+backup and the original preserved, and interrupted operations are recoverable.
+It also hardens the release trust chain (fail-closed updater artifact
+verification before publication) and adds isolated installer lifecycle
+infrastructure. Internal milestone, no public release
+([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

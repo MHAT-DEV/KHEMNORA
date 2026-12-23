@@ -3768,6 +3768,12 @@ fn open_vault_session(config: &Config) -> Result<(Store, Option<khemnora_core::v
     if pending && !envelope {
         bail!("an interrupted encryption migration was found; run `khem vault recover`");
     }
+    if !database.is_file() && !envelope {
+        bail!(
+            "vault not initialized at {}.\nRun `khem init` first.",
+            config.vault_dir.display()
+        );
+    }
     if envelope {
         if !database.is_file() {
             bail!(

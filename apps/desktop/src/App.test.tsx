@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Stats, VaultInfo } from "./types";
+import type { Stats, VaultInfo, VaultLifecycleStatus } from "./types";
 import App from "./App";
 
 const apiMock = vi.hoisted(() => ({
   openVault: vi.fn(),
+  vaultStatus: vi.fn(),
   vaultInfo: vi.fn(),
   vaultRevision: vi.fn(),
   stats: vi.fn(),
@@ -41,11 +42,26 @@ const vault: VaultInfo = {
   stats,
 };
 
+const lifecycle: VaultLifecycleStatus = {
+  vaultDir: vault.vaultDir,
+  databasePath: vault.databasePath,
+  state: "encrypted",
+  databaseExists: true,
+  databaseEncrypted: true,
+  keyEnvelope: true,
+  pendingEnvelope: false,
+  auditCheckpoint: true,
+  configExists: true,
+  active: true,
+  detail: null,
+};
+
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
     apiMock.openVault.mockResolvedValue(vault);
+    apiMock.vaultStatus.mockResolvedValue(lifecycle);
     apiMock.vaultInfo.mockResolvedValue(vault);
     apiMock.vaultRevision.mockResolvedValue({
       vault: vault.vaultDir,
@@ -121,6 +137,8 @@ describe("App", () => {
     // A page that no longer exists falls back to Home.
     window.localStorage.setItem("khemnora.page", "removed-page");
     render(<App />);
+    // Wait for the vault to open before asserting the restored page.
+    await screen.findByText("test-vault");
     expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
   });
 
@@ -138,8 +156,7 @@ describe("App", () => {
   });
 
   it("shows a graceful vault error state", async () => {
-    apiMock.openVault.mockRejectedValueOnce("vault not configured");
-    apiMock.vaultInfo.mockRejectedValueOnce("no vault open");
+    apiMock.vaultStatus.mockRejectedValueOnce("vault not configured");
 
     render(<App />);
 
@@ -148,8 +165,7 @@ describe("App", () => {
   });
 
   it("recovers from a vault error when the user retries", async () => {
-    apiMock.openVault.mockRejectedValueOnce("vault not configured");
-    apiMock.vaultInfo.mockRejectedValueOnce("no vault open");
+    apiMock.vaultStatus.mockRejectedValueOnce("vault not configured");
 
     render(<App />);
     expect(await screen.findByText("Technical details")).toBeInTheDocument();
@@ -160,10 +176,31 @@ describe("App", () => {
     expect(screen.queryByText("Technical details")).not.toBeInTheDocument();
   });
 
+  it("shows first-launch setup instead of creating a vault", async () => {
+    apiMock.vaultStatus.mockResolvedValueOnce({
+      ...lifecycle,
+      state: "uninitialized",
+      databaseExists: false,
+      databaseEncrypted: false,
+      keyEnvelope: false,
+      auditCheckpoint: false,
+      configExists: false,
+      active: false,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("Set up your vault")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Create encrypted vault" }),
+    ).toBeInTheDocument();
+    expect(apiMock.openVault).not.toHaveBeenCalled();
+  });
+
   it("shows initialization progress while the vault opens", async () => {
-    let release: (value: VaultInfo) => void = () => {};
-    apiMock.openVault.mockReturnValue(
-      new Promise<VaultInfo>((resolve) => {
+    let release: (value: VaultLifecycleStatus) => void = () => {};
+    apiMock.vaultStatus.mockReturnValueOnce(
+      new Promise<VaultLifecycleStatus>((resolve) => {
         release = resolve;
       }),
     );
@@ -171,7 +208,7 @@ describe("App", () => {
 
     expect(await screen.findByText("Open vault")).toBeInTheDocument();
     expect(screen.getByText("Check runtime components")).toBeInTheDocument();
-    release(vault);
+    release(lifecycle);
     await waitFor(() =>
       expect(screen.queryByText("Open vault")).not.toBeInTheDocument(),
     );

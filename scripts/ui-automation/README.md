@@ -18,6 +18,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-automation/seed.p
 
 # Drive the packaged app and write packaged-report.txt plus screenshots.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-automation/packaged-tests.ps1
+
+# Packaged first launch from the MSI payload (safe administrative extraction).
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-automation/installer-validation.ps1
+
+# Entity review: aliases, merge preview/proposal/apply, restart, revert.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ui-automation/entity-review.ps1
+
+# Restart persistence (uses RandomNumberGenerator.Fill, so run with pwsh).
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/ui-automation/restart-persistence.ps1
 ```
 
 Both scripts default to `%TEMP%\khem-uia-v0415` and the repository's
@@ -27,6 +36,11 @@ on any failure.
 
 ## What is covered
 
+- First launch: setup instead of an empty workspace, encrypted creation,
+  one-time recovery key, restart, store/search and vault verification.
+- Entity review: alias add/remove, candidate discovery, preview, proposal,
+  approval, confirmed merge, restart history and confirmed revert, with database
+  and audit verification after each direction.
 - Knowledge Explorer: entity clusters, entity-memory paging, related-knowledge
   paging, connection paths with stored-edge evidence, entity-to-entity
   traversal, disconnected search, empty related state, opening the memory.

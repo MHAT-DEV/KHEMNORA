@@ -1,7 +1,9 @@
 # Vault encryption and key lifecycle
 
-Status: **implemented and tested** in Phase 9. This document describes what the
-code actually does, what was verified, and what it does not protect against.
+Status: **implemented and tested** (Phase 9, extended in 0.4.18 with secure
+first launch). This document describes what the code actually does, what was
+verified, and what it does not protect against. First-launch behavior is in
+[FIRST_LAUNCH.md](FIRST_LAUNCH.md).
 
 ## Storage architecture
 
@@ -79,6 +81,7 @@ arguments. `VaultSecret` implements a redacting `Debug` and zeroizes on drop.
 | Operation | Command | Behavior |
 | --- | --- | --- |
 | Create | `khem init` | New vault is encrypted; recovery key printed once |
+| Create (desktop) | First-launch setup | Encrypted by default; plaintext only with explicit confirmation |
 | Unlock | automatic | Recovery env, master env, then OS credential store |
 | Lock | process exit | The key is dropped and zeroized; SQLCipher closes |
 | Rotate master | `khem vault rotate` | New credential generation saved first, envelope replaced, old credential deleted |
@@ -110,21 +113,25 @@ opening a plaintext file with a key is refused too.
 
 1. Refuse if another connection holds the vault, if a key envelope already
    exists, or if an earlier migration left a pending envelope.
-2. `PRAGMA wal_checkpoint(TRUNCATE)`, `integrity_check` and
+2. Check that the vault directory is writable and that the filesystem has room
+   for a backup plus an encrypted copy (roughly twice the database size). The
+   check runs before any file is written; a failed conversion leaves the
+   original untouched.
+3. `PRAGMA wal_checkpoint(TRUNCATE)`, `integrity_check` and
    `foreign_key_check` on the source.
-3. Write a verified plaintext snapshot
+4. Write a verified plaintext snapshot
    `khemnora.db.pre-encryption-<timestamp>.backup`.
-4. Build a fresh root secret and envelope; save it as `khemnora.key.pending`
+5. Build a fresh root secret and envelope; save it as `khemnora.key.pending`
    (the master key is already in the credential store or supplied by the
    caller).
-5. Copy the checkpointed database to `khemnora.db.encrypted-tmp` and rekey the
+6. Copy the checkpointed database to `khemnora.db.encrypted-tmp` and rekey the
    copy in place with the derived database key.
-6. Reopen the copy with the key, run integrity and foreign-key checks, apply
+7. Reopen the copy with the key, run integrity and foreign-key checks, apply
    migrations, and compare every table's row count with the source.
-7. Rename the original to `khemnora.db.pre-encryption-<timestamp>` (plus
+8. Rename the original to `khemnora.db.pre-encryption-<timestamp>` (plus
    sidecars), rename the encrypted copy into place, and promote the pending
    envelope.
-8. Open the result with the key, migrate and verify. On failure, put the
+9. Open the result with the key, migrate and verify. On failure, put the
    original back.
 
 The original is never deleted. If the process crashes, `khem vault recover`
@@ -194,6 +201,10 @@ Automated tests cover:
   separation;
 - plaintext migration preserves every table and decrypts back;
 - interrupted migration recovery;
+- desktop first launch creates no vault, encrypted creation is ciphertext from
+  the first byte, wrong keys fail, legacy plaintext is identified, conversion
+  keeps the backup and original, and interrupted conversion keeps the original
+  usable;
 - CLI end-to-end vault encrypt/decrypt through the real executable.
 
 The SQLite3 Multiple Ciphers C implementation is third-party code with its own

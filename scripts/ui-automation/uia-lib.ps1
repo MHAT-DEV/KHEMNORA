@@ -74,6 +74,57 @@ function Find-ButtonPrefix {
     return $null
 }
 
+# Walk up the control view until an ancestor of the requested type is found.
+function Get-Ancestor {
+    param($Element, [string]$ControlType)
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $current = $Element
+    while ($current) {
+        if ($current.Current.ControlType -eq [System.Windows.Automation.ControlType]::$ControlType) {
+            return $current
+        }
+        $current = $walker.GetParent($current)
+    }
+    return $null
+}
+
+# Find a button inside the first list item whose aggregated accessible name
+# contains the given text. WebView2 often exposes a list row as one ListItem
+# name instead of separate text elements.
+function Find-ListItemWithButton {
+    param($Root, [string]$Text, [string]$ButtonName)
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    foreach ($item in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+        if ($item.Current.Name -notlike "*$Text*") { continue }
+        $button = Find-ByName -Root $item -Name $ButtonName -ControlType Button
+        if ($button) { return $button }
+    }
+    return $null
+}
+
+function Wait-ListItemWithButton {
+    param($Root, [string]$Text, [string]$ButtonName, [int]$TimeoutSeconds = 25)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $found = Find-ListItemWithButton -Root $Root -Text $Text -ButtonName $ButtonName
+        if ($found) { return $found }
+        Start-Sleep -Milliseconds 400
+    } while ((Get-Date) -lt $deadline)
+    return $null
+}
+
+# Find a button inside the same list item as an exact text element.
+function Find-ButtonNearText {
+    param($Root, [string]$Text, [string]$ButtonName)
+    $textElement = Find-ByName -Root $Root -Name $Text
+    if (-not $textElement) { return $null }
+    $item = Get-Ancestor -Element $textElement -ControlType 'ListItem'
+    if (-not $item) { return $null }
+    return Find-ByName -Root $item -Name $ButtonName -ControlType Button
+}
+
 function Wait-ButtonPrefix {
     param($Root, [string]$Prefix, [int]$TimeoutSeconds = 25)
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -106,13 +157,71 @@ function Invoke-Element {
         Start-Sleep -Milliseconds 700
         return
     } catch { }
-    try {
-        $pattern = $Element.GetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern)
-        $pattern.DoDefaultAction()
-        Start-Sleep -Milliseconds 700
-        return
-    } catch { }
     throw "element '$name' supports no invokable pattern"
+}
+
+# Real mouse input for WebView2 controls whose UI Automation Invoke pattern is
+# accepted but does not dispatch the DOM click. It refuses to click unless the
+# KHEMNORA window is actually in the foreground, so it cannot type into another
+# application.
+function Invoke-MouseClick {
+    param($Element)
+    if (-not ('KhemNativeClick' -as [type])) {
+        Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class KhemNativeClick {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int command);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool join);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    public const uint LEFTDOWN = 0x0002;
+    public const uint LEFTUP = 0x0004;
+    public static bool Activate(IntPtr hWnd) {
+        IntPtr foreground = GetForegroundWindow();
+        uint processId;
+        uint foregroundThread = GetWindowThreadProcessId(foreground, out processId);
+        uint currentThread = GetCurrentThreadId();
+        bool attached = AttachThreadInput(currentThread, foregroundThread, true);
+        try {
+            ShowWindow(hWnd, 9);
+            SetForegroundWindow(hWnd);
+            BringWindowToTop(hWnd);
+        } finally {
+            if (attached) AttachThreadInput(currentThread, foregroundThread, false);
+        }
+        return GetForegroundWindow() == hWnd;
+    }
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(150);
+        mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
+        mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
+    }
+}
+"@
+    }
+    $rect = $Element.Current.BoundingRectangle
+    if ($rect.Width -le 0 -or $rect.Height -le 0) {
+        throw "element '$($Element.Current.Name)' has no clickable rectangle"
+    }
+    $window = Get-Ancestor -Element $Element -ControlType 'Window'
+    if (-not $window) { throw "element '$($Element.Current.Name)' is not inside a window" }
+    $handle = [IntPtr]$window.Current.NativeWindowHandle
+    if (-not [KhemNativeClick]::Activate($handle)) {
+        throw "cannot bring KHEMNORA to the foreground; refusing a blind mouse click"
+    }
+    Start-Sleep -Milliseconds 300
+    [KhemNativeClick]::Click(
+        [int]($rect.X + $rect.Width / 2),
+        [int]($rect.Y + $rect.Height / 2))
+    Start-Sleep -Milliseconds 700
 }
 
 function Select-TabItem {
@@ -128,9 +237,9 @@ function Select-TabItem {
 }
 
 function Click-Button {
-    param($Root, [string]$Name, [int]$TimeoutSeconds = 25)
+    param($Root, [string]$Name, [int]$TimeoutSeconds = 25, [switch]$Mouse)
     $button = Wait-ByName -Root $Root -Name $Name -ControlType Button -TimeoutSeconds $TimeoutSeconds
-    Invoke-Element $button
+    if ($Mouse) { Invoke-MouseClick $button } else { Invoke-Element $button }
 }
 
 function Click-ButtonPrefix {
@@ -189,12 +298,37 @@ function Find-ListItemContaining {
     return $null
 }
 
+# Set a checkbox to an explicit state. UI Automation is tried first and its
+# result is verified; a real mouse click is the fallback for WebView2 controls
+# that accept Toggle without changing the DOM state.
 function Toggle-CheckBox {
-    param($Root, [string]$Name, [int]$TimeoutSeconds = 25)
+    param($Root, [string]$Name, [bool]$Checked = $true, [int]$TimeoutSeconds = 25)
     $box = Wait-ByName -Root $Root -Name $Name -ControlType CheckBox -TimeoutSeconds $TimeoutSeconds
-    $pattern = $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    $pattern.Toggle()
-    Start-Sleep -Milliseconds 500
+    $state = {
+        param($element)
+        try {
+            $toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            return $toggle.Current.ToggleState
+        } catch {
+            return $null
+        }
+    }
+    $current = & $state $box
+    if (($current -eq [System.Windows.Automation.ToggleState]::On) -ne $Checked) {
+        try {
+            $toggle = $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            $toggle.Toggle()
+            Start-Sleep -Milliseconds 500
+        } catch { }
+    }
+    $current = & $state $box
+    if (($current -eq [System.Windows.Automation.ToggleState]::On) -ne $Checked) {
+        Invoke-MouseClick $box
+    }
+    $current = & $state $box
+    if (($current -eq [System.Windows.Automation.ToggleState]::On) -ne $Checked) {
+        throw "checkbox '$Name' did not reach checked=$Checked"
+    }
 }
 
 function Wait-NameAbsent {

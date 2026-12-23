@@ -107,16 +107,20 @@ for existing installations. Keep a protected copy.
 
 - Expected secrets: `TAURI_SIGNING_PRIVATE_KEY`, and
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` only when the key is password-protected.
-- Workflow references: `.github/workflows/release.yml` requires the key before
-  building and passes both secrets to `tauri-action`; `scripts/package-windows.ps1`
+- Workflow references: `.github/workflows/release.yml` runs
+  `scripts/verify-release-trust.ps1 -RequireSigningKey` before building and
+  passes both secrets to `tauri-action`; `scripts/package-windows.ps1`
   disables updater artifacts when the key is absent.
 - Public key: `plugins.updater.pubkey` in `tauri.conf.json`; the private key
   must correspond to it.
 - Endpoint: `plugins.updater.endpoints` points at the GitHub `latest.json`
   release asset.
-- Verification: `apps/desktop/src-tauri/tests/updater_signature.rs` and
-  `updater_download.rs` prove valid, tampered, truncated, missing and
-  wrong-version payloads are handled without bypass.
+- Verification: `apps/desktop/src-tauri/tests/updater_signature.rs`,
+  `updater_download.rs` and `release_trust.rs` prove valid, tampered, truncated,
+  missing, unsigned, wrong-key, wrong-version and checksum-mismatched payloads
+  are rejected. `khem-release-trust` verifies a downloaded `latest.json` and its
+  artifacts against the embedded public key before the draft release is
+  published.
 - External configuration still required: repository secret, a publicly trusted
   code-signing certificate if SmartScreen trust is required, and a reachable
   RFC 3161 timestamp authority.
@@ -147,8 +151,10 @@ for existing installations. Keep a protected copy.
 4. `.github/workflows/release.yml` rejects a tag that does not match
    `tauri.conf.json`, `package.json` or the workspace `Cargo.toml`, runs
    formatting, Clippy, frontend tests and Rust tests, builds NSIS and MSI
-   bundles with updater artifacts (when the signing key is configured), and
-   publishes the GitHub Release with `latest.json` and the `.sig` files.
+   bundles with updater artifacts, creates a **draft** GitHub Release, verifies
+   every updater artifact and checksum against the embedded public key, and
+   only then publishes the release with `latest.json` and the `.sig` files. A
+   missing or invalid signing key stops the workflow before the build.
 5. Verify the release page: correct prerelease flag, notes, installers, updater
    manifest and signatures.
 

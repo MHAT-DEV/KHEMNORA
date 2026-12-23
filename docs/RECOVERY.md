@@ -53,6 +53,12 @@ or retires a pending envelope when the vault is still plaintext. It never
 deletes a database. If it reports that manual attention is needed, inspect the
 listed files before changing anything.
 
+The desktop shows the same states on first launch and offers the recovery action
+in the UI. Closing the app during vault creation cannot produce a plaintext
+vault: the key envelope is written before the database, and a leftover state is
+reported as interrupted or needs-recovery instead of being overwritten. See
+[FIRST_LAUNCH.md](FIRST_LAUNCH.md).
+
 An encrypted backup restored into a vault must use that vault's key. A backup
 from a different vault is rejected during verification, before anything is
 replaced. The restored audit history may be older than the signed checkpoint;

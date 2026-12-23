@@ -1,19 +1,22 @@
-# KHEMNORA 0.4.17 - Known Limitations
+# KHEMNORA 0.4.18 - Known Limitations
 
-Honest limits of the 0.4.17 development milestone (schema version 13, unchanged
-from 0.4.16), observed or documented in this repository as of 2026-12-23.
+Honest limits of the 0.4.18 development milestone (schema version 13, unchanged
+from 0.4.17), observed or documented in this repository as of 2026-12-23.
 Sections below keep their original version headings as a record. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 
 ## Encryption and keys
 
-- New vaults created by `khem init` are encrypted, but **existing plaintext
-  vaults stay plaintext** until `khem vault encrypt --yes` is run. Migration is
-  explicit, not automatic.
-- **Open 0.4.17 security gap:** if the Desktop starts with no vault at all, it
-  creates a plaintext database. Use `khem init` first when encryption is
-  required. A first-run encrypted-vault/recovery-key flow is a v0.5.0 blocker;
-  see [`V050_READINESS.md`](V050_READINESS.md).
+- New vaults are encrypted by default in both the CLI (`khem init`) and the
+  desktop first-launch setup. **Existing plaintext vaults stay plaintext** until
+  the user converts them (`khem vault encrypt --yes` or the desktop conversion
+  action). Migration is explicit, not automatic.
+- The desktop no longer creates a vault silently. A first launch shows setup;
+  plaintext creation is an advanced, explicitly confirmed compatibility path.
+  The v0.4.17 plaintext-first-launch defect is fixed and covered by tests.
+- Conversion requires write access and roughly twice the database size in free
+  space. It keeps a verified plaintext backup and the original vault; deleting
+  those plaintext copies remains a separate user action.
 - Encryption is SQLCipher-compatible SQLite through SQLite3 Multiple Ciphers.
   The C cryptography is upstream code that KHEMNORA has **not independently
   audited**.

@@ -4,6 +4,75 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.18] - 2026-12-23
+
+Internal security and release-readiness milestone. No schema change (stays
+v13). Not a public release.
+
+### Security
+
+- Desktop first launch no longer creates a plaintext vault. It inspects the
+  vault directory and shows setup: encrypted creation is primary, existing
+  vaults can be opened or unlocked, legacy plaintext is labelled and opened
+  only explicitly, and interrupted states offer recovery.
+- `khemnora_core::vault::open_session` refuses to create a database. The CLI and
+  MCP paths already required an initialized vault; the library no longer
+  silently creates plaintext storage as a side effect.
+- Encrypted creation writes the key envelope before the database, so no
+  knowledge can be stored before encryption is configured. The recovery key is
+  shown once and must be acknowledged.
+- Plaintext creation is an advanced compatibility path that requires explicit
+  confirmation in both the UI and the backend.
+- Existing plaintext vaults are never converted implicitly. Conversion keeps a
+  verified plaintext backup and the original vault, and checks write access and
+  free space before starting.
+- Interrupted conversion leaves the original usable and is handled by
+  recovery; no database is deleted.
+- The desktop now distinguishes uninitialized, encrypted, legacy plaintext,
+  interrupted and needs-recovery states from files on disk, not from UI flags.
+
+### Added
+
+- `khem-release-trust`, a fail-closed updater artifact verifier, with a
+  rejection matrix for missing/empty/invalid signatures, wrong public key,
+  tampered artifacts, version mismatch, non-HTTPS URLs, missing artifacts,
+  missing checksums and checksum mismatches.
+- `scripts/verify-release-trust.ps1` preflights signing material and verifies a
+  downloaded draft release before publication.
+- The release workflow now creates a draft release, verifies every updater
+  artifact and checksum against the embedded public key, and publishes only
+  after verification succeeds.
+- Isolated installer lifecycle infrastructure for Windows Sandbox or a
+  disposable VM (`scripts/installer/`), with fresh install, first launch,
+  restart, uninstall/reinstall and upgrade phases.
+- Packaged entity-review E2E script covering aliases, candidate discovery,
+  preview, proposal, approval, confirmed merge, restart persistence and
+  confirmed snapshot revert with CLI state verification.
+
+### Verified
+
+- Rust workspace: 851 passed, 0 failed, 28 ignored across 66 suites;
+  `cargo fmt --check`, Clippy with `-D warnings` and `cargo doc` pass.
+- Frontend: 208 passed in 43 files; TypeScript and the production build pass.
+- Packaged first-launch E2E from the MSI payload
+  (`installer-validation.ps1`): 33 checks, 0 failed, 5 blocked. A fresh launch
+  creates no database, encrypted setup succeeds, the recovery key is shown,
+  the workspace opens, a memory is stored and searched, a restart reopens the
+  encrypted vault, and the database/audit chain verifies.
+- Packaged entity-review E2E (`entity-review.ps1`): 29 checks, 0 failed,
+  including alias add/remove, candidate discovery, merge preview, proposal,
+  approval, confirmed apply, restart persistence and confirmed snapshot revert,
+  with database and audit verification after both directions.
+- Packaged restart-persistence E2E: 29 checks, 0 failed.
+- Packaged Desktop UI Automation: 33 checks, 0 failed.
+- Release trust: 16 automated manifest/signature tests plus a local verifier
+  run that accepted the signed fixture and rejected a tampered artifact and a
+  missing signing key.
+- Installer fresh-install/uninstall/upgrade runtime, Authenticode signing and
+  signed updater artifacts remain **BLOCKED** on this shared machine; no
+  runtime pass is claimed. The isolated lifecycle harness is in
+  `scripts/installer/`.
+
 ## [0.4.17] - 2026-12-23
 
 Internal release-readiness milestone. No schema change (stays v13). Not a public

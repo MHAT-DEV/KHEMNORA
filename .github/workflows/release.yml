@@ -32,10 +32,9 @@ jobs:
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "TAURI_SIGNING_PRIVATE_KEY is not configured. Add the updater private key as a repository secret before releasing."
-          }
+          ./scripts/verify-release-trust.ps1 -RequireSigningKey
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -103,25 +102,27 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: KHEMNORA ${{ github.ref_name }}
           releaseBody: ${{ steps.meta.outputs.body }}
-          releaseDraft: false
+          releaseDraft: true
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           includeUpdaterJson: true
           args: --bundles nsis,msi
 
-      - name: Publish SHA256SUMS
+      - name: Verify draft artifacts, checksum and publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
           $dir = Join-Path $env:RUNNER_TEMP "release-assets"
           New-Item -ItemType Directory -Force $dir | Out-Null
           gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $dir --clobber
-          Get-ChildItem $dir -File |
-            Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
-            Sort-Object Name |
-            ForEach-Object {
-              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-              "$hash  $($_.Name)"
-            } | Set-Content (Join-Path $dir "SHA256SUMS.txt")
-          gh release upload $tag (Join-Path $dir "SHA256SUMS.txt") --repo $env:GITHUB_REPOSITORY --clobber
+          if (-not (Test-Path (Join-Path $dir 'latest.json'))) {
+            throw "the draft release has no latest.json updater manifest"
+          }
+          cargo build --release -p khemnora-desktop --bin khem-release-trust
+          ./scripts/verify-release-trust.ps1 -Manifest (Join-Path $dir 'latest.json') -Artifacts $dir -Version $version
+          gh release upload $tag (Join-Path $dir 'SHA256SUMS.txt') --repo $env:GITHUB_REPOSITORY --clobber
+          # Nothing above this line is public: the release stays a draft until
+          # every updater artifact has a valid signature and checksum.
+          gh release edit $tag --draft=false --repo $env:GITHUB_REPOSITORY

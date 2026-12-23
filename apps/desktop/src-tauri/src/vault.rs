@@ -7,6 +7,7 @@
 //! opened, the shared state starts empty and every vault command returns a
 //! clear error until `open_vault` points at a usable directory.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -14,6 +15,9 @@ use std::sync::{Mutex, MutexGuard};
 use khemnora_core::organization::{
     Collection, CollectionDeletion, CollectionItems, CollectionMember, CollectionMove,
     CollectionPatch, MembershipView, SavedView, Space, SpaceDeletion, SpacePatch, TagUsage,
+};
+use khemnora_core::vault::{
+    self as core_vault, Vault, VaultKeyEnvelope, VaultRecovery as CoreVaultRecovery, VaultSecret,
 };
 use khemnora_core::{
     AssembledContext, AuditEntry, Claim, ClaimConfidence, ClaimEvidence, ClaimRelationCandidate,
@@ -45,6 +49,98 @@ pub struct VaultInfo {
     pub schema_version: i64,
     pub encrypted: bool,
     pub stats: Stats,
+}
+
+/// Security state of a vault directory before it is opened.
+///
+/// The desktop UI uses this to decide between first-launch setup, unlock,
+/// legacy-plaintext warning and recovery. It is derived from the files on
+/// disk, never from a UI flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VaultLifecycleState {
+    /// No database and no key material: a real first launch.
+    Uninitialized,
+    /// Encrypted database with a key envelope.
+    Encrypted,
+    /// Existing plaintext database without a key envelope (legacy install).
+    PlaintextLegacy,
+    /// A pending envelope or temporary database from an interrupted migration.
+    Interrupted,
+    /// Files disagree (missing envelope, missing database, key without ciphertext).
+    NeedsRecovery,
+}
+
+/// Non-secret lifecycle report for one vault directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultLifecycleStatus {
+    pub vault_dir: String,
+    pub database_path: String,
+    pub state: VaultLifecycleState,
+    pub database_exists: bool,
+    pub database_encrypted: bool,
+    pub key_envelope: bool,
+    pub pending_envelope: bool,
+    pub audit_checkpoint: bool,
+    pub config_exists: bool,
+    /// True when this process has the vault open.
+    pub active: bool,
+    /// Actionable explanation for interrupted or inconsistent states.
+    pub detail: Option<String>,
+}
+
+/// Result of creating or converting a vault.
+///
+/// `recovery_key` is returned exactly once. It is never stored by the backend
+/// and never written to logs; the UI must show it before continuing.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultCreation {
+    /// Open vault info when the new vault opened successfully.
+    pub info: Option<VaultInfo>,
+    /// One-time recovery key, only for encrypted vaults.
+    pub recovery_key: Option<String>,
+    /// Verified plaintext backup made before a conversion.
+    pub backup: Option<String>,
+    /// Original vault kept by a conversion.
+    pub preserved: Option<String>,
+    /// Set when key material was created but the vault could not be reopened.
+    pub warning: Option<String>,
+}
+
+impl fmt::Debug for VaultCreation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultCreation")
+            .field("info", &self.info)
+            .field(
+                "recovery_key",
+                &self.recovery_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("backup", &self.backup)
+            .field("preserved", &self.preserved)
+            .field("warning", &self.warning)
+            .finish()
+    }
+}
+
+/// Which credential unlocks an encrypted vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VaultCredential {
+    /// User-held recovery key, shown once at creation.
+    Recovery,
+    /// Master key normally kept in the OS credential store.
+    Master,
+}
+
+/// Outcome of a recovery attempt, including the state after it ran.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultRecoveryOutcome {
+    pub action: String,
+    pub detail: Option<String>,
+    pub status: VaultLifecycleStatus,
 }
 
 /// Safe configuration view. API keys are never read into or returned from it.
@@ -230,13 +326,31 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Open the default vault eagerly. A failure leaves the state empty so the
-    /// window can still start and recover through `open_vault`.
+    /// Open the default vault eagerly only when it is an encrypted vault.
+    ///
+    /// A genuine first launch, a legacy plaintext vault and inconsistent
+    /// migration leftovers are left closed so the first-launch screen can
+    /// explain the state and ask before opening or converting anything. A
+    /// locked encrypted vault is attempted; if unlocking fails the state stays
+    /// empty and the UI offers recovery-key unlock.
     pub fn from_default_vault() -> Self {
-        let vault = match VaultState::open(None) {
-            Ok(vault) => Some(vault),
+        Self::from_vault_path(None)
+    }
+
+    fn from_vault_path(path: Option<PathBuf>) -> Self {
+        let vault = match VaultState::status(path.clone()) {
+            Ok(status) if status.state == VaultLifecycleState::Encrypted => {
+                match VaultState::open(path) {
+                    Ok(vault) => Some(vault),
+                    Err(error) => {
+                        eprintln!("KHEMNORA: default vault unavailable: {error}");
+                        None
+                    }
+                }
+            }
+            Ok(_) => None,
             Err(error) => {
-                eprintln!("KHEMNORA: default vault unavailable: {error}");
+                eprintln!("KHEMNORA: cannot inspect the default vault: {error}");
                 None
             }
         };
@@ -285,15 +399,149 @@ impl AppState {
             .and_then(|guard| guard.as_ref().map(|vault| vault.config.vault_dir.clone()))
     }
 
-    /// Open (or create), persist and activate a vault. `None` uses the default.
+    /// Open an existing vault and activate it. `None` uses the default path.
+    /// This never creates a vault; use `create_encrypted_vault` for that.
     pub fn open_vault(&self, vault_path: Option<String>) -> Result<VaultInfo, String> {
         let vault = VaultState::open(normalize_vault_path(vault_path))
             .map_err(|error| error.to_string())?;
-        vault.config.save().map_err(|error| error.to_string())?;
+        self.activate(vault)
+    }
+
+    fn activate(&self, vault: VaultState) -> Result<VaultInfo, String> {
         let info = vault.info().map_err(|error| error.to_string())?;
+        vault.config.save().map_err(|error| error.to_string())?;
         let mut guard = self.lock()?;
         *guard = Some(vault);
         Ok(info)
+    }
+
+    fn activate_creation(&self, outcome: VaultCreationOutcome) -> Result<VaultCreation, String> {
+        let VaultCreationOutcome { creation, state } = outcome;
+        if let Some(vault) = state {
+            let mut guard = self.lock()?;
+            *guard = Some(vault);
+        }
+        Ok(creation)
+    }
+
+    /// Security state of a vault directory, without creating or opening it.
+    pub fn vault_status(&self, vault_path: Option<String>) -> Result<VaultLifecycleStatus, String> {
+        let mut status = VaultState::status(normalize_vault_path(vault_path))
+            .map_err(|error| error.to_string())?;
+        if let Ok(guard) = self.vault.lock() {
+            if let Some(active) = guard.as_ref() {
+                if path_string(&active.config.vault_dir) == status.vault_dir {
+                    status.active = true;
+                }
+            }
+        }
+        Ok(status)
+    }
+
+    /// Create an encrypted vault (the primary first-launch path).
+    pub fn create_encrypted_vault(
+        &self,
+        vault_path: Option<String>,
+    ) -> Result<VaultCreation, String> {
+        let master = master_from_env().map_err(|error| error.to_string())?;
+        let outcome =
+            VaultState::create_encrypted(normalize_vault_path(vault_path), master.as_ref())
+                .map_err(|error| error.to_string())?;
+        self.activate_creation(outcome)
+    }
+
+    /// Create a plaintext vault. Requires explicit confirmation.
+    pub fn create_plaintext_vault(
+        &self,
+        vault_path: Option<String>,
+        confirmed: bool,
+    ) -> Result<VaultCreation, String> {
+        let outcome = VaultState::create_plaintext(normalize_vault_path(vault_path), confirmed)
+            .map_err(|error| error.to_string())?;
+        self.activate_creation(outcome)
+    }
+
+    /// Unlock an encrypted vault with a recovery/master key, or with the OS
+    /// credential store when no key is supplied.
+    pub fn unlock_vault(
+        &self,
+        vault_path: Option<String>,
+        key: Option<String>,
+        credential: VaultCredential,
+    ) -> Result<VaultInfo, String> {
+        let config =
+            Config::load(normalize_vault_path(vault_path)).map_err(|error| error.to_string())?;
+        let supplied = key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let vault = match supplied {
+            Some(raw) => {
+                let key = parse_credential_key(raw).map_err(|error| error.to_string())?;
+                VaultState::open_with_key(config, &key, credential)
+                    .map_err(|error| error.to_string())?
+            }
+            None => {
+                if credential == VaultCredential::Recovery {
+                    return Err("a recovery key is required".to_string());
+                }
+                VaultState::open_config(config).map_err(|error| error.to_string())?
+            }
+        };
+        self.activate(vault)
+    }
+
+    /// Convert an existing plaintext vault to encrypted storage.
+    pub fn convert_vault(
+        &self,
+        vault_path: Option<String>,
+        confirmed: bool,
+    ) -> Result<VaultCreation, String> {
+        let master = master_from_env().map_err(|error| error.to_string())?;
+        let outcome = VaultState::convert_to_encrypted(
+            normalize_vault_path(vault_path),
+            master.as_ref(),
+            confirmed,
+        )
+        .map_err(|error| error.to_string())?;
+        self.activate_creation(outcome)
+    }
+
+    /// Recover an interrupted migration and report the resulting state.
+    pub fn recover_vault(
+        &self,
+        vault_path: Option<String>,
+    ) -> Result<VaultRecoveryOutcome, String> {
+        let (outcome, mut status) = VaultState::recover(normalize_vault_path(vault_path))
+            .map_err(|error| error.to_string())?;
+        if let Ok(guard) = self.vault.lock() {
+            if let Some(active) = guard.as_ref() {
+                if path_string(&active.config.vault_dir) == status.vault_dir {
+                    status.active = true;
+                }
+            }
+        }
+        let (action, detail) = match outcome {
+            CoreVaultRecovery::NothingToDo => ("nothingToDo".to_string(), None),
+            CoreVaultRecovery::RestoredOriginal { preserved } => (
+                "restoredOriginal".to_string(),
+                Some(format!("The original vault was restored from {}.", preserved.display())),
+            ),
+            CoreVaultRecovery::CompletedEncryption => (
+                "completedEncryption".to_string(),
+                Some("The encrypted database was already published; its key envelope was promoted.".to_string()),
+            ),
+            CoreVaultRecovery::RetiredPendingEnvelope => (
+                "retiredPendingEnvelope".to_string(),
+                Some("A pending envelope from an unfinished migration was retired; the original vault is untouched.".to_string()),
+            ),
+            CoreVaultRecovery::NeedsAttention { detail } => ("needsAttention".to_string(), Some(detail)),
+        };
+        Ok(VaultRecoveryOutcome {
+            action,
+            detail,
+            status,
+        })
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Option<VaultState>>, String> {
@@ -381,22 +629,259 @@ pub struct VaultState {
     embeddings: EmbeddingRuntime,
 }
 
+impl fmt::Debug for VaultState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultState")
+            .field("vault_dir", &self.config.vault_dir)
+            .field("encrypted", &self.store.is_encrypted())
+            .finish_non_exhaustive()
+    }
+}
+
 impl VaultState {
-    /// Load configuration, create the vault directory, open and migrate.
+    /// Open an existing vault and migrate it. Never creates a vault.
     pub fn open(vault_path: Option<PathBuf>) -> Result<Self, KhemnoraError> {
         let config = Config::load(vault_path)?;
-        fs::create_dir_all(&config.vault_dir)?;
+        Self::open_config(config)
+    }
+
+    fn open_config(config: Config) -> Result<Self, KhemnoraError> {
         // Unlocks an encrypted vault through the OS credential store or
-        // KHEMNORA_MASTER_KEY; plaintext vaults keep opening unchanged.
-        let (mut store, vault) = khemnora_core::vault::open_session(&config)?;
+        // KHEMNORA_MASTER_KEY; plaintext vaults keep opening unchanged. A
+        // missing vault is an error, never an empty plaintext database.
+        let (mut store, vault) = core_vault::open_session(&config)?;
         store.migrate()?;
+        Ok(Self::from_parts(config, store, vault))
+    }
+
+    fn open_with_key(
+        config: Config,
+        key: &VaultSecret,
+        credential: VaultCredential,
+    ) -> Result<Self, KhemnoraError> {
+        let vault = match credential {
+            VaultCredential::Recovery => Vault::open_with_recovery(&config.vault_dir, key)?,
+            VaultCredential::Master => Vault::open_with_master(&config.vault_dir, key)?,
+        };
+        let mut store = vault.open_store(&config.database_path())?;
+        store.migrate()?;
+        Ok(Self::from_parts(config, store, Some(vault)))
+    }
+
+    fn from_parts(config: Config, store: Store, vault: Option<Vault>) -> Self {
         let embeddings = EmbeddingRuntime::new(&config);
-        Ok(Self {
+        Self {
             config,
             store,
             vault,
             embeddings,
+        }
+    }
+
+    /// Inspect a vault directory without creating or opening anything.
+    pub fn status(vault_path: Option<PathBuf>) -> Result<VaultLifecycleStatus, KhemnoraError> {
+        let config = Config::load(vault_path)?;
+        Self::status_for_config(&config)
+    }
+
+    fn status_for_config(config: &Config) -> Result<VaultLifecycleStatus, KhemnoraError> {
+        let status = core_vault::status(&config.vault_dir)?;
+        let (state, detail) = classify_vault_state(
+            status.database_exists,
+            status.database_encrypted,
+            status.envelope_exists,
+            status.pending_envelope_exists,
+        );
+        Ok(VaultLifecycleStatus {
+            vault_dir: path_string(&config.vault_dir),
+            database_path: path_string(&config.database_path()),
+            state,
+            database_exists: status.database_exists,
+            database_encrypted: status.database_encrypted,
+            key_envelope: status.envelope_exists,
+            pending_envelope: status.pending_envelope_exists,
+            audit_checkpoint: status.checkpoint_exists,
+            config_exists: config.config_path().is_file(),
+            active: false,
+            detail,
         })
+    }
+
+    /// Create a new encrypted vault. The key envelope exists before the
+    /// database is written, so no knowledge can be stored in plaintext.
+    pub fn create_encrypted(
+        vault_path: Option<PathBuf>,
+        master: Option<&VaultSecret>,
+    ) -> Result<VaultCreationOutcome, KhemnoraError> {
+        let config = Config::load(vault_path)?;
+        require_new_vault_location(&config)?;
+        config.save()?;
+        let created = match master {
+            Some(master) => Vault::create_with_master(&config.vault_dir, master, "explicit")?,
+            None => Vault::create(&config.vault_dir)?,
+        };
+        let recovery_key = Some(created.recovery_key);
+        let opened = created
+            .vault
+            .open_store(&config.database_path())
+            .and_then(|mut store| {
+                store.migrate()?;
+                Ok(store)
+            });
+        match opened {
+            Ok(store) => {
+                let state = Self::from_parts(config, store, Some(created.vault));
+                let info = state.info()?;
+                Ok(VaultCreationOutcome {
+                    creation: VaultCreation {
+                        info: Some(info),
+                        recovery_key,
+                        backup: None,
+                        preserved: None,
+                        warning: None,
+                    },
+                    state: Some(state),
+                })
+            }
+            Err(error) => Ok(VaultCreationOutcome {
+                creation: VaultCreation {
+                    info: None,
+                    recovery_key,
+                    backup: None,
+                    preserved: None,
+                    warning: Some(format!(
+                        "The encrypted vault was created but could not be opened: {error}. \
+                         Keep the recovery key and retry opening the vault."
+                    )),
+                },
+                state: None,
+            }),
+        }
+    }
+
+    /// Create a plaintext vault. Only an explicit, confirmed user choice may
+    /// reach this; it is never a first-launch default.
+    pub fn create_plaintext(
+        vault_path: Option<PathBuf>,
+        confirmed: bool,
+    ) -> Result<VaultCreationOutcome, KhemnoraError> {
+        if !confirmed {
+            return Err(KhemnoraError::Permission(
+                "creating an unencrypted vault requires explicit confirmation".to_string(),
+            ));
+        }
+        let config = Config::load(vault_path)?;
+        require_new_vault_location(&config)?;
+        config.save()?;
+        let mut store = Store::open(&config.database_path())?;
+        store.migrate()?;
+        let state = Self::from_parts(config, store, None);
+        let info = state.info()?;
+        Ok(VaultCreationOutcome {
+            creation: VaultCreation {
+                info: Some(info),
+                recovery_key: None,
+                backup: None,
+                preserved: None,
+                warning: None,
+            },
+            state: Some(state),
+        })
+    }
+
+    /// Convert an existing plaintext vault to encrypted storage.
+    ///
+    /// The core migration keeps both a verified plaintext backup and the
+    /// original vault; nothing is deleted here. The recovery key is returned
+    /// even when reopening the converted vault fails, so it cannot be lost.
+    pub fn convert_to_encrypted(
+        vault_path: Option<PathBuf>,
+        master: Option<&VaultSecret>,
+        confirmed: bool,
+    ) -> Result<VaultCreationOutcome, KhemnoraError> {
+        if !confirmed {
+            return Err(KhemnoraError::Permission(
+                "encrypting an existing vault requires explicit confirmation".to_string(),
+            ));
+        }
+        let config = Config::load(vault_path)?;
+        let status = core_vault::status(&config.vault_dir)?;
+        if status.envelope_exists || status.pending_envelope_exists {
+            return Err(KhemnoraError::Conflict(
+                "the vault already has key material; open it instead of converting it".to_string(),
+            ));
+        }
+        if !status.database_exists {
+            return Err(KhemnoraError::NotFound(format!(
+                "no vault database at {}",
+                config.database_path().display()
+            )));
+        }
+        if status.database_encrypted {
+            return Err(KhemnoraError::Conflict(
+                "the database is already encrypted but has no key envelope; run recovery"
+                    .to_string(),
+            ));
+        }
+        let migration = core_vault::encrypt_existing_vault(&config.vault_dir, master)?;
+        let recovery_key = Some(migration.recovery_key.clone());
+        let opened = match master {
+            Some(master) => Self::open_with_key(config, master, VaultCredential::Master),
+            None => Self::open_config(config),
+        };
+        match opened {
+            Ok(state) => {
+                let mut warning = None;
+                if let Err(error) = state.store.append_audit(
+                    DESKTOP_ACTOR,
+                    "vault.encrypted",
+                    "vault",
+                    None,
+                    serde_json::json!({
+                        "backup": migration.backup,
+                        "preserved": migration.preserved,
+                    }),
+                ) {
+                    warning = Some(format!(
+                        "The vault is encrypted, but recording the conversion in the audit log failed: {error}"
+                    ));
+                }
+                let info = state.info()?;
+                Ok(VaultCreationOutcome {
+                    creation: VaultCreation {
+                        info: Some(info),
+                        recovery_key,
+                        backup: Some(path_string(&migration.backup)),
+                        preserved: Some(path_string(&migration.preserved)),
+                        warning,
+                    },
+                    state: Some(state),
+                })
+            }
+            Err(error) => Ok(VaultCreationOutcome {
+                creation: VaultCreation {
+                    info: None,
+                    recovery_key,
+                    backup: Some(path_string(&migration.backup)),
+                    preserved: Some(path_string(&migration.preserved)),
+                    warning: Some(format!(
+                        "The vault was encrypted but could not be reopened: {error}. \
+                         Keep the recovery key and retry opening the vault."
+                    )),
+                },
+                state: None,
+            }),
+        }
+    }
+
+    /// Recover an interrupted migration. Never deletes a database.
+    pub fn recover(
+        vault_path: Option<PathBuf>,
+    ) -> Result<(CoreVaultRecovery, VaultLifecycleStatus), KhemnoraError> {
+        let config = Config::load(vault_path)?;
+        let outcome = core_vault::recover_interrupted(&config.vault_dir)?;
+        let status = Self::status_for_config(&config)?;
+        Ok((outcome, status))
     }
 
     /// Vault diagnostics from live data. The audit key stays in this process.
@@ -1117,6 +1602,147 @@ impl VaultState {
     }
 }
 
+/// Internal result: the serializable creation report plus, when it opened,
+/// the live vault state so the caller can activate it without reopening.
+pub struct VaultCreationOutcome {
+    pub creation: VaultCreation,
+    pub state: Option<VaultState>,
+}
+
+impl fmt::Debug for VaultCreationOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultCreationOutcome")
+            .field("creation", &self.creation)
+            .field("state", &self.state)
+            .finish()
+    }
+}
+
+fn classify_vault_state(
+    database_exists: bool,
+    database_encrypted: bool,
+    key_envelope: bool,
+    pending_envelope: bool,
+) -> (VaultLifecycleState, Option<String>) {
+    if pending_envelope && !key_envelope {
+        return (
+            VaultLifecycleState::Interrupted,
+            Some(
+                "An earlier encryption migration was interrupted. Run recovery before opening the vault."
+                    .to_string(),
+            ),
+        );
+    }
+    if key_envelope && !database_exists {
+        return (
+            VaultLifecycleState::NeedsRecovery,
+            Some(
+                "Key material exists but the vault database is missing. Restore a backup or run recovery."
+                    .to_string(),
+            ),
+        );
+    }
+    if key_envelope && database_exists && !database_encrypted {
+        return (
+            VaultLifecycleState::NeedsRecovery,
+            Some(
+                "A key envelope exists but the database is plaintext. Inspect the vault before removing anything."
+                    .to_string(),
+            ),
+        );
+    }
+    if !key_envelope && database_exists && database_encrypted {
+        return (
+            VaultLifecycleState::NeedsRecovery,
+            Some(
+                "The database is encrypted but its key envelope is missing. Restore the envelope or a backup."
+                    .to_string(),
+            ),
+        );
+    }
+    if key_envelope && database_exists && database_encrypted {
+        return (VaultLifecycleState::Encrypted, None);
+    }
+    if !key_envelope && database_exists && !database_encrypted {
+        return (
+            VaultLifecycleState::PlaintextLegacy,
+            Some(
+                "This vault is stored unencrypted. Open it to keep working, or convert it to encrypted storage."
+                    .to_string(),
+            ),
+        );
+    }
+    if !database_exists && !key_envelope {
+        return (VaultLifecycleState::Uninitialized, None);
+    }
+    (
+        VaultLifecycleState::NeedsRecovery,
+        Some(
+            "The vault files are in an unexpected state. Run recovery and inspect the directory."
+                .to_string(),
+        ),
+    )
+}
+
+/// Refuse to create a vault where any vault artifact already exists.
+///
+/// This is the guard against silently replacing, migrating or deleting an
+/// existing vault (including a preserved original from an earlier migration).
+fn require_new_vault_location(config: &Config) -> Result<(), KhemnoraError> {
+    let directory = &config.vault_dir;
+    if config.database_path().exists() {
+        return Err(KhemnoraError::Conflict(format!(
+            "a vault database already exists at {}; open it instead of creating a new vault",
+            config.database_path().display()
+        )));
+    }
+    if VaultKeyEnvelope::exists(directory) || VaultKeyEnvelope::pending_path(directory).exists() {
+        return Err(KhemnoraError::Conflict(format!(
+            "key material already exists in {}; open or recover that vault instead",
+            directory.display()
+        )));
+    }
+    if directory.is_dir() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("khemnora.db") || name.starts_with("khemnora.key") {
+                return Err(KhemnoraError::Conflict(format!(
+                    "vault artifacts already exist in {} ({name}); open or recover that vault instead of creating a new one",
+                    directory.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Master key from the environment, matching CLI/headless unlock behavior.
+fn master_from_env() -> Result<Option<VaultSecret>, KhemnoraError> {
+    match std::env::var(core_vault::MASTER_KEY_ENV) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(VaultSecret::from_hex(value.trim())?)),
+        _ => Ok(None),
+    }
+}
+
+/// Parse a recovery or master key: 64 hex characters, grouped or not.
+fn parse_credential_key(raw: &str) -> Result<VaultSecret, KhemnoraError> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|character| !matches!(character, '-' | ' ' | '\t' | '\r' | '\n'))
+        .collect();
+    if cleaned.len() != 64
+        || !cleaned
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        return Err(KhemnoraError::Invalid(
+            "the key must be 64 hexadecimal characters (dashes and spaces are ignored)".to_string(),
+        ));
+    }
+    VaultSecret::from_hex(&cleaned)
+}
+
 fn parse_profile(raw: &str) -> Result<ContextProfile, KhemnoraError> {
     match raw.trim() {
         "minimal" => Ok(ContextProfile::Minimal),
@@ -1136,7 +1762,10 @@ mod tests {
 
     fn test_vault() -> (tempfile::TempDir, VaultState) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let vault = VaultState::open(Some(dir.path().join("vault"))).expect("open vault");
+        let master = VaultSecret::from_bytes([7u8; 32]);
+        let outcome = VaultState::create_encrypted(Some(dir.path().join("vault")), Some(&master))
+            .expect("create encrypted vault");
+        let vault = outcome.state.expect("vault opened");
         (dir, vault)
     }
 
@@ -1352,8 +1981,13 @@ mod tests {
         let before = desktop.revision().expect("revision");
 
         // A second connection stands in for the CLI or an MCP server.
-        let mut external =
-            VaultState::open(Some(desktop.config.vault_dir.clone())).expect("second connection");
+        let master = VaultSecret::from_bytes([7u8; 32]);
+        let mut external = VaultState::open_with_key(
+            Config::load(Some(desktop.config.vault_dir.clone())).expect("config"),
+            &master,
+            VaultCredential::Master,
+        )
+        .expect("second connection");
         external
             .create_memory(memory_input("Written outside the desktop", &["cli"]))
             .expect("create");
@@ -1471,7 +2105,7 @@ mod tests {
     }
 
     #[test]
-    fn app_state_opens_a_vault_on_demand() {
+    fn app_state_opens_an_existing_vault_on_demand() {
         let dir = tempfile::tempdir().expect("temp dir");
         let state = AppState {
             vault: Mutex::new(None),
@@ -1479,6 +2113,7 @@ mod tests {
         assert!(state.with_vault(|vault| vault.info()).is_err());
 
         let path = dir.path().join("vault");
+        VaultState::create_plaintext(Some(path.clone()), true).expect("create plaintext vault");
         let info = state
             .open_vault(Some(path.to_string_lossy().into_owned()))
             .expect("open vault");
@@ -1487,6 +2122,249 @@ mod tests {
 
         let reloaded = state.with_vault(|vault| vault.info()).expect("vault info");
         assert_eq!(reloaded.vault_dir, path.display().to_string());
+    }
+
+    #[test]
+    fn startup_does_not_open_or_create_a_plaintext_vault() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let uninitialized = dir.path().join("new");
+        let state = AppState::from_vault_path(Some(uninitialized.clone()));
+        assert!(!state.is_open());
+        assert!(!uninitialized.exists());
+
+        let legacy = dir.path().join("legacy");
+        VaultState::create_plaintext(Some(legacy.clone()), true).expect("plaintext vault");
+        let state = AppState::from_vault_path(Some(legacy));
+        assert!(
+            !state.is_open(),
+            "a plaintext vault must be opened explicitly"
+        );
+    }
+
+    #[test]
+    fn first_launch_is_uninitialized_and_creates_nothing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+
+        let status = VaultState::status(Some(path.clone())).expect("status");
+        assert_eq!(status.state, VaultLifecycleState::Uninitialized);
+        assert!(!status.database_exists);
+        assert!(!status.key_envelope);
+        assert!(!path.exists(), "status must not create the vault directory");
+
+        let error = VaultState::open(Some(path.clone())).expect_err("must not create a vault");
+        assert!(matches!(error, KhemnoraError::NotFound(_)), "{error}");
+        assert!(!path.join("khemnora.db").exists());
+        assert!(!VaultKeyEnvelope::exists(&path));
+    }
+
+    #[test]
+    fn encrypted_creation_writes_ciphertext_and_returns_a_recovery_key() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        let master = VaultSecret::from_bytes([7u8; 32]);
+
+        let outcome = VaultState::create_encrypted(Some(path.clone()), Some(&master))
+            .expect("create encrypted vault");
+        assert!(outcome.creation.info.is_some());
+        let recovery_key = outcome.creation.recovery_key.clone().expect("recovery key");
+        assert_eq!(recovery_key.replace('-', "").len(), 64);
+        assert!(!format!("{:?}", outcome.creation).contains(&recovery_key));
+
+        let database = path.join("khemnora.db");
+        assert!(database.is_file());
+        assert!(VaultKeyEnvelope::exists(&path));
+        assert!(core_vault::database_is_encrypted(&database).expect("header"));
+        // The plaintext opener refuses an encrypted database.
+        assert!(Store::open(&database).is_err());
+
+        let state = outcome.state.expect("vault opened");
+        assert!(state.store.is_encrypted());
+        assert!(state.vault.is_some());
+        assert_eq!(state.info().expect("info").schema_version, 13);
+    }
+
+    #[test]
+    fn wrong_key_is_rejected_and_the_recovery_key_opens_the_vault() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        let master = VaultSecret::from_bytes([7u8; 32]);
+        let outcome = VaultState::create_encrypted(Some(path.clone()), Some(&master))
+            .expect("create encrypted vault");
+        let recovery_key = outcome.creation.recovery_key.expect("recovery key");
+        drop(outcome.state);
+
+        let config = Config::load(Some(path)).expect("config");
+        let wrong = VaultSecret::from_bytes([9u8; 32]);
+        let error = VaultState::open_with_key(config.clone(), &wrong, VaultCredential::Master)
+            .expect_err("wrong key");
+        assert!(error.to_string().contains("not valid"), "{error}");
+
+        let recovery = parse_credential_key(&recovery_key).expect("recovery key parses");
+        let opened = VaultState::open_with_key(config, &recovery, VaultCredential::Recovery)
+            .expect("recovery unlock");
+        assert!(opened.store.is_encrypted());
+    }
+
+    #[test]
+    fn plaintext_legacy_is_identified_and_cannot_be_opened_with_a_key() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        VaultState::create_plaintext(Some(path.clone()), true).expect("create plaintext");
+
+        let status = VaultState::status(Some(path.clone())).expect("status");
+        assert_eq!(status.state, VaultLifecycleState::PlaintextLegacy);
+        assert!(status.database_exists);
+        assert!(!status.database_encrypted);
+        assert!(!status.key_envelope);
+        assert!(status.detail.is_some());
+
+        let state = VaultState::open(Some(path.clone())).expect("legacy vault opens");
+        assert!(!state.store.is_encrypted());
+        drop(state);
+
+        let config = Config::load(Some(path)).expect("config");
+        let key = VaultSecret::from_bytes([3u8; 32]);
+        assert!(VaultState::open_with_key(config, &key, VaultCredential::Master).is_err());
+    }
+
+    #[test]
+    fn plaintext_creation_requires_explicit_confirmation() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        let error = VaultState::create_plaintext(Some(path.clone()), false)
+            .expect_err("unconfirmed plaintext");
+        assert!(matches!(error, KhemnoraError::Permission(_)), "{error}");
+        assert!(!path.join("khemnora.db").exists());
+    }
+
+    #[test]
+    fn creation_refuses_to_replace_an_existing_vault() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        let master = VaultSecret::from_bytes([7u8; 32]);
+        VaultState::create_encrypted(Some(path.clone()), Some(&master)).expect("first vault");
+
+        let second = VaultSecret::from_bytes([8u8; 32]);
+        let error = VaultState::create_encrypted(Some(path.clone()), Some(&second))
+            .expect_err("must not replace");
+        assert!(matches!(error, KhemnoraError::Conflict(_)), "{error}");
+
+        let config = Config::load(Some(path)).expect("config");
+        VaultState::open_with_key(config, &master, VaultCredential::Master)
+            .expect("original still opens");
+    }
+
+    #[test]
+    fn conversion_preserves_data_and_keeps_backup_and_original() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        let outcome = VaultState::create_plaintext(Some(path.clone()), true).expect("plaintext");
+        let mut state = outcome.state.expect("open");
+        state
+            .create_memory(memory_input("Convert me without losing me", &["legacy"]))
+            .expect("memory");
+        drop(state);
+
+        let master = VaultSecret::from_bytes([5u8; 32]);
+        let converted = VaultState::convert_to_encrypted(Some(path.clone()), Some(&master), true)
+            .expect("convert");
+        let creation = converted.creation;
+        assert!(creation.recovery_key.is_some());
+        let backup = PathBuf::from(creation.backup.clone().expect("backup"));
+        let preserved = PathBuf::from(creation.preserved.clone().expect("preserved"));
+        let state = converted.state.expect("converted vault opens");
+        assert!(state.store.is_encrypted());
+        assert_eq!(state.stats().expect("stats").memories_total, 1);
+
+        // Both safety copies are plaintext and still contain the data.
+        assert_eq!(
+            Store::open(&backup)
+                .expect("backup")
+                .stats()
+                .expect("stats")
+                .memories_total,
+            1
+        );
+        assert_eq!(
+            Store::open(&preserved)
+                .expect("preserved")
+                .stats()
+                .expect("stats")
+                .memories_total,
+            1
+        );
+        assert!(core_vault::database_is_encrypted(&path.join("khemnora.db")).expect("header"));
+    }
+
+    #[test]
+    fn conversion_requires_confirmation() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        VaultState::create_plaintext(Some(path.clone()), true).expect("plaintext");
+        let master = VaultSecret::from_bytes([5u8; 32]);
+        let error = VaultState::convert_to_encrypted(Some(path.clone()), Some(&master), false)
+            .expect_err("unconfirmed");
+        assert!(matches!(error, KhemnoraError::Permission(_)), "{error}");
+        assert!(
+            VaultState::status(Some(path))
+                .expect("status")
+                .database_exists
+        );
+    }
+
+    #[test]
+    fn interrupted_conversion_keeps_the_original_vault_usable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("legacy");
+        let outcome = VaultState::create_plaintext(Some(path.clone()), true).expect("plaintext");
+        let mut state = outcome.state.expect("open");
+        state
+            .create_memory(memory_input("Survives an interrupted conversion", &[]))
+            .expect("memory");
+        drop(state);
+
+        // Simulate the artifacts of a crash halfway through a migration: a
+        // valid pending envelope and a partial encrypted copy.
+        let keys = tempfile::tempdir().expect("key dir");
+        let master = VaultSecret::from_bytes([4u8; 32]);
+        Vault::create_with_master(keys.path(), &master, "explicit").expect("envelope source");
+        let envelope = VaultKeyEnvelope::load(keys.path()).expect("envelope");
+        envelope.save_pending(&path).expect("pending envelope");
+        fs::write(path.join("khemnora.db.encrypted-tmp"), b"partial").expect("partial copy");
+
+        let (outcome, status) = VaultState::recover(Some(path.clone())).expect("recover");
+        assert_eq!(outcome, CoreVaultRecovery::RetiredPendingEnvelope);
+        assert!(!status.pending_envelope);
+        assert!(status.database_exists);
+
+        let reopened = VaultState::open(Some(path)).expect("original still opens");
+        assert_eq!(reopened.stats().expect("stats").memories_total, 1);
+    }
+
+    #[test]
+    fn status_flags_an_encrypted_database_without_its_envelope() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("vault");
+        let master = VaultSecret::from_bytes([7u8; 32]);
+        VaultState::create_encrypted(Some(path.clone()), Some(&master)).expect("create");
+        fs::remove_file(VaultKeyEnvelope::path(&path)).expect("remove envelope");
+
+        let status = VaultState::status(Some(path)).expect("status");
+        assert_eq!(status.state, VaultLifecycleState::NeedsRecovery);
+        assert!(status.database_encrypted);
+        assert!(!status.key_envelope);
+        assert!(status.detail.is_some());
+    }
+
+    #[test]
+    fn credential_keys_are_validated_before_use() {
+        assert!(parse_credential_key("not-a-key").is_err());
+        assert!(parse_credential_key(&"z".repeat(64)).is_err());
+        assert!(parse_credential_key(&"a".repeat(63)).is_err());
+        let grouped = "00112233-44556677-8899AABB-CCDDEEFF-00112233-44556677-8899AABB-CCDDEEFF";
+        let key = parse_credential_key(grouped).expect("grouped key");
+        assert_eq!(key.to_hex().len(), 64);
     }
 
     #[test]

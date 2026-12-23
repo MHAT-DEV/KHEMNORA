@@ -1,8 +1,8 @@
 # KHEMNORA 0.2.0 - Release
 
-> Historical release record for 0.2.0. The current 0.4.17 status is in
+> Historical release record for 0.2.0. Current status is in
 > [`V050_READINESS.md`](V050_READINESS.md) and
-> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md). No 0.4.17
+> [`INSTALLATION_AND_UPGRADE.md`](../INSTALLATION_AND_UPGRADE.md). No 0.4.18
 > release has been published.
 
 Release notes and verification record for KHEMNORA 0.2.0, the first stable
@@ -88,19 +88,20 @@ tar -xzf khem-0.2.0-linux-x86_64.tar.gz
 
 ### Desktop
 
-Start `khemnora-desktop.exe`. On first launch the app opens the vault at
-`%APPDATA%\KHEMNORA`, creates the directory, database and config file if
-needed, and applies schema migrations automatically.
+Start `khemnora-desktop.exe`. On first launch the app shows vault setup at
+`%APPDATA%\KHEMNORA` and creates nothing until you choose. The primary path
+creates an encrypted vault and shows a recovery key once. See
+[`FIRST_LAUNCH.md`](FIRST_LAUNCH.md).
 
 ### CLI
 
 ```powershell
-khem init          # create vault directory, config.toml and khemnora.db
+khem init          # create an encrypted vault, config.toml and khemnora.db
 khem stats         # confirm the vault is initialized
 ```
 
 Every CLI command migrates an existing vault on open. Run `khem init` first on
-a new machine.
+a new machine. The CLI never creates a vault implicitly.
 
 ## Vault location
 

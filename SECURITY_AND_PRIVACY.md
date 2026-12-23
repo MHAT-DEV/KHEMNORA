@@ -1,8 +1,8 @@
 # Security and Privacy
 
 **Product:** KHEMNORA
-**Version documented:** 0.2.1 (release candidate)
-**Date:** 2026-12-21
+**Version documented:** 0.4.18 (internal milestone)
+**Date:** 2026-12-23
 
 This is a product-level summary. The detailed review, findings and residual
 risks are in [`SECURITY.md`](SECURITY.md); known limits are in
@@ -35,7 +35,11 @@ where only the user can read it.
   Manager and by a user-held recovery key (AES-256-GCM, per-wrap nonces and
   AAD).
 - Database and audit keys are domain-separated HMAC derivations.
-- Existing plaintext vaults remain plaintext until `khem vault encrypt --yes`.
+- Existing plaintext vaults remain plaintext until `khem vault encrypt --yes`
+  or the desktop conversion action.
+- First launch never creates a vault automatically. Encrypted creation is the
+  primary path, plaintext creation requires explicit confirmation, and an
+  existing vault is never replaced or silently converted.
 - Losing both the master credential and the recovery key loses the vault. There
   is no backdoor.
 - Secure deletion is not claimed: filesystem journals, WAL remnants and SSD

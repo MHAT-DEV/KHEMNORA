@@ -262,6 +262,45 @@ export interface VaultRevision {
   digest: string;
 }
 
+/** Security state of a vault directory, derived from files on disk. */
+export type VaultLifecycleState =
+  | "uninitialized"
+  | "encrypted"
+  | "plaintextLegacy"
+  | "interrupted"
+  | "needsRecovery";
+
+export interface VaultLifecycleStatus {
+  vaultDir: string;
+  databasePath: string;
+  state: VaultLifecycleState;
+  databaseExists: boolean;
+  databaseEncrypted: boolean;
+  keyEnvelope: boolean;
+  pendingEnvelope: boolean;
+  auditCheckpoint: boolean;
+  configExists: boolean;
+  active: boolean;
+  detail: string | null;
+}
+
+/** Result of creating or converting a vault; the recovery key is shown once. */
+export interface VaultCreation {
+  info: VaultInfo | null;
+  recoveryKey: string | null;
+  backup: string | null;
+  preserved: string | null;
+  warning: string | null;
+}
+
+export type VaultCredential = "recovery" | "master";
+
+export interface VaultRecoveryOutcome {
+  action: string;
+  detail: string | null;
+  status: VaultLifecycleStatus;
+}
+
 // ------------------------------------------------------------- organization
 
 export type KnowledgeItemKind = "memory" | "document";

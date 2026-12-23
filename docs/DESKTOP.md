@@ -9,13 +9,20 @@ authoritative knowledge.
 The desktop backend opens the same vault as the CLI, including encrypted vaults.
 It unlocks through the OS credential store automatically; when that entry is
 unavailable, set `KHEMNORA_MASTER_KEY` or `KHEMNORA_RECOVERY_KEY` before
-launching. The GUI has no recovery-key prompt yet, and it never receives a key
-over the webview boundary.
+launching, or enter the recovery key in the first-launch/unlock screen. The
+webview receives a recovery key only from the one-time creation result; it never
+reads the master key.
 
-If the vault cannot be opened, the shell shows a dedicated recovery view instead
-of an empty workspace: it states that the data was not changed, suggests closing
-other KHEMNORA processes, offers a retry and keeps the raw error behind a
-technical-details disclosure. It never attempts a repair or an unlock.
+First launch shows a setup screen instead of creating a vault: create an
+encrypted vault (primary), open an existing one, unlock a locked one, convert a
+legacy plaintext vault or run recovery. Plaintext creation is an advanced path
+with explicit confirmation. See [`FIRST_LAUNCH.md`](FIRST_LAUNCH.md).
+
+If the vault cannot be inspected or opened, the shell shows a dedicated recovery
+view instead of an empty workspace: it states that the data was not changed,
+suggests closing other KHEMNORA processes, offers a retry and keeps the raw
+error behind a technical-details disclosure. It never attempts a repair or an
+unlock without the user's action.
 
 ## Window behavior
 

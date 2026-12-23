@@ -16,6 +16,7 @@ pub mod memory_ai;
 pub mod models;
 pub mod notifications;
 pub mod quality;
+pub mod release_trust;
 pub mod snap_layout;
 pub mod updater;
 pub mod vault;
@@ -37,7 +38,8 @@ use cli::CliPaths;
 use mcp::McpService;
 use vault::{
     AppConfig, AppState, ContextArgs, EmbeddingInfo, HandoffArgs, MemoryDetail,
-    MemoryListFilterArgs, MemoryPatchArgs, NewMemoryArgs, SearchArgs, TimelineArgs, VaultInfo,
+    MemoryListFilterArgs, MemoryPatchArgs, NewMemoryArgs, SearchArgs, TimelineArgs, VaultCreation,
+    VaultCredential, VaultInfo, VaultLifecycleStatus, VaultRecoveryOutcome,
 };
 
 // ------------------------------------------------------------------- helpers
@@ -108,6 +110,58 @@ fn first_cli(paths: &CliPaths) -> Result<cli::CliCandidate, String> {
 #[tauri::command]
 fn open_vault(state: State<'_, AppState>, vault_path: Option<String>) -> Result<VaultInfo, String> {
     state.open_vault(vault_path)
+}
+
+#[tauri::command]
+fn vault_status(
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+) -> Result<VaultLifecycleStatus, String> {
+    state.vault_status(vault_path)
+}
+
+#[tauri::command]
+fn vault_create_encrypted(
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+) -> Result<VaultCreation, String> {
+    state.create_encrypted_vault(vault_path)
+}
+
+#[tauri::command]
+fn vault_create_plaintext(
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+    confirmed: bool,
+) -> Result<VaultCreation, String> {
+    state.create_plaintext_vault(vault_path, confirmed)
+}
+
+#[tauri::command]
+fn vault_unlock(
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+    key: Option<String>,
+    credential: VaultCredential,
+) -> Result<VaultInfo, String> {
+    state.unlock_vault(vault_path, key, credential)
+}
+
+#[tauri::command]
+fn vault_convert_encrypted(
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+    confirmed: bool,
+) -> Result<VaultCreation, String> {
+    state.convert_vault(vault_path, confirmed)
+}
+
+#[tauri::command]
+fn vault_recover(
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+) -> Result<VaultRecoveryOutcome, String> {
+    state.recover_vault(vault_path)
 }
 
 #[tauri::command]
@@ -740,6 +794,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_vault,
+            vault_status,
+            vault_create_encrypted,
+            vault_create_plaintext,
+            vault_unlock,
+            vault_convert_encrypted,
+            vault_recover,
             vault_info,
             vault_revision,
             stats,

@@ -956,6 +956,11 @@ pub fn database_is_encrypted(database: &Path) -> Result<bool> {
 ///
 /// Returns the store and, for encrypted vaults, the unlocked vault so the
 /// caller can write audit checkpoints.
+///
+/// This never creates a vault. A missing database is an error: callers that
+/// want a new vault must create it explicitly (`khem init`, the desktop
+/// first-launch setup, or [`Vault::create`]) so a plaintext database can never
+/// appear as a side effect of opening one.
 pub fn open_session(config: &Config) -> Result<(Store, Option<Vault>)> {
     let directory = &config.vault_dir;
     let database = config.database_path();
@@ -987,6 +992,11 @@ pub fn open_session(config: &Config) -> Result<(Store, Option<Vault>)> {
             "vault database {} is encrypted but {} is missing",
             database.display(),
             VaultKeyEnvelope::path(directory).display()
+        )))
+    } else if !database.is_file() {
+        Err(KhemnoraError::NotFound(format!(
+            "no vault database at {}; create a vault first (`khem init` or the desktop first-launch setup)",
+            database.display()
         )))
     } else {
         Ok((Store::open(&database)?, None))
@@ -1127,6 +1137,73 @@ fn integrity_ok(conn: &Connection, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Check that the vault directory is writable and has room for a backup plus
+/// an encrypted copy before a conversion starts.
+fn ensure_conversion_capacity(directory: &Path, database: &Path) -> Result<()> {
+    let probe = directory.join(format!(".khemnora-write-probe-{}", std::process::id()));
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .map_err(|error| {
+                KhemnoraError::Permission(format!(
+                    "vault directory {} is not writable: {error}",
+                    directory.display()
+                ))
+            })?;
+        std::io::Write::write_all(&mut file, b"khemnora")?;
+        file.sync_all()?;
+    }
+    let _ = fs::remove_file(&probe);
+
+    let size = fs::metadata(database)?.len();
+    // Peak usage: the verified plaintext backup plus the encrypted copy.
+    let required = size.saturating_mul(2).saturating_add(32 * 1024 * 1024);
+    if let Some(available) = available_space(directory) {
+        if available < required {
+            return Err(KhemnoraError::Permission(format!(
+                "not enough disk space in {}: about {required} bytes are needed for the backup and encrypted copy, {available} available",
+                directory.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Free space on the filesystem that holds `path`, when it can be determined.
+#[cfg(windows)]
+fn available_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available = 0u64;
+    // SAFETY: the path is NUL-terminated and the out-pointer is valid for the
+    // duration of the call.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(available)
+}
+
+/// Free-space detection is only implemented for Windows. Other platforms
+/// still get the write probe; the migration itself fails safely if the disk
+/// fills.
+#[cfg(not(windows))]
+fn available_space(_path: &Path) -> Option<u64> {
+    None
+}
+
 fn checkpoint_and_verify_plaintext(database: &Path) -> Result<Connection> {
     // A shared-memory file before we connect means another process holds the
     // vault open.
@@ -1191,6 +1268,7 @@ pub fn encrypt_existing_vault(
         ));
     }
     fs::create_dir_all(directory)?;
+    ensure_conversion_capacity(directory, &database)?;
     let source = checkpoint_and_verify_plaintext(&database)?;
     let source_counts = table_counts(&source)?;
 
@@ -1598,6 +1676,21 @@ mod tests {
         let wrong = VaultSecret::from_bytes([9u8; 32]);
         let error = Vault::open_with_master(dir.path(), &wrong).expect_err("wrong key");
         assert!(error.to_string().contains("not valid"), "{error}");
+    }
+
+    #[test]
+    fn open_session_never_creates_a_plaintext_vault() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault_dir = dir.path().join("new-install");
+        let config = Config::load(Some(vault_dir.clone())).expect("config");
+
+        let error = match open_session(&config) {
+            Ok(_) => panic!("opening must not create a vault"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, KhemnoraError::NotFound(_)), "{error}");
+        assert!(!vault_dir.join(DATABASE_FILE_NAME).exists());
+        assert!(!VaultKeyEnvelope::exists(&vault_dir));
     }
 
     #[test]

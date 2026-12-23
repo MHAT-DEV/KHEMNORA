@@ -1,17 +1,22 @@
 # Installation and Upgrade
 
 **Product:** KHEMNORA
-**Documented version:** 0.4.17 (internal milestone)
+**Documented version:** 0.4.18 (internal milestone)
 **Platforms:** Windows x64 (desktop + CLI), Linux x64 (CLI only)
 **Vault schema:** 13
 
 This document describes the installation identities, upgrade paths, data
 preservation and recovery procedures. The 0.2.1 packages described in later
-sections are historical. **No 0.4.17 installer or release is published**; the
-0.4.17 build exists only as local artifacts. The current readiness gaps are in
+sections are historical. **No 0.4.18 installer or release is published**; the
+0.4.18 build exists only as local artifacts. The current readiness gaps are in
 [`docs/V050_READINESS.md`](docs/V050_READINESS.md). Local installers are not
 signed with a publicly trusted certificate, so SmartScreen warnings remain
 expected.
+
+On first launch the desktop app shows vault setup instead of creating a
+database. The primary path creates an encrypted vault and shows a recovery key
+once; an existing plaintext vault is opened only explicitly and can be
+converted with a verified backup. See [`docs/FIRST_LAUNCH.md`](docs/FIRST_LAUNCH.md).
 
 ## 1. Supported packages
 
@@ -200,7 +205,9 @@ Not verified:
 
 - Actual install, upgrade, downgrade rejection, uninstall, cross-user
   coexistence and PATH behavior on Windows. No disposable Windows VM is
-  available, and installing on the primary machine is not authorized.
+  available, and installing on the primary machine is not authorized. The
+  sandbox harness in `scripts/installer/` is ready for a disposable machine;
+  this machine reports those runtime paths as **BLOCKED**.
 - Signed updater installation and rollback end to end.
 - Interactive Snap, DPI, multi-monitor and screen-reader behavior.
 

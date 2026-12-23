@@ -369,6 +369,143 @@ p {
   word-break: break-word;
 }
 
+/* -------------------------------------------------------- vault onboarding */
+
+.vault-onboarding {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  height: 100%;
+  padding: 32px;
+  overflow-y: auto;
+}
+
+.vault-onboarding-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(720px, 100%);
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+
+.vault-onboarding-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.vault-onboarding-head h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+
+.vault-onboarding-head p {
+  margin: 0;
+  max-width: 56ch;
+}
+
+.vault-state-badge {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.vault-state-badge.state-encrypted {
+  border-color: var(--ok, #2f855a);
+  color: var(--ok, #2f855a);
+}
+
+.vault-state-badge.state-plaintextLegacy,
+.vault-state-badge.state-interrupted,
+.vault-state-badge.state-needsRecovery {
+  border-color: var(--warn, #b7791f);
+  color: var(--warn, #b7791f);
+}
+
+.vault-onboarding-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.vault-onboarding-section h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.vault-onboarding-section p {
+  margin: 0;
+}
+
+.vault-onboarding-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--warn, #b7791f);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft, rgba(183, 121, 31, 0.08));
+}
+
+.vault-onboarding-warning h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.vault-onboarding-warning p {
+  margin: 0;
+}
+
+.vault-onboarding-advanced {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.vault-onboarding-advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.vault-onboarding-advanced[open] summary {
+  margin-bottom: 8px;
+}
+
+.vault-recovery-key {
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+}
+
+.checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.checkbox input {
+  margin-top: 3px;
+  flex: none;
+}
+
 /* ---------------------------------------------------------------- app shell */
 
 .app-shell {

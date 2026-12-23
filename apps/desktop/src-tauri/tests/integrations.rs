@@ -10,7 +10,10 @@ const ACTOR: &str = "test";
 
 fn open_vault() -> (tempfile::TempDir, VaultState) {
     let temp = tempfile::tempdir().expect("temp dir");
-    let vault = VaultState::open(Some(temp.path().to_path_buf())).expect("open vault");
+    let master = khemnora_core::vault::VaultSecret::from_bytes([7u8; 32]);
+    let outcome = VaultState::create_encrypted(Some(temp.path().to_path_buf()), Some(&master))
+        .expect("create vault");
+    let vault = outcome.state.expect("vault opened");
     (temp, vault)
 }
 
@@ -133,7 +136,7 @@ fn diagnostics_report_live_vault_facts() {
     assert!(report.retrieval_ok, "{:?}", report.retrieval_error);
     assert!(report.audit.ok, "{:?}", report.audit.problem);
     assert_eq!(report.clients.total, 0);
-    assert!(!report.encrypted);
+    assert!(report.encrypted);
 }
 
 #[test]
@@ -263,6 +266,30 @@ fn entity_merge_review_applies_and_reverts_only_with_confirmation() {
         .expect("preview");
     assert!(preview.reversible, "{preview:?}");
     assert!(preview.conflicts.is_empty(), "{preview:?}");
+
+    // A type mismatch is surfaced as a conflict and can never be applied.
+    let note = vault
+        .store
+        .create_entity(&NewEntity::new("Acme Note", "concept"), ACTOR)
+        .expect("incompatible entity");
+    let incompatible = vault
+        .preview_entity_merge(&note.id, &target.id)
+        .expect("incompatible preview");
+    assert!(!incompatible.reversible, "{incompatible:?}");
+    assert!(!incompatible.conflicts.is_empty(), "{incompatible:?}");
+    let incompatible_proposal = vault
+        .propose_entity_merge(&note.id, &target.id, "type mismatch")
+        .expect("proposal is recorded for review");
+    vault
+        .review_entity_merge(&incompatible_proposal.id, true)
+        .expect("approve");
+    let refused_apply = vault
+        .apply_entity_merge(&incompatible_proposal.id, true)
+        .expect_err("incompatible merge must be refused");
+    assert!(
+        refused_apply.to_string().contains("entity types differ"),
+        "{refused_apply}"
+    );
 
     let proposal = vault
         .propose_entity_merge(&source.id, &target.id, "same organization")

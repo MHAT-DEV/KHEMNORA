@@ -14,6 +14,17 @@ $version = (Get-Content (Join-Path $repo 'apps\desktop\src-tauri\tauri.conf.json
 $msi = Join-Path $repo "target\release\bundle\msi\KHEMNORA_${version}_x64_en-US.msi"
 $nsis = Join-Path $repo "target\release\bundle\nsis\KHEMNORA_${version}_x64-setup.exe"
 $checks = [System.Collections.Generic.List[object]]::new()
+function Get-DatabaseHeader([string]$Path) {
+    if (-not (Test-Path $Path)) { return '' }
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $buffer = New-Object byte[] 16
+        $read = $stream.Read($buffer, 0, 16)
+        return [Text.Encoding]::ASCII.GetString($buffer, 0, $read)
+    } finally {
+        $stream.Dispose()
+    }
+}
 function Check {
     param([string]$Name, [bool]$Ok, [string]$Detail = '', [string]$Status = '')
     $state = if ($Status) { $Status } elseif ($Ok) { 'PASS' } else { 'FAIL' }
@@ -32,9 +43,15 @@ $userInstall = Join-Path $env:LOCALAPPDATA 'KHEMNORA'
 $userExe = Join-Path $userInstall 'khemnora-desktop.exe'
 $userExeBefore = if (Test-Path $userExe) { (Get-FileHash $userExe -Algorithm SHA256).Hash } else { $null }
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\KHEMNORA'
-$registryBefore = if (Test-Path $uninstallKey) {
-    (Get-ItemProperty $uninstallKey | ConvertTo-Json -Depth 4 -Compress)
-} else { $null }
+function RegistrySnapshot([string]$Path) {
+    if (-not (Test-Path $Path)) { return $null }
+    $item = Get-ItemProperty $Path
+    return (($item.PSObject.Properties |
+        Where-Object { $_.Name -notlike 'PS*' } |
+        Sort-Object Name |
+        ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`n")
+}
+$registryBefore = RegistrySnapshot $uninstallKey
 
 $app = $null
 $fatal = $null
@@ -68,7 +85,17 @@ try {
     $fileVersion = (Get-Item $extractedExe).VersionInfo.FileVersion
     Check 'Extracted desktop reports the release version' ($fileVersion -like "*$version*") "fileVersion=$fileVersion"
 
-    # First launch against an empty vault directory, from the installer payload.
+    # First launch against an empty vault directory, from the installer
+    # payload. A random master key stands in for the OS credential store so
+    # this shared-profile run never touches the user's Credential Manager.
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    $masterBytes = New-Object byte[] 32
+    $rng.GetBytes($masterBytes)
+    $rng.Dispose()
+    $masterKey = -join ($masterBytes | ForEach-Object { $_.ToString('x2') })
+    $previousMaster = $env:KHEMNORA_MASTER_KEY
+    $env:KHEMNORA_MASTER_KEY = $masterKey
+
     $previousWebView = $env:WEBVIEW2_USER_DATA_FOLDER
     $env:WEBVIEW2_USER_DATA_FOLDER = $webview
     try {
@@ -81,27 +108,86 @@ try {
         }
     }
     $window = $app.Window
+    $database = Join-Path $freshVault 'khemnora.db'
     Check 'First launch shows a desktop window without an existing vault' ($window.Current.Name -eq 'KHEMNORA')
-    Check 'First launch renders the empty workspace' (Wait-TextLike -Root $window -Pattern 'KHEMNORA' -TimeoutSeconds 20)
+    Check 'First launch shows vault setup, not an empty workspace' (Wait-TextLike -Root $window -Pattern 'Set up your vault' -TimeoutSeconds 20)
+    Check 'First launch offers encrypted creation as the primary path' (Wait-TextLike -Root $window -Pattern 'Create an encrypted vault')
+    Check 'First launch did not create a vault database' (-not (Test-Path $database)) $database
+
+    Click-Button -Root $window -Name 'Create encrypted vault' -Mouse
+    Check 'Encrypted creation shows the one-time recovery key' (Wait-TextLike -Root $window -Pattern '^[0-9A-F]{8}(-[0-9A-F]{8}){7}$' -TimeoutSeconds 30)
+    Check 'Encrypted creation wrote a vault database' (Test-Path $database) $database
+    $header = Get-DatabaseHeader $database
+    Check 'First-launch vault is encrypted at rest' ((Test-Path $database) -and $header -ne "SQLite format 3`0") "header=$($header.TrimEnd([char]0))"
+    Check 'Key envelope is written beside the database' (Test-Path (Join-Path $freshVault 'khemnora.key'))
+
+    Toggle-CheckBox -Root $window -Name 'I stored the recovery key in a safe place.'
+    Click-Button -Root $window -Name 'Continue' -Mouse
+    Check 'Workspace opens after vault setup' (Wait-TextLike -Root $window -Pattern 'Home' -TimeoutSeconds 30)
+
+    # Store and retrieve through the installed payload's CLI against the vault
+    # the desktop just created. PowerShell 5.1 turns native stderr into an error
+    # under ErrorActionPreference Stop, so relax it around the CLI calls.
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $extractedCli --vault $freshVault mem add semantic 'Installed first-launch persistence check' 2>&1 | Out-Null
+        $addExit = $LASTEXITCODE
+        $searchText = (& $extractedCli --vault $freshVault --json search 'Installed first-launch persistence check' 2>&1 | Out-String)
+        $searchExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedPreference
+    }
+    Check 'Installed app can store a memory' ($addExit -eq 0)
+    Check 'Installed app can search the memory it stored' ($searchExit -eq 0 -and $searchText -match 'Installed first-launch persistence check')
+
     $closed = Close-TestApp -App $app -TimeoutSeconds 30
     Check 'First launch exits after a normal close' $closed
     if (-not $closed) { throw 'fresh-launch desktop did not exit' }
     $app = $null
     Start-Sleep -Seconds 1
 
-    $database = Join-Path $freshVault 'khemnora.db'
-    Check 'First launch created a vault database' (Test-Path $database) $database
-    $header = if (Test-Path $database) {
-        $bytes = [IO.File]::ReadAllBytes($database)
-        if ($bytes.Length -ge 16) { [Text.Encoding]::ASCII.GetString($bytes, 0, 16) } else { '' }
-    } else { '' }
-    # This is a real security finding, not a harness error: the desktop
-    # auto-creates a plaintext database on first launch.
-    Check 'First-launch vault is encrypted at rest' ($header -ne "SQLite format 3`0") "header=$($header.TrimEnd([char]0))"
+    # Restart: the installed app must reopen the same encrypted vault.
+    $env:WEBVIEW2_USER_DATA_FOLDER = $webview
+    try {
+        $app = Start-TestApp -Executable $extractedExe -Vault $freshVault
+    } finally {
+        if ($null -eq $previousWebView) {
+            Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
+        } else {
+            $env:WEBVIEW2_USER_DATA_FOLDER = $previousWebView
+        }
+    }
+    $window = $app.Window
+    Check 'Restart reopens the workspace without setup' (Wait-TextLike -Root $window -Pattern 'Home' -TimeoutSeconds 30)
+    Check 'Restart does not show vault setup again' (-not (Test-TextLike -Root $window -Pattern 'Set up your vault'))
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $verify = (& $extractedCli --vault $freshVault --json vault verify 2>&1 | Out-String)
+        $verifyExit = $LASTEXITCODE
+        $searchAgain = (& $extractedCli --vault $freshVault --json search 'Installed first-launch persistence check' 2>&1 | Out-String)
+        $searchAgainExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedPreference
+    }
+    Check 'Restarted vault verifies database and audit chain' ($verifyExit -eq 0 -and $verify -match '"database_ok":\s*true' -and $verify -match '"audit_ok":\s*true')
+    Check 'Restarted vault still returns the stored memory' ($searchAgainExit -eq 0 -and $searchAgain -match 'Installed first-launch persistence check')
+
+    $closed = Close-TestApp -App $app -TimeoutSeconds 30
+    Check 'Restarted app exits after a normal close' $closed
+    if (-not $closed) { throw 'restarted desktop did not exit' }
+    $app = $null
+
+    if ($null -eq $previousMaster) {
+        Remove-Item Env:KHEMNORA_MASTER_KEY -ErrorAction SilentlyContinue
+    } else {
+        $env:KHEMNORA_MASTER_KEY = $previousMaster
+    }
 
     Check 'Fresh installation runtime (registry, shortcuts, uninstall)' $false 'a disposable Windows user or machine is required; the shared profile already has a KHEMNORA installation' 'BLOCKED'
-    Check 'Uninstall preserves user data' $false 'not run: it would uninstall the only shared-profile installation' 'NOT TESTED'
-    Check 'Upgrade from the previous supported version' $false 'not run: it would overwrite the only shared-profile installation' 'NOT TESTED'
+    Check 'Uninstall preserves user data' $false 'not run: it would uninstall the only shared-profile installation' 'BLOCKED'
+    Check 'Upgrade from the previous supported version' $false 'not run: it would overwrite the only shared-profile installation' 'BLOCKED'
     Check 'NSIS installer runtime' $false 'not run: silent install would rewrite the shared HKCU uninstall record and shortcuts' 'BLOCKED'
     Check 'Signed updater artifact and signature' $false 'TAURI_SIGNING_PRIVATE_KEY is absent; updater artifacts were intentionally not produced' 'BLOCKED'
 } catch {
@@ -113,9 +199,7 @@ try {
     }
 
     $userExeAfter = if (Test-Path $userExe) { (Get-FileHash $userExe -Algorithm SHA256).Hash } else { $null }
-    $registryAfter = if (Test-Path $uninstallKey) {
-        (Get-ItemProperty $uninstallKey | ConvertTo-Json -Depth 4 -Compress)
-    } else { $null }
+    $registryAfter = RegistrySnapshot $uninstallKey
     Check 'Existing user installation executable is unchanged' ($userExeBefore -eq $userExeAfter)
     Check 'Existing user uninstall registration is unchanged' ($registryBefore -eq $registryAfter)
 

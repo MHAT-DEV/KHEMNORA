@@ -513,6 +513,7 @@ export function EntityReviewPanel() {
                     type="text"
                     value={rationale}
                     placeholder={t("entityReview.rationalePlaceholder")}
+                    aria-label={t("entityReview.rationale")}
                     onChange={(event) => setRationale(event.target.value)}
                   />
                 </Field>

@@ -6,6 +6,7 @@ import { graph } from "./en/graph";
 import { integrations } from "./en/integrations";
 import { knowledge } from "./en/knowledge";
 import { memoryExplorer } from "./en/memoryExplorer";
+import { onboarding } from "./en/onboarding";
 import { projects } from "./en/projects";
 import { redesign } from "./en/redesign";
 import { search } from "./en/search";
@@ -559,6 +560,7 @@ export const en = {
   ...settings,
   ...dashboard,
   ...memoryExplorer,
+  ...onboarding,
   ...knowledge,
   ...search,
   ...graph,

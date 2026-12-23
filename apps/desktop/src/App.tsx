@@ -7,6 +7,7 @@ import { NotificationsInbox } from "./components/NotificationsInbox";
 import { RestartGuard } from "./components/RestartGuard";
 import { Titlebar } from "./components/Titlebar";
 import { ToastProvider } from "./components/Toast";
+import { VaultOnboarding } from "./components/VaultOnboarding";
 import { VaultRecovery } from "./components/VaultRecovery";
 import { VaultSync } from "./components/VaultSync";
 import { appEvents, useEventVersion } from "./events";
@@ -15,7 +16,7 @@ import { MotionProvider } from "./motion";
 import { NotificationsProvider } from "./notifications";
 import { ThemeProvider, useTheme } from "./theme";
 import { UpdateProvider, useUpdates } from "./updates";
-import type { ComponentReport, VaultInfo } from "./types";
+import type { ComponentReport, VaultInfo, VaultLifecycleStatus } from "./types";
 import ActivityHub from "./pages/ActivityHub";
 import CognitiveHub from "./pages/CognitiveHub";
 import Dashboard from "./pages/Dashboard";
@@ -129,6 +130,7 @@ function AppShell() {
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultLoading, setVaultLoading] = useState(true);
+  const [lifecycle, setLifecycle] = useState<VaultLifecycleStatus | null>(null);
   const [components, setComponents] = useState<ComponentReport | null>(null);
   const [componentsLoading, setComponentsLoading] = useState(false);
   const [componentsError, setComponentsError] = useState<string | null>(null);
@@ -168,16 +170,19 @@ function AppShell() {
     setVaultLoading(true);
     setVaultError(null);
     try {
-      setVault(await api.openVault());
-    } catch (openError) {
-      // open_vault may fail when no vault is configured; fall back to the
-      // currently opened vault before showing an error state.
-      try {
+      // The lifecycle report comes from files on disk. It distinguishes a
+      // first launch from a locked, legacy-plaintext or interrupted vault
+      // before anything is opened or created.
+      const status = await api.vaultStatus();
+      setLifecycle(status);
+      if (status.active) {
         setVault(await api.vaultInfo());
-      } catch {
+      } else {
         setVault(null);
-        setVaultError(String(openError));
       }
+    } catch (loadError) {
+      setVault(null);
+      setVaultError(String(loadError));
     } finally {
       setVaultLoading(false);
     }
@@ -209,6 +214,20 @@ function AppShell() {
     (vaultLoading && !vault && !vaultError) ||
     Boolean(vault && componentsLoading && !components && !componentsError);
   const vaultFailed = !vault && vaultError !== null;
+  // Never flash the setup screen while an active vault is still being loaded.
+  const onboarding =
+    !vault && !vaultError && lifecycle !== null && !lifecycle.active && !vaultLoading;
+
+  const handleVaultOpened = useCallback((info: VaultInfo) => {
+    setVault(info);
+    setVaultError(null);
+    void api
+      .vaultStatus()
+      .then((status) => setLifecycle(status))
+      .catch(() => {
+        // The next event-driven refresh retries; the opened vault stays usable.
+      });
+  }, []);
 
   // A long model load or a slow disk should not look like a frozen window.
   const [bootSeconds, setBootSeconds] = useState(0);
@@ -274,7 +293,7 @@ function AppShell() {
           context={t(active.labelKey)}
           statusSlot={
             <>
-              <VaultSync />
+              {vault ? <VaultSync /> : null}
               <NotificationBell />
             </>
           }
@@ -288,6 +307,12 @@ function AppShell() {
             error={vaultError ?? ""}
             retrying={vaultLoading}
             onRetry={() => void loadVault()}
+          />
+        ) : onboarding ? (
+          <VaultOnboarding
+            status={lifecycle}
+            onOpened={handleVaultOpened}
+            onRefresh={() => void loadVault()}
           />
         ) : (
         <div className={`app-shell${compact ? " compact" : ""}`}>

@@ -129,13 +129,50 @@ import type {
   TimelineArgs,
   UpdateChannel,
   UpdateCheck,
+  VaultCreation,
+  VaultCredential,
   VaultInfo,
+  VaultLifecycleStatus,
+  VaultRecoveryOutcome,
   VaultRevision,
 } from "./types";
 
 export const api = {
   openVault: (vaultPath?: string | null) =>
     invoke<VaultInfo>("open_vault", { vaultPath: vaultPath ?? null }),
+  vaultStatus: (vaultPath?: string | null) =>
+    invoke<VaultLifecycleStatus>("vault_status", { vaultPath: vaultPath ?? null }),
+  vaultCreateEncrypted: (vaultPath?: string | null) =>
+    invoke<VaultCreation>("vault_create_encrypted", {
+      vaultPath: vaultPath ?? null,
+    }),
+  vaultCreatePlaintext: (vaultPath: string | null | undefined, confirmed: boolean) =>
+    invoke<VaultCreation>("vault_create_plaintext", {
+      vaultPath: vaultPath ?? null,
+      confirmed,
+    }),
+  vaultUnlock: (
+    vaultPath: string | null | undefined,
+    key: string | null,
+    credential: VaultCredential,
+  ) =>
+    invoke<VaultInfo>("vault_unlock", {
+      vaultPath: vaultPath ?? null,
+      key,
+      credential,
+    }),
+  vaultConvertEncrypted: (
+    vaultPath: string | null | undefined,
+    confirmed: boolean,
+  ) =>
+    invoke<VaultCreation>("vault_convert_encrypted", {
+      vaultPath: vaultPath ?? null,
+      confirmed,
+    }),
+  vaultRecover: (vaultPath?: string | null) =>
+    invoke<VaultRecoveryOutcome>("vault_recover", {
+      vaultPath: vaultPath ?? null,
+    }),
   vaultInfo: () => invoke<VaultInfo>("vault_info"),
   vaultRevision: () => invoke<VaultRevision>("vault_revision"),
   stats: () => invoke<Stats>("stats"),

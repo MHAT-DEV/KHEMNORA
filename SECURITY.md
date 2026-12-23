@@ -72,6 +72,7 @@ with the same prominence as fixes.
 | K-22 | Low | Accepted | An unlocked process holds keys and decrypted pages in memory; pagefile, hibernation and crash dumps are outside the app's control. |
 | K-23 | Low | Accepted | An ANN rebuild holds one immediate write transaction while training and assigning. It delays other writers but cannot corrupt data; it is an explicit local or admin-gated operation. |
 | K-24 | Info | Accepted | ANN centroids and assignments are derived from embeddings and live in the same (encrypted) vault. On an unencrypted vault they add no plaintext class that embeddings did not already expose. |
+| K-25 | Medium | Fixed | Desktop first launch silently created a plaintext vault. Startup now inspects the vault directory and shows setup instead: encrypted creation is primary, plaintext creation needs explicit confirmation, legacy plaintext is opened only explicitly, and conversion keeps a verified backup and the original. `open_session` refuses to create a database. |
 
 ## Controls implemented
 
@@ -86,6 +87,11 @@ with the same prominence as fixes.
 - Database and audit keys are domain-separated HMAC derivations.
 - New vaults are encrypted by default. Plaintext vaults keep working until
   `khem vault encrypt` is run.
+- First launch never creates a vault automatically. The desktop offers
+  encrypted creation first, requires explicit confirmation for plaintext, and
+  never converts or replaces an existing vault without consent.
+- Vault state (encrypted, legacy plaintext, uninitialized, interrupted,
+  needs recovery) is derived from files on disk, not from a UI flag.
 - Keyed open of a plaintext file and keyless open of an encrypted file are both
   refused.
 - Backups of encrypted vaults are encrypted and verified with the key.
