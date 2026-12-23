@@ -265,18 +265,23 @@ try {
         $oldCli = Join-Path $oldDir 'binaries\khem.exe'
         Check 'Previous-version CLI is available' (Test-Path $oldCli) $oldCli
         if (-not (Test-Path $oldCli)) { throw 'previous-version CLI missing' }
+        # Keep a copy: the upgrade replaces the installed CLI, and using the new
+        # one to inspect the vault would migrate it and invalidate the
+        # interrupted-upgrade comparison.
+        $oldCliStable = Join-Path $OutputDir 'khem-upgrade-base-cli.exe'
+        Copy-Item -LiteralPath $oldCli -Destination $oldCliStable -Force
         $upgradeVault = Join-Path $OutputDir 'upgrade-vault'
         New-Item -ItemType Directory -Force -Path $upgradeVault | Out-Null
-        & $oldCli --vault $upgradeVault init | Out-Null
-        & $oldCli --vault $upgradeVault mem add semantic 'Survives the installer upgrade' | Out-Null
-        $upgradeBefore = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'before upgrade'
+        & $oldCliStable --vault $upgradeVault init | Out-Null
+        & $oldCliStable --vault $upgradeVault mem add semantic 'Survives the installer upgrade' | Out-Null
+        $upgradeBefore = Get-VaultState -Vault $upgradeVault -Cli $oldCliStable -Label 'before upgrade'
 
         if (-not $SkipInterruption) {
             $upgradeInterrupt = Invoke-InterruptedMsi -Path $MsiPath -Label 'interrupted-upgrade' -DelaySeconds $InterruptAfterSeconds
             Check 'MSI upgrade was actually interrupted' $upgradeInterrupt.Killed `
                 "transaction-started=$($upgradeInterrupt.TransactionStarted) log=$($upgradeInterrupt.Log)"
             Check 'Windows Installer service settled after upgrade interruption' $upgradeInterrupt.ServiceIdle
-            $afterUpgradeInterrupt = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'after interrupted upgrade'
+            $afterUpgradeInterrupt = Get-VaultState -Vault $upgradeVault -Cli $oldCliStable -Label 'after interrupted upgrade'
             Compare-VaultState -Before $upgradeBefore -After $afterUpgradeInterrupt -Label 'after interrupted upgrade'
             $interruptedRegistration = Find-KhemnoraInstall
             Check 'Interrupted upgrade does not claim the new version without files' `
@@ -301,15 +306,27 @@ try {
         Check 'Upgraded app closes normally' (Close-TestApp -App $app -TimeoutSeconds 30)
         $app = $null
 
-        # Manual rollback path: remove the new build, reinstall the old one and
-        # prove the vault still opens. The supervisor handles in-app rollback.
+        # Manual rollback path: a binary rollback alone cannot open a vault that
+        # was migrated to a newer schema. The product keeps a verified
+        # pre-migration copy, so restore it first, then reinstall the old build.
+        # The supervisor handles the in-app binary rollback.
+        $migrationBackup = Get-ChildItem -LiteralPath $upgradeVault -Filter 'khemnora.db.pre-migrate-*.bak' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        Check 'Pre-migration vault backup exists for rollback' ($null -ne $migrationBackup) `
+            $(if ($migrationBackup) { $migrationBackup.FullName } else { 'no pre-migration backup was kept' })
+        if ($migrationBackup) {
+            & $cli --vault $upgradeVault recovery restore $migrationBackup.FullName --yes | Out-Null
+            Check 'Pre-migration vault backup restores' ($LASTEXITCODE -eq 0)
+        }
         $rollbackUninstall = Uninstall-Msi -Path $MsiPath -Label 'rollback'
         Check 'New version uninstalls for the rollback test' ($rollbackUninstall.ExitCode -eq 0 -or $rollbackUninstall.ExitCode -eq 3010) "exit=$($rollbackUninstall.ExitCode)"
         $rollbackInstall = Install-Msi -Path $PreviousMsi -Label 'rollback'
         Check 'Previous version reinstalls for the rollback test' ($rollbackInstall.ExitCode -eq 0 -or $rollbackInstall.ExitCode -eq 3010) "exit=$($rollbackInstall.ExitCode)"
-        $rollbackState = Get-VaultState -Vault $upgradeVault -Cli $oldCli -Label 'after rollback'
+        $rollbackState = Get-VaultState -Vault $upgradeVault -Cli $oldCliStable -Label 'after rollback'
         Compare-VaultState -Before $upgradeBefore -After $rollbackState -Label 'after rollback' `
             -AllowDatabaseChange -ConfigMayChange
+        $rolledBack = (& $oldCliStable --vault $upgradeVault --json search 'Survives the installer upgrade' 2>&1 | Out-String)
+        Check 'Rolled-back version still returns the memory' ($LASTEXITCODE -eq 0 -and $rolledBack -match 'Survives the installer upgrade')
         $app = Start-InstalledApp -Executable (Join-Path $oldDir 'khemnora-desktop.exe') -Vault $upgradeVault -WebView $webview
         Check 'Rolled-back app starts on the vault' (Wait-TextLike -Root $app.Window -Pattern 'Home' -TimeoutSeconds 30)
         Check 'Rolled-back app closes normally' (Close-TestApp -App $app -TimeoutSeconds 30)
