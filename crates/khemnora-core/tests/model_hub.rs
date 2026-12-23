@@ -10,6 +10,8 @@ use khemnora_core::model_hub::{DownloadControl, DownloadOutcome, HfClient, HF_EN
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+mod common;
+
 /// The endpoint is process-wide, so HTTP tests run one at a time.
 fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -28,11 +30,16 @@ struct Route {
 fn spawn_stub(routes: Vec<Route>) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    common::wait_for_listener(address);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let mut buffer = [0u8; 4096];
             let read = stream.read(&mut buffer).unwrap_or(0);
+            if read == 0 {
+                // Readiness probe from wait_for_listener: not a request.
+                continue;
+            }
             let request = String::from_utf8_lossy(&buffer[..read]);
             let path = request.lines().next().unwrap_or_default();
             let route = routes
@@ -56,11 +63,16 @@ fn spawn_stub(routes: Vec<Route>) -> String {
 fn spawn_range_stub(body: Vec<u8>) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    common::wait_for_listener(address);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let mut buffer = [0u8; 4096];
             let read = stream.read(&mut buffer).unwrap_or(0);
+            if read == 0 {
+                // Readiness probe from wait_for_listener: not a request.
+                continue;
+            }
             let request = String::from_utf8_lossy(&buffer[..read]);
             let start = request
                 .lines()

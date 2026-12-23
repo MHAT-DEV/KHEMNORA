@@ -56,13 +56,13 @@ failure, but it also does not become a release-ready pass.
 | `build.fmt` | `cargo fmt --all -- --check`. |
 | `build.clippy` | `cargo clippy --workspace --all-targets -- -D warnings`. |
 | `build.rust-tests` | `cargo test --workspace`; counts are recorded in the report. |
-| `build.frontend-tests` | `npm test` in `apps/desktop`. |
+| `build.frontend-tests` | `npm test` in `apps/desktop`; a run that reports zero passing tests is FAIL. |
 | `build.typescript` | `npx tsc --noEmit`. |
 | `build.doc` | `cargo doc --workspace --no-deps`. |
-| `build.audit` | `cargo audit --no-fetch` (BLOCKED if cargo-audit is absent). |
+| `build.audit` | `cargo audit --no-fetch` (BLOCKED if cargo-audit is absent; `-FetchAudit` fetches the advisory database in CI). |
 | `build.frontend-production` | `npm run build` (TypeScript plus Vite production bundle). |
 | `build.release` | `cargo build --release --workspace`. |
-| `gate.self-tests` | `scripts/release/readiness-gate.tests.ps1` passes; it covers the evidence-provenance and test-count helpers. |
+| `gate.self-tests` | `scripts/release/readiness-gate.tests.ps1` passes; it covers evidence provenance, test-count parsing, malformed reports, directory paths, evidence hashing, report shape and status resolution. |
 
 `-SkipTests` and `-SkipBuild` turn these into NOT TESTED instead of silently
 omitting them.
@@ -79,7 +79,7 @@ omitting them.
 
 | ID | PASS means |
 | --- | --- |
-| `installer.msi` | An MSI for the current version exists. |
+| `installer.msi` | An MSI for the current version exists, its own `ProductVersion` matches the candidate, and it is not older than the candidate commit. |
 | `installer.harness` | Installer, updater, shared library and preflight scripts parse. |
 | `installer.disposable` | `preflight.ps1` exits 0; a shared profile is BLOCKED with its reasons. |
 | `installer.lifecycle` | A committed `isolated-lifecycle-report.json` matches the current version with 0 failed, 0 blocked and the required scenarios PASS. |
@@ -132,15 +132,34 @@ A filtered test command is only PASS when at least one test actually passed.
 `cargo test <filter>` exits 0 when the filter matches nothing, so the gate
 parses the `test result:` lines and fails a zero-test run.
 
+Reports are read without throwing: a directory, unreadable file or malformed
+JSON is FAIL, a missing file is BLOCKED. `Test-EvidenceShape` rejects missing
+fields, unparseable or reversed timestamps, a scenario count that disagrees
+with `checks`, inflated pass counts, an exit code inconsistent with the
+counters, and duplicate check names. Every assessed report's SHA-256, size and
+modification time are recorded in the readiness JSON, together with the hashes
+of the gate scripts and the host environment. A hash recorded beside the
+evidence is provenance, not a signature: it shows which bytes were assessed,
+not who produced them.
+
+The status resolver only returns PASS when provenance matches and there are no
+failures. A candidate-matched report that records failures is FAIL, never
+PASS. In Development mode a fully passing run is labelled
+`DEVELOPMENT PASS - NOT A PRODUCTION DECISION`; only Production mode can
+return `READY`.
+
 ## CI
 
 `.github/workflows/readiness.yml` runs the gate on Windows for pull requests,
 pushes to `main` and manual dispatch. The dispatch form chooses Development or
 Production and can skip tests or builds. Development mode is the default so a
-PR does not require production signing material. A second `linux-core` job runs
+PR does not require production signing material. The Windows job builds the CLI
+sidecar (`apps/desktop/src-tauri/binaries/khem.exe`) before the gate because the
+desktop crate embeds it, and passes `-FetchAudit` so `cargo audit` has an
+advisory database on a fresh runner. A second `linux-core` job runs
 `cargo test -p khemnora-core -p khemnora-sqlite -p khemnora-supervisor
 --no-default-features` on `ubuntu-latest`; it does not build the Linux desktop
-bundle. Neither job was executed on GitHub from this environment.
+bundle.
 
 ## Limits
 

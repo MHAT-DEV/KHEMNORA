@@ -12,6 +12,8 @@ use khemnora_core::provider::{
 use khemnora_core::KhemnoraError;
 use serde_json::{json, Value};
 
+mod common;
+
 /// Serve exactly one HTTP request, record it verbatim and answer with `status`
 /// and `body`. Returns the base URL (ending in `/v1`) and the recorded request.
 fn spawn_stub(status: &str, body: &str) -> (String, Arc<Mutex<String>>) {
@@ -21,8 +23,9 @@ fn spawn_stub(status: &str, body: &str) -> (String, Arc<Mutex<String>>) {
     let sink = Arc::clone(&recorded);
     let status = status.to_string();
     let body = body.to_string();
+    common::wait_for_listener(addr);
 
-    thread::spawn(move || {
+    thread::spawn(move || loop {
         let (mut stream, _) = listener.accept().expect("accept request");
         let mut data = Vec::new();
         let mut buffer = [0u8; 4096];
@@ -50,6 +53,10 @@ fn spawn_stub(status: &str, body: &str) -> (String, Arc<Mutex<String>>) {
                 }
             }
         }
+        if data.is_empty() {
+            // Readiness probe from wait_for_listener: not a request.
+            continue;
+        }
         *sink.lock().expect("record request") = String::from_utf8_lossy(&data).to_string();
 
         let response = format!(
@@ -60,6 +67,7 @@ fn spawn_stub(status: &str, body: &str) -> (String, Arc<Mutex<String>>) {
             .write_all(response.as_bytes())
             .expect("write response");
         stream.flush().expect("flush response");
+        break;
     });
 
     (format!("http://{addr}/v1"), recorded)

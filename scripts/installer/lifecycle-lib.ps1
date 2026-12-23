@@ -111,7 +111,7 @@ function Get-MsiProperties {
         $view = $database.GetType().InvokeMember(
             'OpenView', 'InvokeMethod', $null, $database,
             @("SELECT ``Property``, ``Value`` FROM ``Property``"))
-        $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+        [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
         while ($true) {
             $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
             if (-not $record) { break }

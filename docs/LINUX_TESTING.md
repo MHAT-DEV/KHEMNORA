@@ -38,8 +38,9 @@ ssh -i G:\vm\ubuntu-test\id_ed25519 ubuntu@192.168.187.131 "cd ~/khemnora && car
 | WSL2 | 53 | 683 | 0 | 6 | no neural feature; 6 loopback tests skipped (see below) |
 | VMware Ubuntu | 57 | 725 | 0 | 27 | default features; desktop crate not built |
 
-The Windows count is from `cargo test --workspace` before the final Linux-only
-fixes; the fixes were re-verified on Windows with the affected packages. The
+The Windows count is from `cargo test --workspace` in this tree. The loopback
+stub helper changed afterwards and was re-verified on Windows with the three
+affected test binaries (`provider`, `model_hub`, `security`: 26 passed). The
 final readiness run repeats the full Windows suite.
 
 ## Findings fixed during these runs
@@ -60,12 +61,19 @@ final readiness run repeats the full Windows suite.
 
 ## Environment limitations (not product defects)
 
-- **WSL2 loopback race.** In this WSL instance a TCP connect immediately after
-  `bind`/`listen` is refused until the listener has been accepting for a
-  moment. It reproduces with a ten-line C program (`socket`, `bind`, `listen`,
-  `connect` in one process), so it is a WSL networking quirk, not KHEMNORA.
-  Six tests that start an in-process HTTP stub are therefore skipped on WSL2:
-  two in `model_hub`, three in `provider` and
+- **WSL2 loopback race (thread-level).** This WSL2 instance
+  (`wslinfo --networking-mode` reports `virtioproxy`) refuses a loopback
+  `connect` from a non-main thread for at least five seconds, while the main
+  thread connects within a few attempts. A minimal Rust program that binds,
+  listens and connects inside a spawned thread fails after hundreds of
+  attempts; the same code on the main thread succeeds, and the VMware Ubuntu
+  VM passes 200/200 attempts. libtest runs every test in a worker thread, so a
+  retry inside a test cannot escape it. The shared stub helper in
+  `crates/khemnora-core/tests/common/mod.rs` waits for the listener and each
+  stub ignores its empty probe connections; that removes ordinary start-up
+  races but cannot move a test onto the main thread. Six tests that start an
+  in-process HTTP stub are therefore skipped on WSL2 (not removed): two in
+  `model_hub`, three in `provider` and
   `provider_error_bodies_never_echo_the_api_key` in `security`. The same tests
   pass on Windows and in the VMware VM.
 - **WSL2 neural build.** `llama-cpp-sys-2` needs clang/cmake, which are absent

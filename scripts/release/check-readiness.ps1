@@ -46,6 +46,7 @@ param(
     [string]$Mode = 'Development',
     [switch]$SkipTests,
     [switch]$SkipBuild,
+    [switch]$FetchAudit,
     [string]$OutputPath = '',
     [switch]$Json,
     [string]$InstallerReport = '',
@@ -64,6 +65,7 @@ $counts = @{
     'PASS' = 0; 'FAIL' = 0; 'BLOCKED' = 0; 'NOT TESTED' = 0; 'PARTIAL' = 0; 'NOT APPLICABLE' = 0
 }
 $testCounts = @{}
+$evidenceRecords = [System.Collections.Generic.List[object]]::new()
 $validStatuses = @('PASS', 'FAIL', 'BLOCKED', 'NOT TESTED', 'PARTIAL', 'NOT APPLICABLE')
 
 function Add-Gate {
@@ -78,6 +80,9 @@ function Add-Gate {
         [bool]$Mandatory = $true
     )
     if ($validStatuses -notcontains $Status) { throw "invalid gate status $Status" }
+    if ($gates | Where-Object { $_.id -eq $Id }) {
+        throw "duplicate gate id $Id; a later result must never overwrite an earlier one"
+    }
     $counts[$Status]++
     $gate = [pscustomobject]@{
         id           = $Id
@@ -114,7 +119,7 @@ function Invoke-GateCommand {
     $previousLocation = Get-Location
     try {
         Set-Location -LiteralPath $WorkingDirectory
-        $output = & $Executable @Arguments 2>&1 | Out-String
+        $output = Remove-AnsiEscape (& $Executable @Arguments 2>&1 | Out-String)
         $code = $LASTEXITCODE
     } finally {
         Set-Location -LiteralPath $previousLocation
@@ -206,7 +211,8 @@ if ($SkipTests) {
         $measured = Measure-TestResult -Output $rustTests
         $testCounts['rust'] = @{ passed = $measured.passed; failed = $measured.failed; ignored = $measured.ignored; suites = $measured.suites }
     }
-    $frontendTests = Invoke-GateCommand 'build.frontend-tests' 'Build' 'Frontend tests' 'npm' @('test') (Join-Path $repo 'apps\desktop')
+    $frontendTests = Invoke-GateCommand 'build.frontend-tests' 'Build' 'Frontend tests' 'npm' @('test') (Join-Path $repo 'apps\desktop') `
+        -RequiredPattern 'Tests\s+[1-9]\d* passed'
     if ($frontendTests) {
         $match = [regex]::Match($frontendTests, 'Tests\s+(\d+) passed')
         if ($match.Success) { $testCounts['frontend'] = @{ passed = [int]$match.Groups[1].Value } }
@@ -214,7 +220,10 @@ if ($SkipTests) {
     Invoke-GateCommand 'build.typescript' 'Build' 'TypeScript checks' 'npx' @('tsc', '--noEmit') (Join-Path $repo 'apps\desktop') | Out-Null
     Invoke-GateCommand 'build.doc' 'Build' 'Documentation build' 'cargo' @('doc', '--workspace', '--no-deps') | Out-Null
     if (Get-Command cargo-audit -ErrorAction SilentlyContinue) {
-        Invoke-GateCommand 'build.audit' 'Build' 'Dependency audit' 'cargo' @('audit', '--no-fetch') | Out-Null
+        # --no-fetch is reproducible offline; CI has network but no advisory
+        # database yet, so it asks for the database to be fetched there.
+        $auditArguments = if ($FetchAudit) { @('audit') } else { @('audit', '--no-fetch') }
+        Invoke-GateCommand 'build.audit' 'Build' 'Dependency audit' 'cargo' $auditArguments | Out-Null
     } else {
         Add-Gate 'build.audit' 'Build' 'Dependency audit' 'BLOCKED' 'cargo-audit is not installed' `
             'the audit could not run' 'install cargo-audit'
@@ -239,18 +248,44 @@ $verifier = Join-Path $repo 'target\release\khem-release-trust.exe'
 $manifest = Join-Path $repo 'dist\release\latest.json'
 $checksums = Join-Path $repo 'dist\release\SHA256SUMS.txt'
 if ((Test-Path $verifier) -and (Test-Path $manifest) -and (Test-Path $checksums)) {
-    $manifestVersion = (Get-Content $manifest -Raw | ConvertFrom-Json).version
-    if ($manifestVersion -ne $version) {
-        Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'BLOCKED' `
-            "dist/release/latest.json is $manifestVersion, candidate is $version" `
-            'stale release artifacts from another version are not evidence' `
-            "produce signed $version artifacts and a matching latest.json/SHA256SUMS.txt"
+    $manifestRead = Read-EvidenceReport -Path $manifest
+    if ($manifestRead.status -ne 'PASS') {
+        Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'FAIL' `
+            "latest.json is unreadable: $($manifestRead.detail)"
     } else {
-        $trustOutput = & $verifier --manifest $manifest --version $manifestVersion `
-            --artifacts (Join-Path $repo 'dist\release') --checksums $checksums `
-            --config (Join-Path $repo 'apps\desktop\src-tauri\tauri.conf.json') 2>&1 | Out-String
-        Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' `
-            $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) "manifest=$manifestVersion :: $($trustOutput.Trim())"
+        $manifestVersion = $manifestRead.data.version
+        $manifestPublished = [datetimeoffset]::MinValue
+        $publishedKnown = [datetimeoffset]::TryParse([string]$manifestRead.data.pub_date, [ref]$manifestPublished)
+        $commitTime = [datetimeoffset]::FromUnixTimeSeconds(
+            [int64]((& git show -s --format=%ct HEAD) | Out-String).Trim())
+        if ($manifestVersion -ne $version) {
+            Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'BLOCKED' `
+                "dist/release/latest.json is $manifestVersion, candidate is $version" `
+                'stale release artifacts from another version are not evidence' `
+                "produce signed $version artifacts and a matching latest.json/SHA256SUMS.txt"
+        } elseif ($publishedKnown -and $manifestPublished -lt $commitTime) {
+            Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'BLOCKED' `
+                "latest.json was published $($manifestPublished.ToString('o')), before candidate commit $commit" `
+                'a manifest older than the candidate source may describe a different build' `
+                "re-sign the $version artifacts from commit $commit"
+        } else {
+            $trustOutput = & $verifier --manifest $manifest --version $manifestVersion `
+                --artifacts (Join-Path $repo 'dist\release') --checksums $checksums `
+                --config (Join-Path $repo 'apps\desktop\src-tauri\tauri.conf.json') 2>&1 | Out-String
+            Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' `
+                $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }) "manifest=$manifestVersion :: $($trustOutput.Trim())"
+            $evidenceRecords.Add([pscustomobject]@{
+                    label     = 'trust.real-artifact manifest'
+                    path      = $manifestRead.identity.path
+                    sha256    = $manifestRead.identity.sha256
+                    bytes     = $manifestRead.identity.bytes
+                    modified  = $manifestRead.identity.modified_at
+                    version   = $manifestVersion
+                    commit    = ''
+                    result    = if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }
+                    binding   = 'manifest has no commit field; bound by version and publication time'
+                })
+        }
     }
 } else {
     Add-Gate 'trust.real-artifact' 'Release trust' 'Real signed artifact is accepted' 'BLOCKED' `
@@ -258,9 +293,18 @@ if ((Test-Path $verifier) -and (Test-Path $manifest) -and (Test-Path $checksums)
         'build khem-release-trust and provide dist/release/latest.json with SHA256SUMS.txt'
 }
 $trustMatrix = Join-Path $repo 'scripts\installer\updater-lifecycle.ps1'
+$trustManifestVersion = $null
+if (Test-Path $manifest) {
+    try { $trustManifestVersion = (Get-Content $manifest -Raw | ConvertFrom-Json).version } catch { $trustManifestVersion = $null }
+}
 if ($SkipTests) {
     Add-Gate 'trust.tamper-matrix' 'Release trust' 'Tamper, wrong-key, wrong-version and HTTP rejection' 'NOT TESTED' `
         'skipped by -SkipTests' 'no evidence in this run'
+} elseif ($trustManifestVersion -ne $version) {
+    Add-Gate 'trust.tamper-matrix' 'Release trust' 'Tamper, wrong-key, wrong-version and HTTP rejection' 'BLOCKED' `
+        "dist/release/latest.json is $(if ($trustManifestVersion) { $trustManifestVersion } else { 'missing or unreadable' }), candidate is $version" `
+        'the tamper matrix must run against artifacts for this candidate' `
+        "produce signed $version artifacts and a matching latest.json"
 } else {
     $trustReport = Join-Path $repo 'target\readiness\updater-trust.json'
     Remove-Item -LiteralPath $trustReport -Force -ErrorAction SilentlyContinue
@@ -269,8 +313,9 @@ if ($SkipTests) {
     } catch {
         Write-Verbose $_.Exception.Message
     }
-    if (Test-Path $trustReport) {
-        $trust = Get-Content $trustReport -Raw | ConvertFrom-Json
+    $trustRead = Read-EvidenceReport -Path $trustReport
+    if ($trustRead.status -eq 'PASS') {
+        $trust = $trustRead.data
         $requiredTrustChecks = @(
             'Valid manifest, artifact, checksum and signature are accepted',
             'Modified update artifact is rejected',
@@ -285,32 +330,88 @@ if ($SkipTests) {
                 $name = $_
                 -not ($trust.checks | Where-Object { $_.name -eq $name -and $_.status -eq 'PASS' })
             })
+        $trustShape = Test-EvidenceShape -Evidence $trust
+        $trustProvenance = Get-EvidenceProvenance -Evidence $trust -ExpectedVersion $version `
+            -ExpectedCommit $commit -Label 'updater trust matrix'
+        $trustStatus = if ($trustShape.status -ne 'PASS') { 'FAIL' }
+            else {
+                Resolve-EvidenceStatus -ProvenanceStatus $trustProvenance.status -Failed ([int]$trust.failed) `
+                    -Complete ($missingTrust.Count -eq 0) -IncompleteStatus 'FAIL'
+            }
         Add-Gate 'trust.tamper-matrix' 'Release trust' 'Tamper, wrong-key, wrong-version and HTTP rejection' `
-            $(if ($missingTrust.Count -eq 0 -and $trust.failed -eq 0) { 'PASS' } else { 'FAIL' }) `
-            "trust matrix passed=$($trust.passed) failed=$($trust.failed)" `
-            $(if ($missingTrust.Count -gt 0) { "missing: $($missingTrust -join ', ')" } else { '' })
+            $trustStatus "trust matrix passed=$($trust.passed) failed=$($trust.failed) blocked=$($trust.blocked)" `
+            $(if ($trustShape.status -ne 'PASS') { "malformed report: $($trustShape.problems -join '; ')" }
+                elseif ($trustProvenance.status -ne 'PASS') { $trustProvenance.detail }
+                elseif ($missingTrust.Count -gt 0) { "missing: $($missingTrust -join ', ')" } else { '' })
+        $evidenceRecords.Add([pscustomobject]@{
+                label    = 'trust.tamper-matrix'
+                path     = $trustRead.identity.path
+                sha256   = $trustRead.identity.sha256
+                bytes    = $trustRead.identity.bytes
+                modified = $trustRead.identity.modified_at
+                version  = $trust.version
+                commit   = $trust.commit
+                result   = $trustStatus
+                binding  = 'report version and commit must match the candidate'
+            })
     } else {
         Add-Gate 'trust.tamper-matrix' 'Release trust' 'Tamper, wrong-key, wrong-version and HTTP rejection' 'BLOCKED' `
-            'the trust matrix produced no report' 'artifacts or verifier are missing' `
-            'build khem-release-trust and provide dist/release/latest.json with SHA256SUMS.txt'
+            "the trust matrix produced no readable report ($($trustRead.detail))" `
+            'artifacts or verifier are missing' `
+            'build khem-release-trust and provide signed artifacts with latest.json'
     }
 }
 
 # -------------------------------------------------------------------- installer
+# The file name is not package identity. Read the MSI's own ProductVersion and
+# refuse to treat a package older than the candidate commit as current.
 $msiCandidates = @(
     (Join-Path $repo "target\release\bundle\msi\KHEMNORA_${version}_x64_en-US.msi"),
     (Join-Path $repo "dist\release\KHEMNORA_${version}_x64_en-US.msi")
 )
 $msi = $msiCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-$msiEvidence = if ($msi) {
-    "$msi :: sha256=$((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash) :: built=$((Get-Item -LiteralPath $msi).LastWriteTimeUtc.ToString('o'))"
-} else {
-    "no $version MSI built"
+$msiValid = $false
+$msiStatus = 'NOT TESTED'
+$msiEvidence = "no $version MSI built"
+$msiLimitation = 'no MSI was produced for this build'
+$msiPrerequisite = "build v$version MSI with the Tauri bundler"
+if ($msi) {
+    $msiStatus = 'FAIL'
+    try {
+        . (Join-Path $repo 'scripts\installer\lifecycle-lib.ps1')
+        $msiProperties = Get-MsiProperties -Path $msi
+        $msiProductVersion = $msiProperties['ProductVersion']
+        $msiTime = (Get-Item -LiteralPath $msi).LastWriteTimeUtc
+        $commitTime = [datetimeoffset]::FromUnixTimeSeconds(
+            [int64]((& git show -s --format=%ct HEAD) | Out-String).Trim()).UtcDateTime
+        $msiEvidence = "$msi :: ProductVersion=$msiProductVersion :: " +
+            "sha256=$((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash) :: " +
+            "built=$($msiTime.ToString('o')) :: commit-time=$($commitTime.ToString('o'))"
+        if (-not $msiProductVersion) {
+            $msiStatus = 'FAIL'
+            $msiEvidence += ' :: MSI has no ProductVersion'
+        } elseif ($msiProductVersion -ne $version) {
+            $msiStatus = 'FAIL'
+            $msiEvidence += " :: package version does not match candidate $version"
+            $msiPrerequisite = "rebuild the MSI at version $version"
+        } elseif ($msiTime -lt $commitTime) {
+            $msiStatus = 'PARTIAL'
+            $msiLimitation = 'the package predates the candidate commit, so it may not represent this source'
+            $msiEvidence += " :: package predates candidate commit $commit"
+            $msiPrerequisite = "rebuild the MSI from commit $commit"
+        } else {
+            $msiStatus = 'PASS'
+            $msiLimitation = ''
+            $msiPrerequisite = ''
+            $msiValid = $true
+        }
+    } catch {
+        $msiStatus = 'FAIL'
+        $msiEvidence = "$msi :: MSI metadata unreadable: $($_.Exception.Message)"
+    }
 }
-Add-Gate 'installer.msi' 'Installer' 'MSI artifact for this version' `
-    $(if ($msi) { 'PASS' } else { 'NOT TESTED' }) $msiEvidence `
-    $(if (-not $msi) { 'no MSI was produced for this build' }) `
-    $(if (-not $msi) { "build v$version MSI with the Tauri bundler" })
+Add-Gate 'installer.msi' 'Installer' 'MSI artifact for this version' $msiStatus `
+    $msiEvidence $msiLimitation $msiPrerequisite
 $harnessFiles = @('scripts\installer\isolated-lifecycle.ps1', 'scripts\installer\updater-lifecycle.ps1',
     'scripts\installer\lifecycle-lib.ps1', 'scripts\installer\preflight.ps1')
 $harnessErrors = @()
@@ -345,33 +446,77 @@ if (-not $InstallerReport) {
     $candidate = Join-Path $EvidenceDir 'isolated-lifecycle-report.json'
     if (Test-Path $candidate) { $InstallerReport = $candidate }
 }
-if ($InstallerReport -and (Test-Path $InstallerReport)) {
-    $installer = Get-Content $InstallerReport -Raw | ConvertFrom-Json
-    $installerChecks = @($installer.checks)
-    $requiredInstallerChecks = @(
-        'Fresh MSI install succeeds',
-        'First-launch database is encrypted at rest',
-        'after uninstall vault database is byte-identical',
-        'Upgrade preserves the vault and its data',
-        'App starts after interrupted install recovery'
-    )
-    $missingEvidence = @($requiredInstallerChecks | Where-Object {
-            $name = $_
-            -not ($installerChecks | Where-Object { $_.name -eq $name -and $_.status -eq 'PASS' })
-        })
-    $installerProvenance = Get-EvidenceProvenance -Evidence $installer -ExpectedVersion $version `
-        -ExpectedCommit $commit -Label 'installer lifecycle evidence'
-    $installerOk = ($installerProvenance.status -eq 'PASS') -and ($installer.failed -eq 0) -and
-        ($installer.blocked -eq 0) -and (-not $installer.fatal_error) -and ($missingEvidence.Count -eq 0)
-    Add-Gate 'installer.lifecycle' 'Installer' 'Full lifecycle E2E evidence' `
-        $(if ($installerOk) { 'PASS' } else { $installerProvenance.status }) `
-        "$InstallerReport :: version=$($installer.version) commit=$($installer.commit) passed=$($installer.passed) failed=$($installer.failed) blocked=$($installer.blocked)" `
-        $(if ($installerProvenance.status -ne 'PASS') { $installerProvenance.detail } elseif ($missingEvidence.Count -gt 0) { "missing passing checks: $($missingEvidence -join ', ')" } else { '' })
-    $dataStatus = if ($installerProvenance.status -ne 'PASS') { $installerProvenance.status }
-        elseif ($missingEvidence.Count -eq 0 -and $installer.failed -eq 0 -and $installer.blocked -eq 0) { 'PASS' }
-        else { 'FAIL' }
-    Add-Gate 'installer.data-preservation' 'Installer' 'Uninstall and upgrade preserve user data' $dataStatus `
-        'vault byte-identity, upgrade preservation and interrupted-install recovery checks'
+if ($InstallerReport) {
+    $installerRead = Read-EvidenceReport -Path $InstallerReport
+    if ($installerRead.status -ne 'PASS') {
+        Add-Gate 'installer.lifecycle' 'Installer' 'Full lifecycle E2E evidence' $installerRead.status `
+            "$InstallerReport :: $($installerRead.detail)" 'no usable lifecycle report' `
+            'rerun scripts/installer/isolated-lifecycle.ps1 in a disposable Windows environment'
+        Add-Gate 'installer.data-preservation' 'Installer' 'Uninstall and upgrade preserve user data' $installerRead.status `
+            'depends on the lifecycle report'
+        if ($installerRead.identity) {
+            $evidenceRecords.Add([pscustomobject]@{
+                    label = 'installer lifecycle'; path = $installerRead.identity.path
+                    sha256 = $installerRead.identity.sha256; bytes = $installerRead.identity.bytes
+                    modified = $installerRead.identity.modified_at; version = ''; commit = ''
+                    result = $installerRead.status; binding = 'unreadable report'
+                })
+        }
+    } else {
+        $installer = $installerRead.data
+        $installerShape = Test-EvidenceShape -Evidence $installer
+        $installerChecks = @($installer.checks)
+        $requiredInstallerChecks = @(
+            'Fresh MSI install succeeds',
+            'First-launch database is encrypted at rest',
+            'after uninstall vault database is byte-identical',
+            'Upgrade preserves the vault and its data',
+            'App starts after interrupted install recovery'
+        )
+        $missingEvidence = @($requiredInstallerChecks | Where-Object {
+                $name = $_
+                -not ($installerChecks | Where-Object { $_.name -eq $name -and $_.status -eq 'PASS' })
+            })
+        $requiredDataChecks = @(
+            'after uninstall vault database is byte-identical',
+            'Upgrade preserves the vault and its data',
+            'App starts after interrupted install recovery'
+        )
+        $missingData = @($requiredDataChecks | Where-Object {
+                $name = $_
+                -not ($installerChecks | Where-Object { $_.name -eq $name -and $_.status -eq 'PASS' })
+            })
+        $installerProvenance = Get-EvidenceProvenance -Evidence $installer -ExpectedVersion $version `
+            -ExpectedCommit $commit -Label 'installer lifecycle evidence'
+        $installerComplete = $installerShape.status -eq 'PASS' -and $missingEvidence.Count -eq 0 -and
+            -not $installer.fatal_error
+        $installerStatus = if ($installerShape.status -ne 'PASS') { 'FAIL' }
+            else {
+                Resolve-EvidenceStatus -ProvenanceStatus $installerProvenance.status `
+                    -Failed ([int]$installer.failed) -Blocked ([int]$installer.blocked) `
+                    -Complete $installerComplete -IncompleteStatus 'FAIL'
+            }
+        Add-Gate 'installer.lifecycle' 'Installer' 'Full lifecycle E2E evidence' $installerStatus `
+            "$InstallerReport :: version=$($installer.version) commit=$($installer.commit) passed=$($installer.passed) failed=$($installer.failed) blocked=$($installer.blocked)" `
+            $(if ($installerShape.status -ne 'PASS') { "malformed report: $($installerShape.problems -join '; ')" }
+                elseif ($installerProvenance.status -ne 'PASS') { $installerProvenance.detail }
+                elseif ($missingEvidence.Count -gt 0) { "missing passing checks: $($missingEvidence -join ', ')" } else { '' })
+        $dataStatus = if ($installerShape.status -ne 'PASS') { 'FAIL' }
+            elseif ($installerProvenance.status -ne 'PASS') { $installerProvenance.status }
+            elseif ([int]$installer.failed -gt 0) { 'FAIL' }
+            elseif ([int]$installer.blocked -gt 0 -or $missingData.Count -gt 0) { 'BLOCKED' }
+            else { 'PASS' }
+        Add-Gate 'installer.data-preservation' 'Installer' 'Uninstall and upgrade preserve user data' $dataStatus `
+            'vault byte-identity, upgrade preservation and interrupted-install recovery checks' `
+            $(if ($missingData.Count -gt 0) { "missing passing checks: $($missingData -join ', ')" } else { '' })
+        $evidenceRecords.Add([pscustomobject]@{
+                label = 'installer lifecycle'; path = $installerRead.identity.path
+                sha256 = $installerRead.identity.sha256; bytes = $installerRead.identity.bytes
+                modified = $installerRead.identity.modified_at; version = $installer.version
+                commit = $installer.commit; result = $installerStatus
+                binding = 'report version and commit must match the candidate'
+            })
+    }
 } else {
     Add-Gate 'installer.lifecycle' 'Installer' 'Full lifecycle E2E evidence' 'BLOCKED' `
         'no isolated-lifecycle-report.json' 'the MSI lifecycle has not run in a disposable environment' `
@@ -382,9 +527,10 @@ if ($InstallerReport -and (Test-Path $InstallerReport)) {
 }
 
 # ---------------------------------------------------------------------- signing
-if (-not $msi) {
+if (-not $msiValid) {
     Add-Gate 'signing.artifact' 'Windows signing' 'Authenticode signature on a release artifact' 'NOT TESTED' `
-        'no artifact for this version' 'nothing was signed in this run' 'build the MSI/NSIS artifact'
+        "no current-candidate artifact (MSI status: $msiStatus)" 'nothing current was signed in this run' `
+        'build the MSI/NSIS artifact from the candidate commit'
 } else {
     $signatureOutput = ''
     $signatureExit = 1
@@ -436,31 +582,52 @@ if (-not $UpdaterReport) {
     $candidate = Join-Path $EvidenceDir 'updater-lifecycle-report.json'
     if (Test-Path $candidate) { $UpdaterReport = $candidate }
 }
-if ($UpdaterReport -and (Test-Path $UpdaterReport)) {
-    $updater = Get-Content $UpdaterReport -Raw | ConvertFrom-Json
-    $updaterChecks = @($updater.checks)
-    $installEvidence = $updaterChecks | Where-Object { $_.name -eq 'In-app update reports success' -and $_.status -eq 'PASS' }
-    $restartEvidence = $updaterChecks | Where-Object { $_.name -eq 'Restarted application reports the new version' -and $_.status -eq 'PASS' }
-    $vaultEvidence = $updaterChecks | Where-Object { $_.name -eq 'Updated app opens the existing vault' -and $_.status -eq 'PASS' }
-    $rollbackEvidence = $updaterChecks | Where-Object { $_.name -eq 'Supervisor restored the previous version' -and $_.status -eq 'PASS' }
-    $updaterProvenance = Get-EvidenceProvenance -Evidence $updater -ExpectedVersion $version `
-        -ExpectedCommit $commit -Label 'updater lifecycle evidence'
-    $updaterOk = ($updaterProvenance.status -eq 'PASS') -and $updater.mode -eq 'runtime' -and $updater.failed -eq 0 -and
-        $installEvidence -and $restartEvidence -and $vaultEvidence
-    $updaterStatus = if ($updaterOk) { 'PASS' }
-        elseif ($updater.mode -ne 'runtime') { 'PARTIAL' }
-        elseif ($updaterProvenance.status -ne 'PASS') { $updaterProvenance.status }
-        else { 'PARTIAL' }
-    Add-Gate 'updater.runtime' 'Updater runtime' 'Actual in-app update, restart and vault persistence' $updaterStatus `
-        "$UpdaterReport :: mode=$($updater.mode) version=$($updater.version) commit=$($updater.commit) passed=$($updater.passed) failed=$($updater.failed) blocked=$($updater.blocked)" `
-        $(if ($updaterProvenance.status -ne 'PASS') { $updaterProvenance.detail } elseif (-not $updaterOk) { 'runtime checks are missing or incomplete' } else { '' })
-    $rollbackStatus = if ($rollbackEvidence -and $updaterProvenance.status -eq 'PASS') { 'PASS' }
-        elseif ($rollbackEvidence -and $updaterProvenance.status -eq 'FAIL') { 'FAIL' }
-        else { 'BLOCKED' }
-    Add-Gate 'updater.rollback' 'Updater runtime' 'Update failure rollback evidence' $rollbackStatus `
-        $(if ($rollbackEvidence) { 'supervisor restored the previous version' } else { 'failure injection has not run' }) `
-        $(if (-not $rollbackEvidence) { 'rollback is only covered by supervisor tests, not a real installer' }) `
-        $(if (-not $rollbackEvidence) { 'run updater-lifecycle.ps1 -InjectFailure in a disposable environment' })
+if ($UpdaterReport) {
+    $updaterRead = Read-EvidenceReport -Path $UpdaterReport
+    if ($updaterRead.status -ne 'PASS') {
+        Add-Gate 'updater.runtime' 'Updater runtime' 'Actual in-app update, restart and vault persistence' $updaterRead.status `
+            "$UpdaterReport :: $($updaterRead.detail)" 'no usable updater report' `
+            'rerun scripts/installer/updater-lifecycle.ps1 in a disposable environment'
+        Add-Gate 'updater.rollback' 'Updater runtime' 'Update failure rollback evidence' $updaterRead.status `
+            'depends on the updater report'
+    } else {
+        $updater = $updaterRead.data
+        $updaterShape = Test-EvidenceShape -Evidence $updater
+        $updaterChecks = @($updater.checks)
+        $installEvidence = $updaterChecks | Where-Object { $_.name -eq 'In-app update reports success' -and $_.status -eq 'PASS' }
+        $restartEvidence = $updaterChecks | Where-Object { $_.name -eq 'Restarted application reports the new version' -and $_.status -eq 'PASS' }
+        $vaultEvidence = $updaterChecks | Where-Object { $_.name -eq 'Updated app opens the existing vault' -and $_.status -eq 'PASS' }
+        $rollbackEvidence = $updaterChecks | Where-Object { $_.name -eq 'Supervisor restored the previous version' -and $_.status -eq 'PASS' }
+        $updaterProvenance = Get-EvidenceProvenance -Evidence $updater -ExpectedVersion $version `
+            -ExpectedCommit $commit -Label 'updater lifecycle evidence'
+        $runtimeComplete = $updater.mode -eq 'runtime' -and $installEvidence -and $restartEvidence -and $vaultEvidence
+        $updaterStatus = if ($updaterShape.status -ne 'PASS') { 'FAIL' }
+            else {
+                Resolve-EvidenceStatus -ProvenanceStatus $updaterProvenance.status `
+                    -Failed ([int]$updater.failed) -Complete ([bool]$runtimeComplete) -IncompleteStatus 'PARTIAL'
+            }
+        Add-Gate 'updater.runtime' 'Updater runtime' 'Actual in-app update, restart and vault persistence' $updaterStatus `
+            "$UpdaterReport :: mode=$($updater.mode) version=$($updater.version) commit=$($updater.commit) passed=$($updater.passed) failed=$($updater.failed) blocked=$($updater.blocked)" `
+            $(if ($updaterShape.status -ne 'PASS') { "malformed report: $($updaterShape.problems -join '; ')" }
+                elseif ($updaterProvenance.status -ne 'PASS') { $updaterProvenance.detail }
+                elseif (-not $runtimeComplete) { 'runtime checks are missing or incomplete' } else { '' })
+        $rollbackStatus = if (-not $rollbackEvidence) { 'BLOCKED' }
+            elseif ($updaterShape.status -ne 'PASS') { 'FAIL' }
+            elseif ($updaterProvenance.status -ne 'PASS') { $updaterProvenance.status }
+            elseif ([int]$updater.failed -gt 0 -or $updater.mode -ne 'runtime') { 'FAIL' }
+            else { 'PASS' }
+        Add-Gate 'updater.rollback' 'Updater runtime' 'Update failure rollback evidence' $rollbackStatus `
+            $(if ($rollbackEvidence) { 'supervisor restored the previous version' } else { 'failure injection has not run' }) `
+            $(if (-not $rollbackEvidence) { 'rollback is only covered by supervisor tests, not a real installer' } else { '' }) `
+            $(if (-not $rollbackEvidence) { 'run updater-lifecycle.ps1 -InjectFailure in a disposable environment' } else { '' })
+        $evidenceRecords.Add([pscustomobject]@{
+                label = 'updater lifecycle'; path = $updaterRead.identity.path
+                sha256 = $updaterRead.identity.sha256; bytes = $updaterRead.identity.bytes
+                modified = $updaterRead.identity.modified_at; version = $updater.version
+                commit = $updater.commit; result = $updaterStatus
+                binding = 'report version and commit must match the candidate'
+            })
+    }
 } else {
     Add-Gate 'updater.runtime' 'Updater runtime' 'Actual in-app update, restart and vault persistence' 'BLOCKED' `
         'no updater-lifecycle-report.json' 'the real updater install has not run' `
@@ -499,10 +666,27 @@ Add-Gate 'lang.scope-decision' 'Multilingual' 'v0.5.0 retrieval scope is explici
 # ------------------------------------------------------------------- verdict
 $mandatoryUnresolved = @($gates | Where-Object { $_.mandatory -and $_.status -ne 'PASS' })
 $mandatoryFailed = @($gates | Where-Object { $_.mandatory -and $_.status -eq 'FAIL' })
-$verdict = if ($mandatoryUnresolved.Count -eq 0) { 'READY' } else { 'NOT READY' }
+$verdict = if ($mandatoryUnresolved.Count -eq 0) {
+    if ($Mode -eq 'Production') { 'READY' } else { 'DEVELOPMENT PASS - NOT A PRODUCTION DECISION' }
+} else { 'NOT READY' }
 $exitCode = if ($mandatoryFailed.Count -gt 0) { 1 }
 elseif ($Mode -eq 'Production' -and $mandatoryUnresolved.Count -gt 0) { 1 }
 else { 0 }
+$gateIdentity = [pscustomobject]@{
+    script_sha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    lib_sha256    = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'readiness-lib.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+$commandLine = (@($MyInvocation.MyCommand.Path) + @(
+        $MyInvocation.BoundParameters.GetEnumerator() | Sort-Object Key |
+            ForEach-Object { "-$($_.Key) $($_.Value)" })) -join ' '
+$environment = [pscustomobject]@{
+    os           = [Environment]::OSVersion.VersionString
+    architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    machine      = $env:COMPUTERNAME
+    user         = $env:USERNAME
+    powershell   = $PSVersionTable.PSVersion.ToString()
+    command      = $commandLine
+}
 
 $report = [pscustomobject]@{
     product        = 'KHEMNORA'
@@ -514,8 +698,11 @@ $report = [pscustomobject]@{
     commit         = $commit
     verdict        = $verdict
     exit_code      = $exitCode
+    environment    = $environment
+    gate           = $gateIdentity
     counts         = $counts
     test_counts    = $testCounts
+    evidence       = @($evidenceRecords)
     mandatory_unresolved = @($mandatoryUnresolved | ForEach-Object { "$($_.id): $($_.status)" })
     gates          = $gates
 }

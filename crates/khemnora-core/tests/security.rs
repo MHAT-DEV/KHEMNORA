@@ -19,6 +19,8 @@ use khemnora_core::{
 };
 use serde_json::{json, Value};
 
+mod common;
+
 /// Provider returning a fixed reply and recording every request.
 #[derive(Debug)]
 struct RecordingProvider {
@@ -61,13 +63,14 @@ impl LanguageProvider for RecordingProvider {
 }
 
 /// Read one complete HTTP request (headers plus declared body) from `stream`.
-fn read_http_request(stream: &mut TcpStream) {
+/// Returns false for an empty readiness probe that sent no bytes.
+fn read_http_request(stream: &mut TcpStream) -> bool {
     let mut data = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
         let read = stream.read(&mut buffer).expect("read request");
         if read == 0 {
-            return;
+            return false;
         }
         data.extend_from_slice(&buffer[..read]);
         let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") else {
@@ -85,7 +88,7 @@ fn read_http_request(stream: &mut TcpStream) {
             })
             .unwrap_or(0);
         if data.len() >= end + 4 + length {
-            return;
+            return true;
         }
     }
 }
@@ -96,9 +99,13 @@ fn spawn_error_stub(status: &str, body: &str) -> String {
     let addr = listener.local_addr().expect("stub address");
     let status = status.to_string();
     let body = body.to_string();
-    thread::spawn(move || {
+    common::wait_for_listener(addr);
+    thread::spawn(move || loop {
         let (mut stream, _) = listener.accept().expect("accept request");
-        read_http_request(&mut stream);
+        if !read_http_request(&mut stream) {
+            // Readiness probe from wait_for_listener: not a request.
+            continue;
+        }
         let response = format!(
             "{status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -107,6 +114,7 @@ fn spawn_error_stub(status: &str, body: &str) -> String {
             .write_all(response.as_bytes())
             .expect("write response");
         stream.flush().expect("flush response");
+        break;
     });
     format!("http://{addr}/v1")
 }

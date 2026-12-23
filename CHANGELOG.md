@@ -25,13 +25,36 @@ Release-evidence hardening and Linux compatibility fixes. No schema change
 - The readiness gate binds installer and updater evidence to the candidate
   version and commit, rejects signed artifacts from another version, and fails
   a filtered test command that executed zero tests.
+- `Get-MsiProperties` leaked the COM `Execute` result into the pipeline, so
+  callers received an array and every MSI metadata check silently read empty
+  values. The MSI version, upgrade code and product code now read correctly.
+- The readiness gate now rejects a malformed evidence report instead of
+  aborting, validates report shape (timestamps, counts, exit code, duplicate
+  check names), and can no longer turn a candidate-matched report with
+  failures into PASS.
+- MSI package evidence must report the candidate `ProductVersion` and must not
+  predate the candidate commit; an older package is PARTIAL, never PASS.
+- A frontend test run that executes zero tests is no longer a PASS, and ANSI
+  colour codes are stripped before matching or counting test output.
+- Duplicate gate ids are rejected so a later result cannot overwrite an
+  earlier failure.
+- Development mode now labels a fully passing run as a development pass rather
+  than `READY`, so it cannot be mistaken for a production decision.
+- The readiness workflow builds the CLI sidecar before the gate (the desktop
+  crate embeds it) and fetches the advisory database for `cargo audit`.
 
 ### Added
 
 - `scripts/release/readiness-lib.ps1` and dependency-free tests for evidence
   provenance and test-count parsing.
+- Adversarial self-tests for malformed reports, directory paths, evidence
+  hashes, report shape and status resolution.
+- The readiness JSON records the environment, the gate script hashes and the
+  SHA-256 identity of every evidence file it assessed.
 - A Linux core/SQLite/supervisor job in `.github/workflows/readiness.yml`.
 - Installer and updater lifecycle reports now record the candidate commit.
+- A shared loopback stub helper waits for a local listener before the request;
+  the precise WSL2 thread-level cause is documented in `docs/LINUX_TESTING.md`.
 
 ## [0.4.20] - 2026-12-23
 

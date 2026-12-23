@@ -56,11 +56,22 @@ jobs:
         with:
           tool: cargo-audit
 
+      - name: Build CLI sidecar
+        shell: pwsh
+        run: |
+          # The desktop crate embeds binaries/khem.exe; without it clippy,
+          # tests, docs and the release build all fail to compile.
+          cargo build --release -p khemnora-cli
+          $directory = "apps/desktop/src-tauri/binaries"
+          New-Item -ItemType Directory -Force $directory | Out-Null
+          Copy-Item "target/release/khem.exe" (Join-Path $directory "khem.exe") -Force
+
       - name: Run readiness gate
         shell: pwsh
         run: |
           $arguments = @{
             Mode = '${{ inputs.mode || 'Development' }}'
+            FetchAudit = $true
           }
           if ('${{ inputs.skip_tests }}' -eq 'true') { $arguments.SkipTests = $true }
           if ('${{ inputs.skip_build }}' -eq 'true') { $arguments.SkipBuild = $true }
