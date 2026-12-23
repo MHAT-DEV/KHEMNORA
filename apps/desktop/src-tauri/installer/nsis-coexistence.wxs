@@ -7,11 +7,12 @@
   create a duplicate KHEMNORA installation, so the MSI refuses unless the NSIS
   installation is removed first. Removing KHEMNORA does not remove the vault.
 
-  The guard needs installation evidence, not just a registry value: a stale
-  uninstall key whose files are gone must not block a legitimate install, while
-  an executable without an uninstall record must still be protected. Both the
-  per-user (HKCU / %LOCALAPPDATA%) and per-machine (HKLM / Program Files)
-  NSIS scopes are checked.
+  The guard needs installation evidence, not just a file on disk: a stale
+  uninstall key whose files are gone must not block a legitimate install, and
+  a bare executable is not evidence either, because the MSI installs the same
+  khemnora-desktop.exe into Program Files. Only an NSIS uninstall record or an
+  NSIS uninstaller blocks. Both the per-user (HKCU / %LOCALAPPDATA%) and
+  per-machine (HKLM / Program Files) NSIS scopes are checked.
 
   Failure code: KHE-CONFLICT-001 (reported in the MSI launch-condition
   message and the installer log; msiexec returns 1603).
@@ -63,7 +64,7 @@
     </Property>
 
     <Condition Message="KHE-CONFLICT-001: KHEMNORA is already installed by the NSIS package (version [NSIS_KHEMNORA_VERSION][NSIS_MACHINE_VERSION]). Uninstall that installation first - your vault is preserved - then install the MSI.">
-      <![CDATA[Installed OR NOT ((NSIS_KHEMNORA_VERSION AND (NSIS_KHEMNORA_EXE OR NSIS_KHEMNORA_UNINSTALLER)) OR (NSIS_MACHINE_VERSION AND (NSIS_MACHINE_EXE OR NSIS_MACHINE_UNINSTALLER)) OR NSIS_KHEMNORA_EXE OR NSIS_MACHINE_EXE)]]>
+      <![CDATA[Installed OR NOT ((NSIS_KHEMNORA_VERSION AND (NSIS_KHEMNORA_EXE OR NSIS_KHEMNORA_UNINSTALLER)) OR (NSIS_MACHINE_VERSION AND (NSIS_MACHINE_EXE OR NSIS_MACHINE_UNINSTALLER)) OR NSIS_KHEMNORA_UNINSTALLER OR NSIS_MACHINE_UNINSTALLER)]]>
     </Condition>
 
     <!-- Empty feature: it only links this fragment into the MSI. -->

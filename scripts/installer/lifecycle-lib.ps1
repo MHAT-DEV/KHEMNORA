@@ -209,7 +209,11 @@ function Wait-MsiServiceIdle {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         $service = Get-Service msiserver -ErrorAction SilentlyContinue
-        if (-not $service -or $service.Status -eq 'Stopped') { return $true }
+        # Running is the normal idle state of this demand-start service; only a
+        # pending transition means a previous operation has not settled.
+        $pending = $service -and $service.Status -in @(
+            'StartPending', 'StopPending', 'ContinuePending', 'PausePending')
+        if (-not $pending) { return $true }
         Start-Sleep -Seconds 2
     }
     return $false
