@@ -150,7 +150,9 @@ export function MemoryQualityPanel({
   const [compareIssue, setCompareIssue] = useState<string | null>(null);
   const [aiBusyIssue, setAiBusyIssue] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiErrorIssue, setAiErrorIssue] = useState<string | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [copiedIssue, setCopiedIssue] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<MemoryAiStatus | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [assessments, setAssessments] = useState<
@@ -247,7 +249,9 @@ export function MemoryQualityPanel({
   async function compareWithAi(issue: QualityIssue): Promise<void> {
     setAiBusyIssue(issue.id);
     setAiError(null);
+    setAiErrorIssue(null);
     setAiNotice(null);
+    setCopiedIssue(null);
     try {
       const assessment = await api.qualityAiCompare(issue.id);
       setAssessments((current) => ({ ...current, [issue.id]: assessment }));
@@ -257,9 +261,49 @@ export function MemoryQualityPanel({
         setAiNotice(t("quality.compareAiStopped"));
       } else {
         setAiError(message);
+        setAiErrorIssue(issue.id);
       }
     } finally {
       setAiBusyIssue(null);
+    }
+  }
+
+  /** Plain-text advisory report for one comparison, for copying elsewhere. */
+  function assessmentReport(
+    issue: QualityIssue,
+    assessment: MemoryPairAssessment,
+  ): string {
+    const relation = t(`quality.relation.${assessment.relation}` as MessageKey);
+    const lines = [
+      `${t("quality.aiAssisted")}: ${t(`quality.kind.${issue.kind}` as MessageKey)}`,
+      t("quality.compareAiModel", { model: assessment.model }),
+      relation,
+      t("quality.confidence", { value: assessment.confidence.toFixed(2) }),
+      "",
+      `${t("quality.evidence")}:`,
+      ...assessment.evidence.map((line) => `- ${line}`),
+    ];
+    if (assessment.quotes.length > 0) {
+      lines.push("", `${t("quality.verifiedQuotes")}:`);
+      for (const quote of assessment.quotes) {
+        lines.push(
+          `- ${t("quality.aiQuoteFrom", { id: quote.memoryId.slice(0, 8) })}: “${quote.text}”`,
+        );
+      }
+    }
+    return lines.join("\n");
+  }
+
+  async function copyAssessment(
+    issue: QualityIssue,
+    assessment: MemoryPairAssessment,
+  ): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(assessmentReport(issue, assessment));
+      setCopiedIssue(issue.id);
+    } catch (cause) {
+      setAiError(String(cause));
+      setAiErrorIssue(issue.id);
     }
   }
 
@@ -480,7 +524,9 @@ export function MemoryQualityPanel({
                         >
                           {aiBusyIssue === issue.id
                             ? t("quality.compareAiRunning")
-                            : t("quality.compareAi")}
+                            : aiErrorIssue === issue.id
+                              ? t("quality.compareAiRetry")
+                              : t("quality.compareAi")}
                         </Button>
                         {aiBusyIssue === issue.id ? (
                           <Button
@@ -557,6 +603,14 @@ export function MemoryQualityPanel({
                         onClick={() => useAssessmentAsNote(issue, assessment)}
                       >
                         {t("quality.useAiAsNote")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => void copyAssessment(issue, assessment)}
+                      >
+                        {copiedIssue === issue.id
+                          ? t("quality.copyAiReportDone")
+                          : t("quality.copyAiReport")}
                       </Button>
                       <Button
                         variant="ghost"

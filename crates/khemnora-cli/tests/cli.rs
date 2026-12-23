@@ -497,6 +497,24 @@ fn components_and_retrieval_benchmark_are_inspectable() {
     let rejected = run(&vault, &["benchmark", "--repeat", "0"]);
     assert!(!rejected.status.success());
 
+    // The harder corpus is a separate benchmark with its own name and size.
+    let paraphrase = run(&vault, &["--json", "benchmark", "--corpus", "paraphrase"]);
+    assert!(paraphrase.status.success(), "{}", stderr(&paraphrase));
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout(&paraphrase)).expect("paraphrase benchmark json");
+    assert!(value["benchmark"].as_str().unwrap().contains("paraphrase"));
+    assert_eq!(value["overall"]["queries"], 23);
+
+    let misses = run(
+        &vault,
+        &["benchmark", "--corpus", "paraphrase", "--show-misses"],
+    );
+    assert!(misses.status.success(), "{}", stderr(&misses));
+    assert!(stdout(&misses).contains("queries:"), "{}", stdout(&misses));
+
+    let unknown = run(&vault, &["benchmark", "--corpus", "nope"]);
+    assert!(!unknown.status.success());
+
     // A saved report is a regression baseline; a lowered group score fails.
     let baseline_path = dir.path().join("benchmark-baseline.json");
     let baseline = run(&vault, &["--json", "benchmark"]);

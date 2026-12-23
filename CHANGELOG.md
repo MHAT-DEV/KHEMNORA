@@ -4,6 +4,77 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [0.4.12] - 2026-12-23
+
+Internal development milestone: local-AI integration, knowledge workflow and
+problem resolution. No schema change (stays v13). Not a public release.
+
+### Added
+
+- JSON replies are repaired structurally when possible: Markdown fences and
+  prose are skipped, a trailing comma is dropped, and a truncated object is
+  closed. A repair is reported to the caller and caps confidence at weak; no
+  semantic value is ever filled in.
+- JSON tasks retry once with a corrective instruction when the reply has no
+  usable object. Cancellation, timeout and transport errors are never retried.
+- Pair comparison sends a bounded prompt (1500 characters per memory), accepts
+  common relation spellings, numeric-string confidence and string evidence, and
+  falls back to a `reason`/`explanation` field.
+- The Quality tab offers a retry after a failed comparison and can copy the
+  advisory report (relation, confidence, model, evidence, verified quotes).
+- Settings > Generation exposes the context length (0 = automatic) next to the
+  token limit and temperature.
+- `khem benchmark --corpus paraphrase` runs a second deterministic corpus with
+  paraphrased, ambiguous and cross-language queries. `--show-misses` lists each
+  query that missed a relevant memory with its ranks, and the metric output now
+  reports the query count.
+
+### Changed
+
+- A system message is sent as its own chat role when the model template
+  supports one, with the previous merged prompt as fallback. This is used by
+  local inference; remote providers keep their existing request shape.
+- The generation loop no longer accepts a sampled token a second time:
+  `llama_sampler_sample` already advances every sampler in the chain, so the
+  extra accept advanced stateful samplers (repeat penalty, grammar) twice.
+- Model capability probes read JSON strictly. A reply that needs repair does
+  not count as a passed structured-output probe.
+- The desktop AI slot tracks the active request with an epoch under one lock, so
+  a late-finishing request cannot clear the next request's cancellation token.
+
+### Verified
+
+- Rust workspace: 741 passed, 0 failed, 26 ignored across 60 suites;
+  `cargo fmt --check` and Clippy with `-D warnings` pass.
+- Frontend: 187 passed in 38 files; TypeScript and the production build pass.
+- Packaged desktop UI Automation against the 0.4.12 release executable:
+  launch and vault open, search without AI, quality scan, issue-type filter,
+  filter state across the memory handoff, confidence sort, related issues,
+  decision note, resolve/reopen/dismiss, decision persistence after restart,
+  Connections page, capability evaluation with task guidance, theme switch,
+  Thai/English switch, clean exit. Working set 32-35 MB.
+- Packaged AI comparison with a scripted OpenAI-compatible provider: the first
+  reply was unusable prose, the corrective retry produced an assessment, and
+  the advisory badge, model, confidence, evidence, verified quote, copy report,
+  use as note, discard and resolve were all driven through the UI. The stored
+  decision kept the note `AI-assisted suggestion: Same fact (0.82,
+  scripted-pair)`.
+- Real local model (`SmolLM2-135M-Instruct-Q4_K_M`): capability evaluation
+  reported `structured output: 0/5` JSON probes and `knowledge_comparison` at
+  `task_compatible` (0/1). Pair comparison returned no JSON object after the
+  corrective retry and showed the next-step hint instead of a fabricated
+  assessment. The system-message chat path completed through the real provider.
+- Real cancellation: a generation cancelled from another thread stopped after
+  10 tokens in 152 ms with `finish = Cancelled` and partial text, so the request
+  ends and resources are released.
+- Retrieval: v1 hashing hybrid unchanged (Recall@10 0.857, MRR 0.679,
+  NDCG@10 0.720). New paraphrase corpus, hashing embedder: hybrid Recall@10
+  0.826 / MRR 0.788 / NDCG@10 0.791 versus lexical 0.739 / 0.601 / 0.639.
+  Nomic over three repeats: Recall@10 0.826-0.870 (mean 0.855, spread 0.043).
+  No default ranking was changed.
+- No schema change: the vault stays at v13 and existing decisions are
+  unchanged.
+
 ## [0.4.11] - 2026-12-23
 
 Internal development milestone: practical knowledge workflow and AI usability.

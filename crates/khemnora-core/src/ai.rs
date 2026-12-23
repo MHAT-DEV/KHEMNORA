@@ -112,18 +112,59 @@ pub(crate) fn complete(
     Ok(provider.complete(&request)?.text)
 }
 
-/// Extract the first balanced JSON object from a model reply.
+/// A JSON object read from a model reply.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct JsonReply {
+    pub value: Value,
+    /// Structural repairs applied to the raw reply. Empty when it parsed as-is.
+    /// Repairs never add semantic content; they only close what the model left
+    /// open or drop punctuation that JSON does not allow.
+    pub repairs: Vec<&'static str>,
+}
+
+impl JsonReply {
+    pub fn was_repaired(&self) -> bool {
+        !self.repairs.is_empty()
+    }
+}
+
+/// Why a model reply could not be read as a JSON object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonProblem {
+    /// There is no `{` in the reply at all.
+    NoObject,
+    /// An object started but never closed, and the structural repair failed.
+    Unterminated,
+    /// The object was balanced but is not valid JSON.
+    Invalid(String),
+}
+
+impl JsonProblem {
+    fn message(&self) -> String {
+        match self {
+            Self::NoObject => "model response did not contain a JSON object".to_string(),
+            Self::Unterminated => {
+                "model response contained an unterminated JSON object".to_string()
+            }
+            Self::Invalid(error) => format!("model returned invalid JSON: {error}"),
+        }
+    }
+
+    /// A shape problem can be retried once with a corrective instruction.
+    /// Transport errors and cancellation never reach this type.
+    fn retryable(&self) -> bool {
+        true
+    }
+}
+
+/// Offset just past the first balanced `{...}` in `text`, if it closes.
 ///
-/// Tolerates Markdown fences and prose around the object. Braces inside JSON
-/// strings are ignored.
-pub(crate) fn extract_json_object(reply: &str) -> Result<Value> {
-    let start = reply
-        .find('{')
-        .ok_or_else(|| provider_error("model response did not contain a JSON object"))?;
+/// Braces inside JSON strings are ignored.
+fn balanced_object_len(text: &str) -> Option<usize> {
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
-    for (offset, ch) in reply[start..].char_indices() {
+    for (offset, ch) in text.char_indices() {
         if in_string {
             if escaped {
                 escaped = false;
@@ -140,18 +181,200 @@ pub(crate) fn extract_json_object(reply: &str) -> Result<Value> {
             '}' => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    let slice = &reply[start..start + offset + 1];
-                    return serde_json::from_str(slice).map_err(|error| {
-                        provider_error(format!("model returned invalid JSON: {error}"))
-                    });
+                    return Some(offset + 1);
                 }
             }
             _ => {}
         }
     }
-    Err(provider_error(
-        "model response contained an unterminated JSON object",
-    ))
+    None
+}
+
+/// Close an object that was cut off: terminate an open string and append the
+/// missing brackets in reverse order. No new value is invented.
+fn close_truncated(text: &str) -> String {
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = text.to_string();
+    if in_string {
+        // A dangling escape would escape the closing quote; drop it instead of
+        // inventing an escape sequence.
+        if escaped {
+            out.pop();
+        }
+        out.push('"');
+    }
+    while let Some(close) = stack.pop() {
+        out.push(close);
+    }
+    out
+}
+
+/// Drop commas that directly precede a closing bracket outside strings.
+fn remove_trailing_commas(text: &str) -> (String, bool) {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut changed = false;
+    for ch in text.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '}' | ']' => {
+                while out.chars().last().is_some_and(char::is_whitespace) {
+                    out.pop();
+                }
+                if out.ends_with(',') {
+                    out.pop();
+                    changed = true;
+                }
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    (out, changed)
+}
+
+fn try_json_reply(reply: &str) -> std::result::Result<JsonReply, JsonProblem> {
+    let start = reply.find('{').ok_or(JsonProblem::NoObject)?;
+    let tail = &reply[start..];
+    let Some(length) = balanced_object_len(tail) else {
+        let closed = close_truncated(tail);
+        let (cleaned, _) = remove_trailing_commas(&closed);
+        return match serde_json::from_str(&cleaned) {
+            Ok(value) => Ok(JsonReply {
+                value,
+                repairs: vec!["closed a truncated JSON object"],
+            }),
+            Err(_) => Err(JsonProblem::Unterminated),
+        };
+    };
+    let slice = &tail[..length];
+    match serde_json::from_str(slice) {
+        Ok(value) => Ok(JsonReply {
+            value,
+            repairs: Vec::new(),
+        }),
+        Err(original) => {
+            let (cleaned, changed) = remove_trailing_commas(slice);
+            if changed {
+                if let Ok(value) = serde_json::from_str(&cleaned) {
+                    return Ok(JsonReply {
+                        value,
+                        repairs: vec!["removed a trailing comma"],
+                    });
+                }
+            }
+            Err(JsonProblem::Invalid(original.to_string()))
+        }
+    }
+}
+
+/// Like [`extract_json_object_report`], but returns only the parsed object.
+///
+/// Kept for tests and diagnostics; production callers use [`complete_json`] so
+/// a malformed reply gets one bounded corrective retry.
+#[cfg(test)]
+pub(crate) fn extract_json_object(reply: &str) -> Result<Value> {
+    extract_json_object_report(reply).map(|reply| reply.value)
+}
+
+/// Like [`extract_json_object`], but also reports the repairs that were needed.
+#[cfg(test)]
+pub(crate) fn extract_json_object_report(reply: &str) -> Result<JsonReply> {
+    try_json_reply(reply).map_err(|problem| provider_error(problem.message()))
+}
+
+/// Strict variant for measurement: no repair, so a capability probe cannot
+/// pass on JSON that this program completed.
+pub(crate) fn extract_json_object_strict(reply: &str) -> Result<Value> {
+    let start = reply
+        .find('{')
+        .ok_or_else(|| provider_error("model response did not contain a JSON object"))?;
+    let tail = &reply[start..];
+    let length = balanced_object_len(tail)
+        .ok_or_else(|| provider_error("model response contained an unterminated JSON object"))?;
+    serde_json::from_str(&tail[..length])
+        .map_err(|error| provider_error(format!("model returned invalid JSON: {error}")))
+}
+
+/// Ask for a JSON object, retrying once with a corrective instruction when the
+/// reply has no usable object.
+///
+/// Only shape problems are retried; a provider error, timeout or cancellation
+/// is returned immediately. Values are never invented to make the reply valid.
+pub(crate) fn complete_json(
+    provider: &dyn LanguageProvider,
+    system: &str,
+    prompt: String,
+    max_tokens: usize,
+) -> Result<JsonReply> {
+    let reply = complete(provider, system, prompt.clone(), max_tokens)?;
+    match try_json_reply(&reply) {
+        Ok(reply) => Ok(reply),
+        Err(problem) if problem.retryable() => {
+            let corrective = format!(
+                "{prompt}\n\nYour previous reply could not be read as a JSON object ({}). \
+                 Answer again with exactly one JSON object and no prose.",
+                problem.message()
+            );
+            let retry = match complete(provider, system, corrective, max_tokens) {
+                Ok(retry) => retry,
+                Err(KhemnoraError::Cancelled(reason)) => {
+                    return Err(KhemnoraError::Cancelled(reason))
+                }
+                Err(error) => {
+                    return Err(provider_error(format!(
+                        "{}; the corrective retry failed: {error}",
+                        problem.message()
+                    )))
+                }
+            };
+            try_json_reply(&retry).map_err(|problem| {
+                provider_error(format!(
+                    "{} (after one corrective retry)",
+                    problem.message()
+                ))
+            })
+        }
+        Err(problem) => Err(provider_error(problem.message())),
+    }
 }
 
 /// Validate a confidence value and clamp it into `0..=1`.
@@ -241,8 +464,7 @@ pub fn extract_memories(provider: &dyn LanguageProvider, text: &str) -> Result<E
          Text:\n{}",
         untrusted_block(text)
     );
-    let reply = complete(provider, EXTRACTION_SYSTEM, prompt, 1024)?;
-    let value = extract_json_object(&reply)?;
+    let value = complete_json(provider, EXTRACTION_SYSTEM, prompt, 1024)?.value;
     let items = value
         .get("memories")
         .and_then(Value::as_array)
@@ -331,8 +553,7 @@ pub fn suggest_relationships(
          Memories:\n{}",
         untrusted_block(&memory_listing(memories))
     );
-    let reply = complete(provider, RELATIONSHIP_SYSTEM, prompt, 1024)?;
-    let value = extract_json_object(&reply)?;
+    let value = complete_json(provider, RELATIONSHIP_SYSTEM, prompt, 1024)?.value;
     let items = value
         .get("relationships")
         .and_then(Value::as_array)
@@ -430,8 +651,7 @@ pub fn analyze_contradictions(
         untrusted_block(&memory_brief(a)),
         untrusted_block(&memory_brief(b))
     );
-    let reply = complete(provider, CONTRADICTION_SYSTEM, prompt, 512)?;
-    let value = extract_json_object(&reply)?;
+    let value = complete_json(provider, CONTRADICTION_SYSTEM, prompt, 512)?.value;
     let object = value
         .as_object()
         .ok_or_else(|| provider_error("contradiction response is not a JSON object"))?;
@@ -480,8 +700,7 @@ pub fn consolidate_memories(
          Memories:\n{}",
         untrusted_block(&memory_listing(memories))
     );
-    let reply = complete(provider, CONSOLIDATION_SYSTEM, prompt, 512)?;
-    let value = extract_json_object(&reply)?;
+    let value = complete_json(provider, CONSOLIDATION_SYSTEM, prompt, 512)?.value;
     let object = value
         .as_object()
         .ok_or_else(|| provider_error("consolidation response is not a JSON object"))?;
@@ -545,4 +764,70 @@ pub fn consolidate_memories(
         merge_memory_ids,
         rationale,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_object_with_prose_and_braces_in_strings_is_unchanged() {
+        let reply = "Sure. {\"note\":\"keep {this} text\",\"n\":1} Hope that helps.";
+        let parsed = extract_json_object_report(reply).unwrap();
+        assert_eq!(parsed.value["note"], "keep {this} text");
+        assert!(!parsed.was_repaired());
+    }
+
+    #[test]
+    fn fenced_json_is_read() {
+        let reply = "```json\n{\"relation\":\"same_fact\"}\n```";
+        assert_eq!(extract_json_object(reply).unwrap()["relation"], "same_fact");
+    }
+
+    #[test]
+    fn trailing_comma_is_repaired_and_reported() {
+        let parsed = extract_json_object_report("{\"a\":1,\"b\":[2,3,],}").unwrap();
+        assert_eq!(parsed.value["b"][1], 3);
+        assert_eq!(parsed.repairs, vec!["removed a trailing comma"]);
+    }
+
+    #[test]
+    fn truncated_object_is_closed_without_inventing_values() {
+        let parsed =
+            extract_json_object_report("{\"relation\":\"same_fact\",\"confidence\":0.6").unwrap();
+        assert_eq!(parsed.value["relation"], "same_fact");
+        assert_eq!(parsed.value["confidence"], 0.6);
+        assert!(parsed.value.get("evidence").is_none());
+        assert!(parsed.was_repaired());
+    }
+
+    #[test]
+    fn truncated_string_and_escape_are_closed_safely() {
+        let parsed = extract_json_object_report("{\"evidence\":[\"both memories agree").unwrap();
+        assert_eq!(parsed.value["evidence"][0], "both memories agree");
+
+        let parsed =
+            extract_json_object_report("{\"evidence\":[\"ends with a backslash\\").unwrap();
+        assert_eq!(parsed.value["evidence"][0], "ends with a backslash");
+    }
+
+    #[test]
+    fn missing_object_is_an_error() {
+        let error = extract_json_object("no json here").unwrap_err();
+        assert!(error.to_string().contains("did not contain a JSON object"));
+    }
+
+    #[test]
+    fn invalid_json_is_not_silently_accepted() {
+        let error = extract_json_object("{\"relation\": }").unwrap_err();
+        assert!(error.to_string().contains("invalid JSON"), "{error}");
+    }
+
+    #[test]
+    fn strict_reading_does_not_repair() {
+        let error = extract_json_object_strict("{\"a\":1").unwrap_err();
+        assert!(error.to_string().contains("unterminated"), "{error}");
+        let error = extract_json_object_strict("{\"a\":1,}").unwrap_err();
+        assert!(error.to_string().contains("invalid JSON"), "{error}");
+    }
 }

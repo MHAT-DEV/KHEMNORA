@@ -175,9 +175,12 @@ enum Command {
     },
     /// Measure Thai/English retrieval quality on a local corpus
     Benchmark {
-        /// Benchmark JSON; the built-in Thai/English corpus is used when omitted
+        /// Benchmark JSON; the built-in corpus is used when omitted
         #[arg(long)]
         dataset: Option<PathBuf>,
+        /// Built-in corpus when --dataset is omitted: v1 (default) or paraphrase
+        #[arg(long, default_value = "v1")]
+        corpus: String,
         /// Relevance channels: hybrid, lexical or semantic
         #[arg(long, default_value = "hybrid")]
         mode: String,
@@ -193,6 +196,9 @@ enum Command {
         /// Repeat the run to show variance (1-10); neural scores are not bit-reproducible
         #[arg(long, default_value_t = 1)]
         repeat: usize,
+        /// Print each query that did not retrieve all of its relevant memories
+        #[arg(long)]
+        show_misses: bool,
     },
     /// Run the MCP server on stdio
     Mcp,
@@ -3030,11 +3036,13 @@ fn run_cli() -> Result<()> {
         }
         Command::Benchmark {
             dataset,
+            corpus,
             mode,
             deduplicate,
             diversify,
             baseline,
             repeat,
+            show_misses,
         } => {
             if repeat == 0 || repeat > 10 {
                 bail!("--repeat must be between 1 and 10");
@@ -3049,7 +3057,13 @@ fn run_cli() -> Result<()> {
                         .with_context(|| format!("parse benchmark {}", path.display()))?;
                     khemnora_core::RetrievalBenchmark::from_json(&value)?
                 }
-                None => khemnora_core::builtin_thai_english_benchmark(),
+                None => match corpus.as_str() {
+                    "v1" | "builtin" | "original" => {
+                        khemnora_core::builtin_thai_english_benchmark()
+                    }
+                    "v2" | "paraphrase" => khemnora_core::builtin_paraphrase_benchmark(),
+                    other => bail!("unknown built-in corpus `{other}`: expected v1 or paraphrase"),
+                },
             };
             let loaded = load_embedder(&config);
             let options = khemnora_core::RetrievalBenchmarkOptions {
@@ -3141,6 +3155,25 @@ fn run_cli() -> Result<()> {
                     "indexing: {:.2} ms  vector storage: {} bytes",
                     report.indexing_latency_ms, report.embedding_storage_bytes
                 );
+                println!(
+                    "queries: {}  with a missed relevant memory: {}",
+                    report.overall.queries,
+                    report.overall.misses.len()
+                );
+                if show_misses {
+                    for miss in &report.overall.misses {
+                        println!("  miss: {}", miss.text);
+                        for (key, rank) in &miss.relevant_ranks {
+                            match rank {
+                                Some(rank) => println!("    {key}: rank {rank}"),
+                                None => println!("    {key}: not in the top results"),
+                            }
+                        }
+                        if !miss.top_keys.is_empty() {
+                            println!("    top: {}", miss.top_keys.join(", "));
+                        }
+                    }
+                }
                 for (language, metrics) in
                     std::iter::once(("all".to_string(), report.overall)).chain(report.by_language)
                 {

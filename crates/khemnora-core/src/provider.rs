@@ -355,24 +355,16 @@ impl LanguageProvider for LocalProvider {
     }
 
     fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse> {
-        let prompt = match request
-            .system
-            .as_deref()
-            .map(str::trim)
-            .filter(|system| !system.is_empty())
-        {
-            Some(system) => format!("{system}\n\n{}", request.prompt),
-            None => request.prompt.clone(),
-        };
         let mut config = self.config.clone();
         if let Some(max_tokens) = request.max_tokens {
             config.max_tokens = max_tokens.min(u32::MAX as usize) as u32;
         }
         config.temperature = request.temperature;
         config.validate()?;
-        let outcome = crate::generation::generate_text(
+        let outcome = crate::generation::generate_chat(
             &self.model_path,
-            &prompt,
+            request.system.as_deref(),
+            &request.prompt,
             &config,
             self.cancel.as_ref(),
             |_| {},

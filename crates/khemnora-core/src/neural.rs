@@ -577,6 +577,34 @@ impl Generator {
         prompt: &str,
         config: &GenerationConfig,
         cancel: Option<&CancelToken>,
+        on_token: impl FnMut(&str),
+    ) -> Result<GenerationOutcome> {
+        let prompt_text = chat_prompt(self.model, prompt, config.chat_template)?;
+        self.generate_prepared(prompt_text, config, cancel, on_token)
+    }
+
+    /// Like [`Self::generate_streaming`], but sends `system` as its own chat
+    /// message when the model template supports one. A template without a
+    /// system role falls back to prefixing the user message.
+    pub fn generate_chat_streaming(
+        &self,
+        system: Option<&str>,
+        prompt: &str,
+        config: &GenerationConfig,
+        cancel: Option<&CancelToken>,
+        on_token: impl FnMut(&str),
+    ) -> Result<GenerationOutcome> {
+        let prompt_text =
+            chat_prompt_with_system(self.model, system, prompt, config.chat_template)?;
+        self.generate_prepared(prompt_text, config, cancel, on_token)
+    }
+
+    /// Run generation on an already formatted prompt.
+    fn generate_prepared(
+        &self,
+        prompt_text: String,
+        config: &GenerationConfig,
+        cancel: Option<&CancelToken>,
         mut on_token: impl FnMut(&str),
     ) -> Result<GenerationOutcome> {
         config.validate()?;
@@ -603,7 +631,6 @@ impl Generator {
             .with_offload_kqv(config.gpu_layers > 0);
         let mut context = serialized_context(self.model, context_params)?;
 
-        let prompt_text = chat_prompt(self.model, prompt, config.chat_template)?;
         let tokens = vocab.tokenize(prompt_text.as_bytes(), true, true);
         if tokens.is_empty() {
             return Err(KhemnoraError::Invalid(
@@ -647,6 +674,7 @@ impl Generator {
             samplers.push(LlamaSampler::greedy());
         }
         let mut sampler = LlamaSampler::chain_simple(samplers);
+        // Prompt tokens feed the repetition history.
         sampler.accept_many(prompt_tokens.iter());
 
         let mut n_past: i32 = 0;
@@ -694,7 +722,9 @@ impl Generator {
                 break;
             }
             let token = sampler.sample(&context, -1);
-            sampler.accept(token);
+            // `llama_sampler_sample` already accepted the token into every
+            // sampler of the chain; accepting it again corrupts stateful
+            // samplers such as the grammar and repeat penalty.
             if vocab.is_eog(token) {
                 finish = GenerationFinish::EndOfGeneration;
                 break;
@@ -765,22 +795,64 @@ fn encoder_only_architecture(architecture: &str) -> bool {
 }
 
 /// Apply the model's own chat template when asked and available. Models
-/// without a template receive the prompt verbatim.
+/// without a template receive the messages joined by blank lines.
 fn chat_prompt(model: &LlamaModel, prompt: &str, apply: bool) -> Result<String> {
+    chat_prompt_messages(model, &[("user", prompt)], apply)
+}
+
+/// Format chat messages with the model template, falling back to plain text.
+fn chat_prompt_messages(
+    model: &LlamaModel,
+    messages: &[(&str, &str)],
+    apply: bool,
+) -> Result<String> {
+    let plain = || {
+        messages
+            .iter()
+            .map(|(_, content)| *content)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
     if !apply {
-        return Ok(prompt.to_string());
+        return Ok(plain());
     }
     let template = match model.chat_template(None) {
         Ok(template) => template,
-        Err(_) => return Ok(prompt.to_string()),
+        Err(_) => return Ok(plain()),
     };
-    let message = LlamaChatMessage::new("user".to_string(), prompt.to_string())
-        .map_err(|error| KhemnoraError::Provider(format!("chat message: {error}")))?;
+    let messages = messages
+        .iter()
+        .map(|(role, content)| {
+            LlamaChatMessage::new(role.to_string(), content.to_string())
+                .map_err(|error| KhemnoraError::Provider(format!("chat message: {error}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
     model
-        .apply_chat_template(&template, &[message], true)
+        .apply_chat_template(&template, &messages, true)
         .map_err(|error| {
             KhemnoraError::Provider(format!(
                 "the model chat template failed ({error}); retry with chat_template disabled"
             ))
         })
+}
+
+/// Format an optional system message plus the user prompt.
+///
+/// A template that rejects the system role falls back to one user message
+/// that starts with the system text, which is what every model accepted
+/// before this distinction existed.
+fn chat_prompt_with_system(
+    model: &LlamaModel,
+    system: Option<&str>,
+    prompt: &str,
+    apply: bool,
+) -> Result<String> {
+    let system = system.map(str::trim).filter(|system| !system.is_empty());
+    let Some(system) = system else {
+        return chat_prompt(model, prompt, apply);
+    };
+    match chat_prompt_messages(model, &[("system", system), ("user", prompt)], apply) {
+        Ok(formatted) => Ok(formatted),
+        Err(_) => chat_prompt(model, &format!("{system}\n\n{prompt}"), apply),
+    }
 }

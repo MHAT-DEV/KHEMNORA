@@ -6,7 +6,6 @@
 //! released: browsing, editing and search stay responsive while a model works.
 //! One request runs at a time and is cancellable.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use khemnora_core::generation::CancelToken;
@@ -22,10 +21,45 @@ use tauri::State;
 use crate::vault::AppState;
 
 /// Shared AI job control. One request at a time, cancellable from the UI.
+///
+/// The running flag, the active token and an epoch live under one lock. A
+/// request that finishes late can therefore never clear the token or the flag
+/// of the request that started after it.
 #[derive(Default)]
 pub struct MemoryAiState {
-    cancel: Mutex<Option<CancelToken>>,
-    running: AtomicBool,
+    inner: Mutex<AiSlot>,
+}
+
+#[derive(Default)]
+struct AiSlot {
+    token: Option<CancelToken>,
+    epoch: u64,
+}
+
+impl AiSlot {
+    /// Start one request and return its token and epoch.
+    fn begin(&mut self) -> Option<(CancelToken, u64)> {
+        if self.token.is_some() {
+            return None;
+        }
+        let token = CancelToken::new();
+        self.token = Some(token.clone());
+        self.epoch = self.epoch.wrapping_add(1);
+        Some((token, self.epoch))
+    }
+
+    /// Clear the slot only when it still belongs to `epoch`.
+    fn finish(&mut self, epoch: u64) {
+        if self.epoch == epoch {
+            self.token = None;
+        }
+    }
+
+    fn cancel(&self) {
+        if let Some(token) = self.token.as_ref() {
+            token.cancel();
+        }
+    }
 }
 
 impl MemoryAiState {
@@ -33,25 +67,30 @@ impl MemoryAiState {
         &self,
         job: impl FnOnce(CancelToken) -> Result<T, String>,
     ) -> Result<T, String> {
-        if self.running.swap(true, Ordering::SeqCst) {
-            return Err("an AI request is already running".to_string());
+        let (token, epoch) = {
+            let mut slot = self.inner.lock().expect("AI cancel lock");
+            slot.begin()
+                .ok_or_else(|| "an AI request is already running".to_string())?
+        };
+        struct RunGuard<'a> {
+            state: &'a MemoryAiState,
+            epoch: u64,
         }
-        struct RunGuard<'a>(&'a MemoryAiState);
         impl Drop for RunGuard<'_> {
             fn drop(&mut self) {
-                self.0.running.store(false, Ordering::SeqCst);
-                if let Ok(mut slot) = self.0.cancel.lock() {
-                    *slot = None;
+                if let Ok(mut slot) = self.state.inner.lock() {
+                    slot.finish(self.epoch);
                 }
             }
         }
-        let _guard = RunGuard(self);
-        let token = CancelToken::new();
-        {
-            let mut slot = self.cancel.lock().expect("AI cancel lock");
-            *slot = Some(token.clone());
-        }
+        let _guard = RunGuard { state: self, epoch };
         job(token)
+    }
+
+    fn cancel(&self) {
+        if let Ok(slot) = self.inner.lock() {
+            slot.cancel();
+        }
     }
 }
 
@@ -206,9 +245,42 @@ pub fn memory_ai_capability(
 /// Ask the running request to stop. It stops between tokens and batches.
 #[tauri::command]
 pub fn memory_ai_cancel(ai: State<'_, MemoryAiState>) {
-    if let Ok(slot) = ai.cancel.lock() {
-        if let Some(token) = slot.as_ref() {
-            token.cancel();
-        }
+    ai.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn begin(state: &MemoryAiState) -> (CancelToken, u64) {
+        state.inner.lock().unwrap().begin().unwrap()
+    }
+
+    fn finish(state: &MemoryAiState, epoch: u64) {
+        state.inner.lock().unwrap().finish(epoch);
+    }
+
+    #[test]
+    fn only_one_request_runs_at_a_time() {
+        let state = MemoryAiState::default();
+        let (_, epoch) = begin(&state);
+        assert!(state.inner.lock().unwrap().begin().is_none());
+        finish(&state, epoch);
+        assert!(state.inner.lock().unwrap().begin().is_some());
+    }
+
+    #[test]
+    fn a_late_finish_cannot_clear_the_next_request() {
+        let state = MemoryAiState::default();
+        let (_, first_epoch) = begin(&state);
+        finish(&state, first_epoch);
+        let (second, _) = begin(&state);
+        // The first request's guard drops after the second one started.
+        finish(&state, first_epoch);
+        state.cancel();
+        assert!(
+            second.is_cancelled(),
+            "the running request must keep its own token"
+        );
     }
 }

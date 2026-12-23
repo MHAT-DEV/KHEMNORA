@@ -413,10 +413,40 @@ pub fn generate_text(
         .generate_streaming(prompt, config, cancel, on_token)
 }
 
+/// Like [`generate_text`], but keeps the system message separate so the
+/// model's chat template can format it as its own role.
+#[cfg(feature = "neural")]
+pub fn generate_chat(
+    path: &Path,
+    system: Option<&str>,
+    prompt: &str,
+    config: &GenerationConfig,
+    cancel: Option<&CancelToken>,
+    on_token: impl FnMut(&str),
+) -> Result<GenerationOutcome> {
+    crate::neural::Generator::load(path, config)?
+        .generate_chat_streaming(system, prompt, config, cancel, on_token)
+}
+
 /// No local model runtime in this build.
 #[cfg(not(feature = "neural"))]
 pub fn generate_text(
     _path: &Path,
+    _prompt: &str,
+    _config: &GenerationConfig,
+    _cancel: Option<&CancelToken>,
+    _on_token: impl FnMut(&str),
+) -> Result<GenerationOutcome> {
+    Err(KhemnoraError::Provider(
+        "this build has no local model runtime (neural feature disabled)".to_string(),
+    ))
+}
+
+/// No local model runtime in this build.
+#[cfg(not(feature = "neural"))]
+pub fn generate_chat(
+    _path: &Path,
+    _system: Option<&str>,
     _prompt: &str,
     _config: &GenerationConfig,
     _cancel: Option<&CancelToken>,

@@ -104,6 +104,27 @@ describe("GenerationPanel", () => {
     ).toBeDefined();
   });
 
+  it("sends the chosen context length with the request", async () => {
+    apiMock.generationRun.mockResolvedValue(outcome());
+    renderPanel();
+    await screen.findByText("models/SmolLM2-135M-Instruct-Q4_K_M.gguf");
+
+    fireEvent.change(screen.getByLabelText("Prompt"), {
+      target: { value: "Hello" },
+    });
+    fireEvent.change(screen.getByLabelText("Context length (0 = automatic)"), {
+      target: { value: "2048" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+
+    await waitFor(() =>
+      expect(apiMock.generationRun).toHaveBeenCalledWith(
+        "Hello",
+        expect.objectContaining({ context_length: 2048 }),
+      ),
+    );
+  });
+
   it("reports a backend failure without losing the prompt", async () => {
     apiMock.generationRun.mockRejectedValue("No generation model is selected.");
     renderPanel();

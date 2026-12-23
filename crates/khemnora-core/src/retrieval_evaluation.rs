@@ -705,6 +705,138 @@ pub fn builtin_thai_english_benchmark() -> RetrievalBenchmark {
     }
 }
 
+/// A harder corpus: paraphrased queries, ambiguous queries with several
+/// relevant documents, near-duplicates and Thai/English pairs.
+///
+/// It is a separate benchmark, so the v1 baseline stays comparable. Relevance
+/// labels are deterministic and hand-written; a cross-language case marks only
+/// the document in the other language, like v1.
+pub fn builtin_paraphrase_benchmark() -> RetrievalBenchmark {
+    let document = |key: &str, content: &str| RetrievalBenchmarkDocument {
+        key: key.to_string(),
+        content: content.to_string(),
+    };
+    let case = |text: &str, relevant: &[&str], language: &str| RetrievalBenchmarkCase {
+        text: text.to_string(),
+        relevant: relevant.iter().map(|key| (*key).to_string()).collect(),
+        language: Some(language.to_string()),
+    };
+    RetrievalBenchmark {
+        name: "khemnora-thai-english-paraphrase-v2".to_string(),
+        documents: vec![
+            document("coffee-grind", "Espresso needs a fine grind and a short extraction."),
+            document("coffee-water", "Brew coffee with filtered water at about 93 °C."),
+            document("thai-tones", "ภาษาไทยมีวรรณยุกต์ห้ารูป"),
+            document("thai-tones-en", "Thai has five tone marks."),
+            document("rust-result", "Rust's Result type represents success or failure."),
+            document(
+                "rust-option",
+                "Rust's Option type represents a value that may be missing.",
+            ),
+            document(
+                "sqlite-wal",
+                "SQLite WAL mode lets many readers and one writer work at the same time.",
+            ),
+            document(
+                "sqlite-backup",
+                "Back up a SQLite database with the backup API, not a file copy while it is being written.",
+            ),
+            document(
+                "sqlite-backup-copy",
+                "Back up a SQLite database with the backup API, not a file copy while it is being written.",
+            ),
+            document(
+                "sqlite-backup-th",
+                "สำรองฐานข้อมูล SQLite ด้วย backup API ไม่ใช่คัดลอกไฟล์ขณะเขียน",
+            ),
+            document(
+                "windows-installer",
+                "Windows installers are usually MSI or NSIS packages.",
+            ),
+            document(
+                "windows-installer-th",
+                "ตัวติดตั้ง Windows มักเป็นแพ็กเกจ MSI หรือ NSIS",
+            ),
+            document(
+                "backup-321",
+                "The 3-2-1 rule keeps three copies of data on two media with one copy off-site.",
+            ),
+            document("backup-before-upgrade", "Back up before upgrading a database."),
+            document("thai-spacing", "ภาษาไทยไม่เว้นวรรคระหว่างคำ"),
+            document(
+                "embedding-en",
+                "Embedding models turn text into vectors for semantic search.",
+            ),
+            document(
+                "embedding-th",
+                "โมเดล embedding เปลี่ยนข้อความเป็นเวกเตอร์เพื่อค้นหาตามความหมาย",
+            ),
+            document("mcp-stdio", "An MCP server can communicate over stdio."),
+            document("mcp-http", "MCP also supports HTTP transports for remote servers."),
+            document(
+                "memory-context",
+                "Memory in a language model is limited by its context window.",
+            ),
+            document(
+                "memory-vault",
+                "Memory in KHEMNORA is stored locally in a SQLite vault.",
+            ),
+            document(
+                "deploy-rollback",
+                "Roll back a deployment before changing the database schema.",
+            ),
+            document(
+                "deploy-schema",
+                "Change the database schema before rolling out a new deployment.",
+            ),
+        ],
+        cases: vec![
+            case("how fine should the coffee be for espresso", &["coffee-grind"], "en"),
+            case("what water temperature for brewing", &["coffee-water"], "en"),
+            case("ภาษาไทยมีวรรณยุกต์กี่รูป", &["thai-tones"], "th"),
+            case("how many tones does Thai have", &["thai-tones-en"], "en"),
+            case("what type represents a missing value in Rust", &["rust-option"], "en"),
+            case("Rust success or failure type", &["rust-result"], "en"),
+            case(
+                "can readers and a writer use SQLite together",
+                &["sqlite-wal"],
+                "en",
+            ),
+            case(
+                "safe way to copy a database",
+                &["sqlite-backup", "sqlite-backup-copy"],
+                "en",
+            ),
+            case("วิธีสำรองฐานข้อมูล sqlite", &["sqlite-backup-th"], "th"),
+            case(
+                "MSI หรือ NSIS",
+                &["windows-installer", "windows-installer-th"],
+                "mixed",
+            ),
+            case("3-2-1 backup rule", &["backup-321"], "en"),
+            case("should I back up before updating", &["backup-before-upgrade"], "en"),
+            case("Thai writing without spaces", &["thai-spacing"], "en"),
+            case("vectors for meaning search", &["embedding-en"], "en"),
+            case("ค้นหาตามความหมายด้วยเวกเตอร์", &["embedding-th"], "th"),
+            case("MCP over stdio", &["mcp-stdio"], "en"),
+            case("MCP remote transport", &["mcp-http"], "en"),
+            // Ambiguous queries: several documents are relevant, so a run
+            // that returns only one of them has lower recall.
+            case("memory", &["memory-context", "memory-vault"], "mixed"),
+            case(
+                "deploy database",
+                &["deploy-rollback", "deploy-schema"],
+                "en",
+            ),
+            // Cross-language cases.
+            case("คัดลอกฐานข้อมูลอย่างปลอดภัย", &["sqlite-backup"], "th->en"),
+            case("installer package", &["windows-installer-th"], "en->th"),
+            case("วรรณยุกต์ภาษาไทย", &["thai-tones-en"], "th->en"),
+            case("Thai spaces", &["thai-spacing"], "en->th"),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +856,29 @@ mod tests {
         assert!(lexical.overall.recall_at_10 > 0.0);
         assert!(hybrid.overall.recall_at_10 > 0.0);
         assert!(lexical.by_language.contains_key("th"));
+    }
+
+    #[test]
+    fn paraphrase_benchmark_is_valid_and_reports_its_sample_size() {
+        let benchmark = builtin_paraphrase_benchmark();
+        benchmark.validate().unwrap();
+        assert!(benchmark.cases.len() >= 20);
+        assert!(benchmark.documents.len() >= 20);
+        let embedder = HashingEmbedder::default();
+        let report =
+            evaluate_retrieval_benchmark(&benchmark, &embedder, SearchMode::Hybrid).unwrap();
+        assert_eq!(report.overall.queries, benchmark.cases.len());
+        assert!(report.overall.recall_at_10 > 0.0);
+        // Floors measured with the deterministic hashing embedder in hybrid
+        // mode, with a margin; a real drop in paraphrase or ambiguity handling
+        // fails here even though v1 is unchanged.
+        assert!(report.overall.recall_at_10 >= 0.80, "{:?}", report.overall);
+        assert!(report.overall.mrr >= 0.75, "{:?}", report.overall);
+        assert!(report.overall.ndcg_at_10 >= 0.75, "{:?}", report.overall);
+        assert!(report.by_language.contains_key("th->en"));
+        assert!(report.by_language.contains_key("en->th"));
+        // The two corpora stay separate so a v1 baseline stays comparable.
+        assert_ne!(benchmark.name, builtin_thai_english_benchmark().name);
     }
 
     fn metrics(recall10: f64, mrr: f64) -> RetrievalBenchmarkMetrics {

@@ -591,3 +591,28 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - NOT TESTED in the packaged app: installer/upgrade isolation, multi-DPI,
   screen reader, live network capture and physical power loss. The machine has
   a non-admin session, one monitor and no disposable Windows VM.
+
+## Local AI and retrieval evaluation (0.4.12)
+
+- Grammar-constrained JSON decoding was investigated and is **not shipped**.
+  The available llama.cpp build aborts the process when a grammar sampler sees
+  a token outside its grammar (including the chat template's end-of-turn token
+  in the prompt). The safe path is strict validation, structural repair with an
+  explicit weak marker, one corrective retry, and an honest capability report.
+  Do not claim that JSON output is guaranteed.
+- Structural repair only closes what the model left open and drops a trailing
+  comma. It cannot recover a missing relation, fact or key, and a repaired reply
+  is capped at confidence 0.5.
+- The corrective retry costs a second full prompt. On a small context window
+  the retry itself can exceed the context, in which case the combined error is
+  reported and the hint still points at the model.
+- The paraphrase corpus is hand-labelled and small (23 documents, 23 queries).
+  It adds paraphrase, ambiguity and more cross-language cases, but it is not a
+  large multilingual benchmark and its absolute numbers are indicative.
+- The 135M SmolLM2 instruct model still returns no JSON object for pair
+  comparison. A larger instruction-tuned model remains required for a useful
+  real-model verdict; the retry and repair path is verified with scripted
+  providers.
+- The benchmark's `--show-misses` output reports ranks, not relevance grades.
+  Binary relevance stays a simplification.
+- No schema change in 0.4.12; the vault stays at v13.

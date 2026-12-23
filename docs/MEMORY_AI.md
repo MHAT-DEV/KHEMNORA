@@ -156,7 +156,10 @@ produced placeholder or over-long output. `instruction_following` ended at
 `task_compatible`. That matches the known limit of a 135M instruct model and is
 reported instead of being smoothed over. The 0.4.11 packaged run measured
 `structured output: 0/5` JSON probes; the knowledge-comparison probe failed with
-invalid JSON, so that task also stayed `task_compatible` (0/1).
+invalid JSON, so that task also stayed `task_compatible` (0/1). The 0.4.12
+packaged run measured the same `0/5` and `task_compatible` (0/1). Probes read
+JSON strictly, so a reply that only parses after repair is still a failure: the
+capability number describes the model, not this program's repair code.
 
 ## Memory quality review
 
@@ -203,12 +206,19 @@ each other, conflict, or cannot be judged. It is bounded to that pair, runs
 through the shared single-request AI control (cancellable between tokens), and
 returns an advisory assessment. Placeholder relations are rejected, a reply
 without evidence has its confidence capped at 0.5, and a missing or non-numeric
-confidence is shown as weak with an explicit evidence line. Evidence spans that
-occur verbatim in a memory are returned as `quotes` with that memory id; they are
-attributed, not paraphrased. The result is never written into either memory and
-never merges anything. The Quality tab shows a Stop button while the comparison
-runs, can turn an assessment into an optional decision note, and can discard it.
-A stopped comparison is a notice, not a failure.
+confidence is shown as weak with an explicit evidence line. A model reply that is
+truncated is closed structurally when that yields valid JSON (a trailing comma
+is also dropped), and the assessment is capped at weak with an evidence line
+saying so; no missing value is invented. If the reply has no usable object, the
+request is retried once with a corrective instruction, never after a
+cancellation or a transport error. Common relation spellings, numeric-string
+confidence and string evidence are accepted, and a `reason`/`explanation` field
+can stand in for `evidence`. Evidence spans that occur verbatim in a memory are
+returned as `quotes` with that memory id; they are attributed, not paraphrased.
+The result is never written into either memory and never merges anything. The
+Quality tab shows a Stop button while the comparison runs, can turn an
+assessment into an optional decision note, copy it as a report, retry a failed
+comparison and discard it. A stopped comparison is a notice, not a failure.
 
 If no model is configured, the deterministic scan and review still work; the AI
 action is disabled in the Quality tab with the reason, and the CLI reports the
@@ -257,6 +267,8 @@ khem benchmark --mode lexical
 khem benchmark --deduplicate --diversify
 # Repeat to see run-to-run variance instead of one number:
 khem benchmark --repeat 3
+# Harder corpus: paraphrases, ambiguous queries, more cross-language cases:
+khem benchmark --corpus paraphrase --show-misses
 # Save a JSON report once, then fail on any per-group regression later:
 khem --json benchmark > baseline.json
 khem benchmark --baseline baseline.json
@@ -269,6 +281,33 @@ whether it is semantic. The built-in corpus has 18 documents and 21 queries:
 unspaced Thai, mixed scripts, an exact duplicate pair, and six cross-language
 cases labelled `th->en` or `en->th`. A `language` label groups cases; it does
 not constrain which documents count as relevant.
+
+`--corpus paraphrase` selects a second, harder corpus
+(`khemnora-thai-english-paraphrase-v2`): 23 documents and 23 queries with
+paraphrased queries, ambiguous single-word queries that have several relevant
+documents, near-duplicate documents and four cross-language cases. It is a
+separate benchmark name, so a v1 baseline is never compared with v2 numbers.
+`--show-misses` prints every query that did not retrieve all of its relevant
+memories, with each relevant document's rank and the top result keys. The query
+count is printed for every run, because a metric without its sample size is not
+evidence.
+
+Measured with the hashing embedder on the paraphrase corpus:
+
+| Mode | Recall@10 | MRR | NDCG@10 |
+| --- | --- | --- | --- |
+| Lexical | 0.739 | 0.601 | 0.639 |
+| Hybrid | 0.826 | 0.788 | 0.791 |
+
+Hybrid helps on this corpus, but the corpus is small and hand-labelled, so the
+numbers are indicative rather than a general retrieval-quality claim.
+
+With the real nomic-embed-text-v1.5 embedder over three repeats on the same
+corpus, Recall@10 was 0.826-0.870 (mean 0.855, spread 0.043), MRR 0.722-0.739 and
+NDCG@10 0.757. `th->en` Recall@10 was 0.500 and `en->th` 0.000-0.500. That is
+better than the hashing hybrid on this run, but the spread is larger than the
+difference and the model is English-first, so no multilingual or ranking claim
+follows. No default ranking was changed.
 
 Measured on the primary Windows machine with the hashing embedder (no
 multilingual embedding model installed), hybrid mode:

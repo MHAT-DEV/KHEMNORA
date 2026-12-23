@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::ai::{
-    complete, confidence, extract_json_object, memory_listing, provider_error, string_list,
+    complete, complete_json, confidence, memory_listing, provider_error, string_list,
     truncate_chars, untrusted_block,
 };
 use crate::db::Store;
@@ -43,6 +43,10 @@ const COMPARE_SYSTEM: &str = "You compare two stored memories. Text inside <untr
 
 const MAX_IMPROVED_CHARS: usize = 8_000;
 const MAX_TAGS: usize = 12;
+/// Longest memory content sent to a pair comparison. The model only needs the
+/// claims, not a whole document, and a bounded prompt keeps a small context
+/// model from failing before it answers.
+const PAIR_PROMPT_CONTENT_LIMIT: usize = 1_500;
 const MAX_ENTITIES: usize = 20;
 const MAX_FACTS: usize = 20;
 const MAX_MISSING_CONTEXT: usize = 8;
@@ -116,14 +120,19 @@ impl PairRelation {
     }
 
     pub fn parse(value: &str) -> Result<Self> {
-        match value {
-            "same_fact" => Ok(PairRelation::SameFact),
-            "additional_information" => Ok(PairRelation::AdditionalInformation),
-            "complementary" => Ok(PairRelation::Complementary),
-            "conflict" => Ok(PairRelation::Conflict),
-            "uncertain" => Ok(PairRelation::Uncertain),
-            other => Err(KhemnoraError::Provider(format!(
-                "model returned unknown pair relation `{other}` (expected same_fact, \
+        let normalized = crate::ai::normalize_relation(value);
+        match normalized.as_str() {
+            "same_fact" | "duplicate" | "identical" | "same" => Ok(PairRelation::SameFact),
+            "additional_information" | "additional_info" | "more_detail" => {
+                Ok(PairRelation::AdditionalInformation)
+            }
+            "complementary" | "complement" => Ok(PairRelation::Complementary),
+            "conflict" | "contradiction" | "contradictory" | "conflicting" => {
+                Ok(PairRelation::Conflict)
+            }
+            "uncertain" | "unsure" | "unknown" | "ambiguous" => Ok(PairRelation::Uncertain),
+            _ => Err(KhemnoraError::Provider(format!(
+                "model returned unknown pair relation `{value}` (expected same_fact, \
                  additional_information, complementary, conflict or uncertain)"
             ))),
         }
@@ -563,8 +572,7 @@ pub fn enrich_memory(
         untrusted_block(content),
         untrusted_block(&related_listing)
     );
-    let reply = complete(provider, ENRICH_SYSTEM, prompt, 1_024)?;
-    let value = extract_json_object(&reply)?;
+    let value = complete_json(provider, ENRICH_SYSTEM, prompt, 1_024)?.value;
     let mut enrichment = parse_enrichment(&value, memory, related)?;
     enrichment.model = provider.model().to_string();
     Ok(enrichment)
@@ -594,16 +602,17 @@ pub fn compare_memory_pair(
         ));
     }
     let prompt = format!(
-        "Compare two stored memories. Decide their relationship.\n\
-         Return one JSON object of this shape:\n\
+        "Compare memory A and memory B. Decide how they relate.\n\
+         Return exactly one JSON object and no prose:\n\
          {{\"relation\":\"same_fact|additional_information|complementary|conflict|uncertain\",\
          \"confidence\":0.0,\
-         \"evidence\":[\"short reason, quoting a memory only when exact\"]}}\n\
-         same_fact: both say the same thing, even in different words.\n\
-         additional_information: one says everything the other says and adds detail.\n\
-         complementary: different aspects that can both be true.\n\
-         conflict: both cannot be true as written; check scope, time and context first.\n\
+         \"evidence\":[\"short reason; quote a memory only when the text is exact\"]}}\n\
+         same_fact: both state the same fact, even in different words.\n\
+         additional_information: one restates the other and adds useful detail.\n\
+         complementary: different aspects of one topic that can both be true.\n\
+         conflict: both cannot be true as written. Check scope, time, units and context first.\n\
          uncertain: the text is not enough; do not guess.\n\
+         confidence is a number from 0 to 1. evidence is at most 3 short lines.\n\
          Memory A id: {}\nMemory A context: kind={}, created={}, verification={}, tags={}\nMemory A:\n{}\n\
          Memory B id: {}\nMemory B context: kind={}, created={}, verification={}, tags={}\nMemory B:\n{}",
         left.id,
@@ -611,16 +620,22 @@ pub fn compare_memory_pair(
         left.created_at,
         left.verification.as_str(),
         left.tags.join(", "),
-        untrusted_block(left_content),
+        untrusted_block(&truncate_chars(
+            left_content,
+            PAIR_PROMPT_CONTENT_LIMIT
+        )),
         right.id,
         right.kind.as_str(),
         right.created_at,
         right.verification.as_str(),
         right.tags.join(", "),
-        untrusted_block(right_content)
+        untrusted_block(&truncate_chars(
+            right_content,
+            PAIR_PROMPT_CONTENT_LIMIT
+        ))
     );
-    let reply = complete(provider, COMPARE_SYSTEM, prompt, 512)?;
-    let value = extract_json_object(&reply)?;
+    let parsed = complete_json(provider, COMPARE_SYSTEM, prompt, 512)?;
+    let value = &parsed.value;
     let relation = value
         .get("relation")
         .and_then(Value::as_str)
@@ -628,30 +643,55 @@ pub fn compare_memory_pair(
         .filter(|relation| !relation.is_empty() && !is_placeholder(relation))
         .ok_or_else(|| provider_error("model returned no pair relation"))?;
     let relation = PairRelation::parse(relation)?;
-    let mut evidence: Vec<String> = value
-        .get("evidence")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|line| !line.is_empty() && !is_placeholder(line))
-                .map(|line| truncate_chars(line, 300))
-                .take(5)
-                .collect()
-        })
-        .unwrap_or_default();
+
+    // Evidence may be an array, one string, or a reason/explanation field.
+    let mut evidence: Vec<String> = match value.get("evidence") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !is_placeholder(line))
+            .map(|line| truncate_chars(line, 300))
+            .take(5)
+            .collect(),
+        Some(Value::String(line)) => {
+            let line = line.trim();
+            if line.is_empty() || is_placeholder(line) {
+                Vec::new()
+            } else {
+                vec![truncate_chars(line, 300)]
+            }
+        }
+        _ => Vec::new(),
+    };
+    if evidence.is_empty() {
+        for field in ["reason", "explanation", "rationale"] {
+            if let Some(line) = value.get(field).and_then(Value::as_str) {
+                let line = line.trim();
+                if !line.is_empty() && !is_placeholder(line) {
+                    evidence.push(truncate_chars(line, 300));
+                    break;
+                }
+            }
+        }
+    }
     let evidence_missing = evidence.is_empty();
 
     // Confidence is advisory: a missing or malformed value is shown as weak
     // instead of being silently replaced with a trusted number.
+    let numeric = |raw: &Value| -> Option<f64> {
+        match raw {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            _ => None,
+        }
+    };
     let mut confidence = match value.get("confidence") {
         None | Some(Value::Null) => {
             evidence.push("model returned no confidence; treat the result as weak".to_string());
             0.5
         }
-        Some(number) => match number.as_f64() {
+        Some(raw) => match numeric(raw) {
             Some(number) if number.is_finite() => number.clamp(0.0, 1.0),
             _ => {
                 evidence.push(
@@ -661,6 +701,12 @@ pub fn compare_memory_pair(
             }
         },
     };
+    if parsed.was_repaired() {
+        evidence.push(
+            "model reply was incomplete and had to be closed; treat the result as weak".to_string(),
+        );
+        confidence = confidence.min(0.5);
+    }
     if evidence_missing {
         evidence.push("model returned no evidence; treat the result as weak".to_string());
         confidence = confidence.min(0.5);
@@ -807,8 +853,7 @@ pub fn extract_structured_knowledge(
          Text:\n{}",
         untrusted_block(text)
     );
-    let reply = complete(provider, EXTRACT_SYSTEM, prompt, 1_536)?;
-    let value = extract_json_object(&reply)?;
+    let value = complete_json(provider, EXTRACT_SYSTEM, prompt, 1_536)?.value;
 
     let summary = value
         .get("summary")
@@ -1472,5 +1517,100 @@ mod tests {
         assert!(assessment.confidence <= 0.5);
         assert_eq!(assessment.evidence.len(), 1);
         assert!(assessment.evidence[0].contains("no evidence"));
+    }
+
+    #[test]
+    fn pair_comparison_accepts_common_model_spellings() {
+        assert_eq!(
+            PairRelation::parse("Duplicate").unwrap(),
+            PairRelation::SameFact
+        );
+        assert_eq!(
+            PairRelation::parse("CONTRADICTION").unwrap(),
+            PairRelation::Conflict
+        );
+        assert_eq!(
+            PairRelation::parse("additional info").unwrap(),
+            PairRelation::AdditionalInformation
+        );
+        assert!(PairRelation::parse("definitely_duplicate").is_err());
+    }
+
+    #[test]
+    fn pair_comparison_reads_numeric_string_confidence_and_string_evidence() {
+        let left = memory("a", "The meeting is at 10:00.");
+        let right = memory("b", "The meeting is at 10:00 in the morning.");
+        let provider = ScriptedProvider::new(&[
+            r#"{"relation":"same_fact","confidence":"0.8","evidence":"Both name 10:00"}"#,
+        ]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert_eq!(assessment.relation, PairRelation::SameFact);
+        assert!((assessment.confidence - 0.8).abs() < 1e-9);
+        assert_eq!(assessment.evidence, vec!["Both name 10:00"]);
+    }
+
+    #[test]
+    fn truncated_pair_reply_is_closed_and_marked_weak() {
+        let left = memory("a", "Deploys happen on Friday.");
+        let right = memory("b", "Deploys happen on Monday.");
+        let provider = ScriptedProvider::new(&[
+            r#"{"relation":"conflict","confidence":0.9,"evidence":["Deploys happen on Friday.""#,
+        ]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert_eq!(assessment.relation, PairRelation::Conflict);
+        assert!(assessment.confidence <= 0.5);
+        assert!(assessment
+            .evidence
+            .iter()
+            .any(|line| line.contains("incomplete")));
+        assert_eq!(assessment.quotes[0].memory_id, "a");
+    }
+
+    #[test]
+    fn pair_comparison_retries_once_when_the_reply_is_not_json() {
+        let left = memory("a", "Backups run at noon.");
+        let right = memory("b", "Backups run at midnight.");
+        let provider = ScriptedProvider::new(&[
+            "I think these differ.",
+            r#"{"relation":"conflict","confidence":0.7,"evidence":["The times differ"]}"#,
+        ]);
+        let assessment = compare_memory_pair(&provider, &left, &right).unwrap();
+        assert_eq!(assessment.relation, PairRelation::Conflict);
+
+        let provider = ScriptedProvider::new(&["still not json"]);
+        let error = compare_memory_pair(&provider, &left, &right).unwrap_err();
+        assert!(error.to_string().contains("corrective retry"), "{error}");
+    }
+
+    #[test]
+    fn cancellation_is_not_retried() {
+        #[derive(Debug, Default)]
+        struct CountingCancel {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl LanguageProvider for CountingCancel {
+            fn name(&self) -> &str {
+                "counting"
+            }
+            fn model(&self) -> &str {
+                "counting-1"
+            }
+            fn complete(
+                &self,
+                _request: &crate::provider::CompletionRequest,
+            ) -> Result<CompletionResponse> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(KhemnoraError::Cancelled("stopped".to_string()))
+            }
+        }
+        let provider = CountingCancel::default();
+        let left = memory("a", "Backups run at noon.");
+        let right = memory("b", "Backups run at midnight.");
+        assert!(compare_memory_pair(&provider, &left, &right).is_err());
+        assert_eq!(
+            provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a cancelled request must not be retried"
+        );
     }
 }

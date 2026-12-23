@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type {
@@ -49,14 +49,23 @@ export function GenerationPanel() {
   const [evidence, setEvidence] = useState<RuntimeEvidence | null>(null);
   const [maxTokens, setMaxTokens] = useState("128");
   const [temperature, setTemperature] = useState("0.8");
+  const [contextLength, setContextLength] = useState("4096");
   const [selectedModel, setSelectedModel] = useState("");
   const [selecting, setSelecting] = useState(false);
+  // The editable settings start from the stored configuration, once.
+  const initialized = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.generationStatus();
       setStatus(next);
       setSelectedModel((current) => current || fileName(next.modelPath));
+      if (!initialized.current) {
+        initialized.current = true;
+        setMaxTokens(String(next.config.max_tokens));
+        setTemperature(String(next.config.temperature));
+        setContextLength(String(next.config.context_length));
+      }
     } catch (loadError) {
       setError(String(loadError));
     }
@@ -114,6 +123,7 @@ export function GenerationPanel() {
     setOutcome(null);
     const parsedTokens = Number.parseInt(maxTokens, 10);
     const parsedTemperature = Number.parseFloat(temperature);
+    const parsedContext = Number.parseInt(contextLength, 10);
     const config: GenerationConfig = {
       ...status.config,
       max_tokens: Number.isFinite(parsedTokens)
@@ -122,6 +132,9 @@ export function GenerationPanel() {
       temperature: Number.isFinite(parsedTemperature)
         ? parsedTemperature
         : status.config.temperature,
+      context_length: Number.isFinite(parsedContext)
+        ? parsedContext
+        : status.config.context_length,
     };
     try {
       const result = await api.generationRun(prompt, config);
@@ -234,6 +247,13 @@ export function GenerationPanel() {
                 value={temperature}
                 onChange={(event) => setTemperature(event.target.value)}
                 inputMode="decimal"
+              />
+            </Field>
+            <Field label={t("settings.generation.contextLength")}>
+              <input
+                value={contextLength}
+                onChange={(event) => setContextLength(event.target.value)}
+                inputMode="numeric"
               />
             </Field>
           </div>

@@ -77,6 +77,38 @@ fn real_generation_streams_incremental_text() {
 }
 
 #[test]
+#[ignore = "needs KHEMNORA_TEST_GEN_MODEL; real local cancellation"]
+fn real_generation_stops_when_cancelled() {
+    let Some(model) = generation_model() else {
+        skip("KHEMNORA_TEST_GEN_MODEL");
+        return;
+    };
+    let generator = Generator::load(&model, &greedy(512)).expect("load generation model");
+    let cancel = CancelToken::new();
+    let from_thread = cancel.clone();
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        from_thread.cancel();
+    });
+    let outcome = generator
+        .generate(
+            "Write a long story about a lighthouse keeper.",
+            &greedy(512),
+            Some(&cancel),
+        )
+        .expect("generate");
+    trigger.join().expect("cancel thread");
+    println!("cancelled outcome: {outcome:?}");
+    assert!(cancel.is_cancelled());
+    assert_eq!(
+        outcome.finish,
+        GenerationFinish::Cancelled,
+        "a cancelled request must report Cancelled, not a complete answer"
+    );
+    assert!(outcome.generated_tokens < 512);
+}
+
+#[test]
 #[ignore = "needs KHEMNORA_TEST_GEN_MODEL pointing at a generation GGUF"]
 fn thai_prompt_streams_valid_utf8() {
     let Some(model) = generation_model() else {

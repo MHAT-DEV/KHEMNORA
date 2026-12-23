@@ -326,4 +326,57 @@ describe("MemoryQualityPanel", () => {
     expect(screen.queryByText("Same fact")).not.toBeInTheDocument();
     expect(apiMock.qualityDecide).not.toHaveBeenCalled();
   });
+
+  it("offers a retry after a failed comparison", async () => {
+    apiMock.qualityAiCompare
+      .mockRejectedValueOnce("provider error: model returned invalid JSON")
+      .mockResolvedValueOnce({
+        leftId: "mem_1",
+        rightId: "mem_2",
+        relation: "conflict",
+        confidence: 0.6,
+        evidence: ["The dates differ."],
+        quotes: [],
+        model: "test-model",
+      });
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare with AI" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry comparison" }));
+
+    expect(await screen.findByText("Conflict")).toBeInTheDocument();
+    expect(apiMock.qualityAiCompare).toHaveBeenCalledTimes(2);
+  });
+
+  it("copies the advisory comparison report", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    apiMock.qualityAiCompare.mockResolvedValue({
+      leftId: "mem_1",
+      rightId: "mem_2",
+      relation: "same_fact",
+      confidence: 0.7,
+      evidence: ["Both memories name the same deployment."],
+      quotes: [{ memoryId: "mem_1", text: "deploy on Friday" }],
+      model: "test-model",
+    });
+    renderPanel();
+    await screen.findByText(issue.title);
+
+    fireEvent.click(screen.getByRole("button", { name: "Compare with AI" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy report" }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = writeText.mock.calls[0][0] as string;
+    expect(copied).toContain("Same fact");
+    expect(copied).toContain("Both memories name the same deployment.");
+    expect(copied).toContain("deploy on Friday");
+    expect(
+      await screen.findByRole("button", { name: "Report copied" }),
+    ).toBeInTheDocument();
+  });
 });

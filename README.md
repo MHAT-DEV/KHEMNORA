@@ -581,6 +581,11 @@ structured-output evidence for the knowledge-comparison task, actionable AI
 error hints, attributed evidence quotes, decision notes, and repeated retrieval
 runs that report variance instead of a single favorable number. Internal
 milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
+0.4.12 hardens the local-AI path: a separate system chat message, bounded JSON
+repair and one corrective retry (never on cancellation), a bounded comparison
+prompt with tolerant field parsing, safe request-slot ownership, a paraphrase
+retrieval corpus with miss inspection, and retry/copy controls in the Quality
+tab. Internal milestone, no public release ([`CHANGELOG.md`](CHANGELOG.md)).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

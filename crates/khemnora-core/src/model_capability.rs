@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ai::{complete, extract_json_object, untrusted_block};
+use crate::ai::{complete, extract_json_object_strict, untrusted_block};
 use crate::error::KhemnoraError;
 use crate::generation::CancelToken;
 use crate::memory_ai::{is_placeholder, looks_like_echo, PairRelation};
@@ -567,7 +567,7 @@ fn grade(probe: &CapabilityProbe, reply: &str) -> ProbeOutcome {
                     detail = "followed the instruction".to_string();
                 }
             }
-            ProbeCheck::Json { required_keys } => match extract_json_object(text) {
+            ProbeCheck::Json { required_keys } => match extract_json_object_strict(text) {
                 Ok(value) => {
                     let present: BTreeSet<&str> = value
                         .as_object()
@@ -587,7 +587,7 @@ fn grade(probe: &CapabilityProbe, reply: &str) -> ProbeOutcome {
                 }
                 Err(_) => detail = "invalid JSON".to_string(),
             },
-            ProbeCheck::Grounded { required_span } => match extract_json_object(text) {
+            ProbeCheck::Grounded { required_span } => match extract_json_object_strict(text) {
                 Ok(value) => {
                     let quote = value
                         .get("quote")
@@ -615,7 +615,7 @@ fn grade(probe: &CapabilityProbe, reply: &str) -> ProbeOutcome {
                     detail = "summary is shorter than the source".to_string();
                 }
             }
-            ProbeCheck::PairAssessment => match extract_json_object(text) {
+            ProbeCheck::PairAssessment => match extract_json_object_strict(text) {
                 Ok(value) => {
                     let relation = value
                         .get("relation")
@@ -923,6 +923,26 @@ mod tests {
         assert!(!json.passed);
         assert_eq!(json.detail, "invalid JSON");
         assert_eq!(report.probes_run, PROBES.len());
+    }
+
+    #[test]
+    fn a_truncated_json_probe_is_not_completed_by_the_parser() {
+        let mut replies = good_replies();
+        replies[4] = r#"{"title": "Nimbus""#;
+        let provider = Scripted::new(replies);
+        let report = evaluate_model(
+            &provider,
+            "scripted-1",
+            RuntimeCompatibility::supported("loaded"),
+            &CancelToken::new(),
+        );
+        let json = report
+            .outcomes
+            .iter()
+            .find(|o| o.id == "json-extraction")
+            .unwrap();
+        assert!(!json.passed);
+        assert_eq!(json.detail, "invalid JSON");
     }
 
     #[test]

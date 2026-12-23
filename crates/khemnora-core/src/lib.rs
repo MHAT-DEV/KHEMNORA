@@ -184,7 +184,7 @@ pub use provider::{
 };
 pub use retrieval::{RetrievalHit, RetrievalQuery, RetrievalResult, SearchMode};
 pub use retrieval_evaluation::{
-    builtin_thai_english_benchmark, evaluate_retrieval_benchmark,
+    builtin_paraphrase_benchmark, builtin_thai_english_benchmark, evaluate_retrieval_benchmark,
     evaluate_retrieval_benchmark_with, RetrievalBenchmark, RetrievalBenchmarkCase,
     RetrievalBenchmarkDocument, RetrievalBenchmarkMetrics, RetrievalBenchmarkMiss,
     RetrievalBenchmarkOptions, RetrievalBenchmarkReport,

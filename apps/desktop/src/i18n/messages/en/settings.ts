@@ -143,6 +143,7 @@ export const settings = {
   "settings.generation.promptPlaceholder": "Ask the local model something…",
   "settings.generation.maxTokens": "Maximum tokens",
   "settings.generation.temperature": "Temperature",
+  "settings.generation.contextLength": "Context length (0 = automatic)",
   "settings.generation.run": "Generate",
   "settings.generation.running": "Generating…",
   "settings.generation.cancel": "Stop",
