@@ -262,6 +262,10 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - No physical power cut or kernel crash was injected.
 - Migration snapshots are written next to the vault as
   `<database>.pre-migrate-v<from>.bak` and are not deleted automatically.
+  Migration re-verifies the snapshot and checks its schema is exactly
+  `v<from>`; a corrupt or mismatched snapshot blocks migration without
+  overwriting or deleting it. Older builds refuse a newer-schema vault at open
+  before writing to it.
 - Component checks are cached in `cognitive_settings`; a stale result can
   survive until configuration, file stamps or versions change, or until
   `--refresh` is used.
@@ -338,7 +342,11 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   retention policy. KHEMNORA never deletes a backup.
 - `khem restore --from <backup> --yes` validates the snapshot, keeps the
   replaced vault as `khemnora.db.pre-restore-<timestamp>`, and rolls back on
-  migration failure. Close every KHEMNORA process first. A restore can leave
+  migration failure. Close every KHEMNORA process first. A restore journal
+  (`khemnora.db.restore-journal.json`) is written before the old vault is
+  moved aside. If a restore is interrupted without a database, opening the
+  vault refuses to create an empty one and `khem recovery status` reports the
+  journal and preserved copy for explicit recovery. A crash can also leave
   dot-prefixed `.khemnora.db.restore-tmp-*` WAL/SHM sidecars beside the vault;
   they are not read by the vault and can be deleted.
 - Backup publication is atomic and verified; no OS-level crash or power-loss

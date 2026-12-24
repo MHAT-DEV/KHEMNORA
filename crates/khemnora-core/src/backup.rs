@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 
 use crate::db::configure_encryption;
 use crate::error::{KhemnoraError, Result};
@@ -47,6 +48,139 @@ pub struct RestoreOutcome {
     pub preserved: Option<PathBuf>,
     /// Schema version of the restored vault after migrations.
     pub schema_version: i64,
+}
+
+/// On-disk record that a restore has started replacing a vault database.
+///
+/// It contains paths only, never key material. The record is written before
+/// the existing vault is moved aside and removed once the verified copy is
+/// published, so a crash in between leaves evidence instead of a silently
+/// missing vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreJournal {
+    pub schema: u32,
+    pub source: String,
+    pub preserved: Option<String>,
+    pub started_at: String,
+}
+
+/// Filesystem state around a vault database that restore and open use to tell
+/// a completed restore from an interrupted one.
+#[derive(Debug, Clone)]
+pub struct RestoreState {
+    pub database_exists: bool,
+    pub journal: Option<RestoreJournal>,
+    pub journal_present: bool,
+    pub preserved: Vec<PathBuf>,
+}
+
+impl RestoreState {
+    /// A restore that may not have published its database yet.
+    pub fn interrupted(&self) -> bool {
+        self.journal_present || (!self.database_exists && !self.preserved.is_empty())
+    }
+}
+
+fn database_file_name(database: &Path) -> String {
+    database
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "khemnora.db".to_string())
+}
+
+/// The journal path is a sidecar of the vault database.
+pub fn restore_journal_path(database: &Path) -> PathBuf {
+    database.with_file_name(format!(
+        "{}.restore-journal.json",
+        database_file_name(database)
+    ))
+}
+
+/// Vault snapshots kept next to `database` by earlier restores.
+pub fn preserved_vaults(database: &Path) -> Vec<PathBuf> {
+    let Some(parent) = database.parent() else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.pre-restore-", database_file_name(database));
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && !name.ends_with("-wal") && !name.ends_with("-shm") {
+                Some(entry.path())
+            } else {
+                None
+            }
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Read the restore journal without trusting a malformed one.
+pub fn restore_state(database: &Path) -> RestoreState {
+    let journal_path = restore_journal_path(database);
+    let journal_present = journal_path.is_file();
+    let journal = if journal_present {
+        fs::read(&journal_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    } else {
+        None
+    };
+    RestoreState {
+        database_exists: database.exists(),
+        journal,
+        journal_present,
+        preserved: preserved_vaults(database),
+    }
+}
+
+/// Refuse to create a fresh database when an interrupted restore may still
+/// own the old vault. Creating an empty vault here would look like data loss.
+pub fn refuse_interrupted_restore(database: &Path) -> Result<()> {
+    if database.exists() {
+        return Ok(());
+    }
+    let state = restore_state(database);
+    if !state.interrupted() {
+        return Ok(());
+    }
+    let preserved = state
+        .journal
+        .as_ref()
+        .and_then(|journal| journal.preserved.clone())
+        .or_else(|| {
+            state
+                .preserved
+                .first()
+                .map(|path| path.display().to_string())
+        })
+        .unwrap_or_else(|| "see the vault directory".to_string());
+    Err(KhemnoraError::Conflict(format!(
+        "the vault database {} is missing after an interrupted restore. Preserved vault: {}. \
+         Do not create a new vault; run `khem recovery status` and restore the preserved vault \
+         or the original backup.",
+        database.display(),
+        preserved
+    )))
+}
+
+fn write_restore_journal(database: &Path, journal: &RestoreJournal) -> Result<()> {
+    let path = restore_journal_path(database);
+    let mut file = fs::File::create(&path)?;
+    serde_json::to_writer(&mut file, journal)
+        .map_err(|error| KhemnoraError::Invalid(format!("restore journal: {error}")))?;
+    file.sync_all()?;
+    restrict_file(&path);
+    Ok(())
+}
+
+fn clear_restore_journal(database: &Path) {
+    let _ = fs::remove_file(restore_journal_path(database));
 }
 
 /// Removes a temporary file on drop unless it was published or renamed away.
@@ -436,12 +570,26 @@ fn restore_database_keyed(
         let snapshot = preservation_path(database);
         let snapshot_wal = sidecar(&snapshot, "-wal");
         let snapshot_shm = sidecar(&snapshot, "-shm");
-        fs::rename(database, &snapshot).map_err(|err| match err.kind() {
-            std::io::ErrorKind::PermissionDenied => KhemnoraError::Conflict(format!(
-                "vault is in use by another process; close every KHEMNORA process and retry the restore ({err})"
-            )),
-            _ => KhemnoraError::Io(err),
-        })?;
+        // Record the swap before moving anything. A crash below leaves the
+        // journal pointing at the preserved vault instead of an invisible gap.
+        write_restore_journal(
+            database,
+            &RestoreJournal {
+                schema: 1,
+                source: source.display().to_string(),
+                preserved: Some(snapshot.display().to_string()),
+                started_at: crate::now_rfc3339(),
+            },
+        )?;
+        if let Err(err) = fs::rename(database, &snapshot) {
+            clear_restore_journal(database);
+            return Err(match err.kind() {
+                std::io::ErrorKind::PermissionDenied => KhemnoraError::Conflict(format!(
+                    "vault is in use by another process; close every KHEMNORA process and retry the restore ({err})"
+                )),
+                _ => KhemnoraError::Io(err),
+            });
+        }
 
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let moved_ok = (|| -> Result<()> {
@@ -459,7 +607,16 @@ fn restore_database_keyed(
             for (from, to) in moved.iter().rev() {
                 let _ = fs::rename(to, from);
             }
-            let _ = fs::rename(&snapshot, database);
+            match fs::rename(&snapshot, database) {
+                Ok(()) => clear_restore_journal(database),
+                Err(put_back) => {
+                    return Err(KhemnoraError::Invalid(format!(
+                        "{err}; putting the vault back also failed ({put_back}). \
+                         The preserved vault is at {} and the restore journal was kept",
+                        snapshot.display()
+                    )));
+                }
+            }
             return Err(err);
         }
         preserved = Some(snapshot);
@@ -490,6 +647,9 @@ fn restore_database_keyed(
 
         // Publish the verified copy over the (already preserved) vault.
         fs::rename(temp.path(), database)?;
+        // The vault is present again; from here a crash is an ordinary
+        // interrupted migration and the next open can finish it.
+        clear_restore_journal(database);
 
         let mut conn = Connection::open(database)?;
         if let Some(key) = key {
@@ -526,11 +686,15 @@ fn restore_database_keyed(
                 None => Ok(()),
             };
             match rollback {
-                Ok(()) => Err(KhemnoraError::Invalid(format!(
-                    "restore failed and the previous vault was put back: {err}"
-                ))),
+                Ok(()) => {
+                    clear_restore_journal(database);
+                    Err(KhemnoraError::Invalid(format!(
+                        "restore failed and the previous vault was put back: {err}"
+                    )))
+                }
                 Err(rollback_err) => Err(KhemnoraError::Invalid(format!(
-                    "restore failed ({err}) and rollback also failed ({rollback_err}); the previous vault is at {}",
+                    "restore failed ({err}) and rollback also failed ({rollback_err}); the previous vault is at {}. \
+                     The restore journal was kept; run `khem recovery status`",
                     preserved
                         .as_ref()
                         .map(|path| path.display().to_string())

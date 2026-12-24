@@ -2124,15 +2124,48 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
                 .flatten()
                 .map(|vault| vault.db_key());
             let (info, database_error) = inspect_database_maybe(&database, key.as_deref());
-            let preserved = preserved_vaults(vault_dir);
+            let preserved = preserved_vaults(&database);
+            let supported_schema = khemnora_core::migrations::latest_version();
+            let database_is_newer = info
+                .as_ref()
+                .is_some_and(|item| item.schema_version > supported_schema);
+            let restore = khemnora_core::backup::restore_state(&database);
+            let pre_migration = pre_migration_backups(&database, key.as_deref());
             let status = serde_json::json!({
                 "vault": vault_dir,
                 "database": database,
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "supported_schema_version": supported_schema,
                 "initialized": database.exists(),
                 "database_size": info.as_ref().map(|item| item.size_bytes),
                 "schema_version": info.as_ref().map(|item| item.schema_version),
+                "database_is_newer": database_is_newer,
                 "integrity_ok": database_error.is_none(),
                 "integrity_error": database_error,
+                "rollback": {
+                    "automatic": false,
+                    "policy": "manual-verified-restore",
+                    "reason": if database_is_newer {
+                        "this build cannot open the vault schema"
+                    } else {
+                        "a binary rollback alone does not choose a database state"
+                    },
+                },
+                "restore": {
+                    "interrupted": restore.interrupted(),
+                    "database_exists": restore.database_exists,
+                    "journal_present": restore.journal_present,
+                    "journal": restore.journal.as_ref().map(|journal| serde_json::json!({
+                        "source": journal.source,
+                        "preserved": journal.preserved,
+                        "started_at": journal.started_at,
+                    })),
+                    "preserved": restore.preserved
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>(),
+                },
+                "pre_migration_backups": pre_migration,
                 "preserved": preserved
                     .iter()
                     .map(|(name, size)| serde_json::json!({ "name": name, "size": size }))
@@ -2160,6 +2193,51 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
                         "integrity: {}",
                         database_error.as_deref().unwrap_or("not checked")
                     ),
+                }
+                println!(
+                    "build:     v{} supports schema up to v{}",
+                    env!("CARGO_PKG_VERSION"),
+                    supported_schema
+                );
+                if database_is_newer {
+                    println!(
+                        "action:    this build is older than the vault; install the newer build \
+                         again, or restore a pre-migration backup with a matching build"
+                    );
+                }
+                if restore.interrupted() {
+                    println!(
+                        "restore:   interrupted (database {}, journal {})",
+                        if restore.database_exists {
+                            "present"
+                        } else {
+                            "missing"
+                        },
+                        if restore.journal_present {
+                            "present"
+                        } else {
+                            "absent"
+                        }
+                    );
+                }
+                if pre_migration.is_empty() {
+                    println!("snapshots: none");
+                } else {
+                    for snapshot in &pre_migration {
+                        println!(
+                            "snapshot:  {} (schema {}, {})",
+                            snapshot["name"].as_str().unwrap_or("?"),
+                            snapshot["schema_version"]
+                                .as_i64()
+                                .map(|version| format!("v{version}"))
+                                .unwrap_or_else(|| "unknown".to_string()),
+                            if snapshot["verified"].as_bool().unwrap_or(false) {
+                                "verified"
+                            } else {
+                                "UNVERIFIED"
+                            }
+                        );
+                    }
                 }
                 if preserved.is_empty() {
                     println!("preserved: none");
@@ -2244,7 +2322,7 @@ fn run_recovery(config: &Config, action: &RecoveryCommand, json: bool) -> Result
                 "integrity_error": database_error,
                 "encrypted": khemnora_core::vault::database_is_encrypted(&database).unwrap_or(false),
                 "key_envelope": khemnora_core::vault::VaultKeyEnvelope::exists(vault_dir),
-                "preserved": preserved_vaults(vault_dir)
+                "preserved": preserved_vaults(&database)
                     .iter()
                     .map(|(name, size)| serde_json::json!({ "name": name, "size": size }))
                     .collect::<Vec<_>>(),
@@ -2464,23 +2542,68 @@ fn inspect_database_maybe(
     }
 }
 
-fn preserved_vaults(vault_dir: &Path) -> Vec<(String, u64)> {
-    let Ok(entries) = std::fs::read_dir(vault_dir) else {
-        return Vec::new();
-    };
-    let mut preserved: Vec<(String, u64)> = entries
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("khemnora.db.pre-restore-") || name.ends_with("-wal") {
-                return None;
-            }
-            let size = entry.metadata().ok()?.len();
+fn preserved_vaults(database: &Path) -> Vec<(String, u64)> {
+    khemnora_core::backup::preserved_vaults(database)
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let size = std::fs::metadata(&path).ok()?.len();
             Some((name, size))
         })
+        .collect()
+}
+
+/// Pre-migration snapshots next to the vault, each inspected with the vault
+/// key so a stale or corrupt file is visible before a user relies on it.
+fn pre_migration_backups(database: &Path, key: Option<&[u8; 32]>) -> Vec<serde_json::Value> {
+    let Some(parent) = database.parent() else {
+        return Vec::new();
+    };
+    let name = database
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "khemnora.db".to_string());
+    let prefix = format!("{name}.pre-migrate-v");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .map(|name| {
+                    let name = name.to_string_lossy();
+                    name.starts_with(&prefix) && name.ends_with(".bak")
+                })
+                .unwrap_or(false)
+        })
         .collect();
-    preserved.sort();
-    preserved
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let named_version = file_name
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".bak"))
+                .and_then(|version| version.parse::<i64>().ok());
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            let (info, error) = inspect_database_maybe(&path, key);
+            serde_json::json!({
+                "name": file_name,
+                "path": path,
+                "size": size,
+                "schema_version_from_name": named_version,
+                "schema_version": info.as_ref().map(|item| item.schema_version),
+                "verified": error.is_none(),
+                "error": error,
+            })
+        })
+        .collect()
 }
 
 fn sidecar_size(database: &Path, suffix: &str) -> u64 {

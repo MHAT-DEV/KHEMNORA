@@ -42,6 +42,7 @@ impl Store {
                 fs::create_dir_all(parent)?;
             }
         }
+        crate::backup::refuse_interrupted_restore(path)?;
         if file_is_encrypted(path)? {
             return Err(KhemnoraError::Permission(format!(
                 "vault {} is encrypted; unlock it with its key",
@@ -62,6 +63,7 @@ impl Store {
                 fs::create_dir_all(parent)?;
             }
         }
+        crate::backup::refuse_interrupted_restore(path)?;
         if path.is_file() && !file_is_encrypted(path)? {
             return Err(KhemnoraError::Invalid(format!(
                 "vault {} is not encrypted; refusing to open it with a key",
@@ -91,6 +93,23 @@ impl Store {
     ) -> Result<Self> {
         if let Some(key) = key {
             configure_encryption(&conn, key)?;
+        }
+        if let Some(path) = path.as_deref() {
+            // Fail closed before any pragma can write to a database that was
+            // created by a newer build. An older binary cannot understand the
+            // newer schema, so it must not open, mutate or "repair" it.
+            let status = migrations::status(&conn)?;
+            let latest = migrations::latest_version();
+            if status.current_version > latest {
+                return Err(KhemnoraError::Invalid(format!(
+                    "vault {} uses database schema v{}, but this KHEMNORA build supports up to v{}. \
+                     Install the newer KHEMNORA version again, or restore a pre-migration backup \
+                     (see `khem recovery status`).",
+                    path.display(),
+                    status.current_version,
+                    latest
+                )));
+            }
         }
         // journal_mode returns a row; read and discard it.
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
@@ -210,6 +229,15 @@ impl Store {
                 destination.display()
             ))
         })?;
+        let info = backup::inspect_database_with_key(&destination, self.key())?;
+        if info.schema_version != from_version {
+            return Err(KhemnoraError::Invalid(format!(
+                "pre-migration snapshot {} is at schema v{}, not the v{from_version} this \
+                 migration starts from; move it aside so a fresh verified snapshot can be taken",
+                destination.display(),
+                info.schema_version
+            )));
+        }
         Ok(())
     }
 

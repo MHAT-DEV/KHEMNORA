@@ -27,10 +27,21 @@ khem recovery restore D:\backups\khemnora.db --yes
 khem recovery diagnose --to D:\diagnostics\khemnora.json
 ```
 
+`recovery status` reports the build version, supported schema, whether the
+vault is newer than the build, the explicit rollback policy, any interrupted
+restore journal, preserved pre-restore vaults, and every pre-migration snapshot
+with its verified/unverified state.
+
 `recovery restore` refuses to run without `--yes`, refuses a backup from a newer
 schema, refuses while another connection holds the vault, and rolls the previous
 vault back if the restored database cannot be migrated. Adding `--json` gives
 machine-readable output for every command.
+
+Before an existing vault migrates, `<database>.pre-migrate-v<from>.bak` is
+written and verified. Migration re-verifies that snapshot and rejects a corrupt
+file or one whose schema is not exactly `v<from>`; it is never overwritten or
+deleted. A vault whose schema is newer than the build is refused at open before
+any pragma can write.
 
 ## Encrypted vaults
 
@@ -71,13 +82,21 @@ accepting it.
   replaces newer valid user data with an older snapshot.
 - `recovery verify` opens the file read-only. An incomplete or corrupt backup is
   rejected, not treated as valid.
-- Restore writes the new database to a temporary file, verifies it (with the
-  vault key when encrypted), then swaps. The previous vault (database plus WAL
-  sidecars) is moved aside intact and restored on failure.
+- Restore writes a `khemnora.db.restore-journal.json` record before moving the
+  old vault aside, writes the new database to a temporary file, verifies it
+  (with the vault key when encrypted), then swaps and clears the journal. The
+  previous vault (database plus WAL sidecars) is moved aside intact and
+  restored on failure.
 - Interrupted restores leave either the old vault or the preserved copy in
-  place; they never leave the only valid copy half-overwritten.
+  place; they never leave the only valid copy half-overwritten. If the
+  database is missing while the journal or preserved copy remains, opening the
+  vault refuses to create an empty database and `recovery status` reports the
+  interrupted restore.
 - Application rollback must not be used as an excuse to restore stale vault
   data. Database restore is a separate, user-confirmed decision.
+- An older build refuses a vault whose schema is newer before writing. Binary
+  rollback never rolls back the database; restore a pre-migration snapshot
+  explicitly with a matching build when required.
 - Pre-encryption and pre-decryption copies are intentionally preserved and may
   be plaintext or encrypted respectively. Deleting them is a separate user
   action; secure deletion is not claimed.
@@ -142,7 +161,10 @@ Update transaction:
    transaction lock is a Windows file lock, released by the OS if a process dies.
 
 The vault is not part of this path at all. A binary rollback never restores,
-moves or deletes vault data.
+moves or deletes vault data. If the rolled-back build is older than the vault
+schema, it refuses to open the vault and leaves it unchanged. Restore the
+matching pre-migration snapshot explicitly with `khem recovery restore
+<snapshot> --yes`; the binary rollback never chooses database state.
 
 ```powershell
 # Application installation, transaction and last startup

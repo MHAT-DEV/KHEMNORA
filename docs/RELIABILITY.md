@@ -338,6 +338,26 @@ clean exit. A crash or forced kill of the desktop can still orphan the child.
   launch was observed to create a plaintext vault; this is an open security gap.
 - Multilingual E5 validation remains **BLOCKED** without a multilingual E5 GGUF.
 
+## 0.5.0 migration-safe rollback and restore hardening
+
+- `Store::open` and `Store::open_with_key` check schema version before writing
+  pragmas and refuse a vault newer than the build. A rolled-back older build
+  fails closed without mutating the file.
+- Pre-migration snapshots are re-verified before migration; a corrupt snapshot
+  or one whose schema is not exactly the previous version refuses migration
+  and is preserved unchanged.
+- Restore writes `<database>.restore-journal.json` before moving the old vault
+  aside and clears it after the verified copy is published. A missing database
+  with a journal or preserved copy refuses creation of an empty vault instead
+  of looking like data loss.
+- `khem recovery status` reports app/schema compatibility, the manual verified
+  restore rollback policy, interrupted restore state, preserved vaults and
+  pre-migration snapshots with verified/unverified status.
+- Regression coverage: `crates/khemnora-core/tests/migration_backup.rs` (27
+  tests), CLI recovery status paths and desktop release-trust URL/name/symlink
+  checks. Interrupted restore states are simulated; no physical power cut was
+  injected.
+
 ## Not qualified
 
 - No multi-hour or multi-day soak test was run. The stress tests above are

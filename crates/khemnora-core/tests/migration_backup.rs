@@ -815,9 +815,149 @@ fn migration_refuses_a_vault_from_a_newer_build() {
         )
         .unwrap();
     }
-    let mut store = Store::open(&path).expect("open newer vault");
-    let error = store.migrate().expect_err("newer schema must be refused");
+    let before = std::fs::read(&path).unwrap();
+    let error = Store::open(&path)
+        .err()
+        .expect("newer schema must be refused at open");
     assert!(error.to_string().contains("newer"), "{error}");
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(
+        before, after,
+        "an older build must not mutate a newer vault"
+    );
+    assert!(!path.with_file_name("newer.db-wal").exists());
+}
+
+#[test]
+fn migration_refuses_a_corrupt_pre_migration_snapshot() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = legacy_vault(&dir, &[MIGRATION_0001], &[(1, "initial_schema")], |_| {});
+    let snapshot = path.with_file_name("legacy.db.pre-migrate-v1.bak");
+    std::fs::write(&snapshot, b"not a database").unwrap();
+
+    let mut store = Store::open(&path).expect("open legacy vault");
+    let error = store.migrate().expect_err("corrupt snapshot must block");
+    assert!(error.to_string().contains("not usable"), "{error}");
+    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(std::fs::read(&snapshot).unwrap(), b"not a database");
+}
+
+#[test]
+fn migration_refuses_a_pre_migration_snapshot_of_the_wrong_schema() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = legacy_vault(&dir, &[MIGRATION_0001], &[(1, "initial_schema")], |_| {});
+    let snapshot = path.with_file_name("legacy.db.pre-migrate-v1.bak");
+    std::fs::copy(&path, &snapshot).unwrap();
+    let conn = Connection::open(&snapshot).unwrap();
+    conn.execute_batch("DELETE FROM schema_migrations;")
+        .unwrap();
+    drop(conn);
+
+    let mut store = Store::open(&path).expect("open legacy vault");
+    let error = store.migrate().expect_err("mismatched snapshot must block");
+    assert!(error.to_string().contains("not the v1"), "{error}");
+    assert_eq!(store.schema_version().unwrap(), 1);
+}
+
+#[test]
+fn open_refuses_to_create_a_vault_over_an_interrupted_restore() {
+    let dir = TempDir::new().expect("tempdir");
+    let (vault, _) = vault_with_memory(&dir, "vault", "survives a crash");
+    let preserved = vault.with_file_name("khemnora.db.pre-restore-crash");
+    std::fs::copy(&vault, &preserved).unwrap();
+    std::fs::remove_file(&vault).unwrap();
+    let _ = std::fs::remove_file(vault.with_file_name("khemnora.db-wal"));
+    let _ = std::fs::remove_file(vault.with_file_name("khemnora.db-shm"));
+
+    let error = Store::open(&vault)
+        .err()
+        .expect("missing database after a restore must be refused");
+    assert!(error.to_string().contains("interrupted restore"), "{error}");
+    assert!(
+        preserved.exists(),
+        "the preserved vault must never be deleted"
+    );
+    assert!(!vault.exists(), "no empty vault may be created");
+}
+
+#[test]
+fn open_refuses_to_create_a_vault_over_a_restore_journal() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("journal").join("khemnora.db");
+    std::fs::create_dir_all(vault.parent().unwrap()).unwrap();
+    let preserved = vault.with_file_name("khemnora.db.pre-restore-journal");
+    let journal = vault.with_file_name("khemnora.db.restore-journal.json");
+    std::fs::write(
+        &journal,
+        serde_json::json!({
+            "schema": 1,
+            "source": "backup.db",
+            "preserved": preserved.display().to_string(),
+            "started_at": "2026-01-01T00:00:00Z",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let error = Store::open(&vault)
+        .err()
+        .expect("journal without a database must be refused");
+    assert!(error.to_string().contains("interrupted restore"), "{error}");
+    assert!(
+        error.to_string().contains(&preserved.display().to_string()),
+        "{error}"
+    );
+    assert!(!vault.exists());
+}
+
+#[test]
+fn failed_restore_puts_the_vault_back_and_clears_the_journal() {
+    let dir = TempDir::new().expect("tempdir");
+    let (target, memory_id) = vault_with_memory(&dir, "target", "must survive");
+    let broken = dir.path().join("broken").join("khemnora.db");
+    std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    {
+        let conn = Connection::open(&broken).unwrap();
+        conn.execute_batch(MIGRATION_0001).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                 version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+             INSERT INTO schema_migrations VALUES (1, 'initial_schema', '2025-01-01T00:00:00Z');
+             INSERT INTO schema_migrations VALUES (3, 'search_index', '2025-01-01T00:00:00Z');",
+        )
+        .unwrap();
+    }
+
+    let error = backup::restore_database(&target, &broken).expect_err("gap must abort");
+    assert!(error.to_string().contains("put back"), "{error}");
+    let store = Store::open(&target).expect("vault still opens");
+    assert!(store.get_memory(&memory_id).unwrap().is_some());
+    assert!(!target
+        .with_file_name("khemnora.db.restore-journal.json")
+        .exists());
+}
+
+#[test]
+fn repeated_restore_keeps_every_preserved_vault() {
+    let dir = TempDir::new().expect("tempdir");
+    let (target, _) = vault_with_memory(&dir, "target", "first");
+    let (source, source_memory) = vault_with_memory(&dir, "source", "second");
+    let backup_path = dir.path().join("source-backup.db");
+    Store::open(&source)
+        .unwrap()
+        .backup(&backup_path)
+        .expect("backup");
+
+    backup::restore_database(&target, &backup_path).expect("first restore");
+    backup::restore_database(&target, &backup_path).expect("second restore");
+
+    let store = Store::open(&target).unwrap();
+    assert!(store.get_memory(&source_memory).unwrap().is_some());
+    let preserved = backup::preserved_vaults(&target);
+    assert!(preserved.len() >= 2, "preserved vaults: {preserved:?}");
+    assert!(!target
+        .with_file_name("khemnora.db.restore-journal.json")
+        .exists());
 }
 
 #[test]

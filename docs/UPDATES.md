@@ -75,6 +75,10 @@ honest limit of an application-side fix.
   path, refuses a package whose download URL is outside the same HTTPS release
   channel, refuses a target that is not newer than the running version, and
   refuses a second concurrent installation. These checks were added in 0.4.20.
+- The release trust gate rejects artifact URLs and names with path traversal,
+  backslashes, drive prefixes, query/fragment suffixes, control characters or
+  encoded separators/nulls. A local updater artifact must resolve inside the
+  artifact directory; symlinks are refused. These checks were added in 0.5.0.
 - The user must consent: the app never installs or restarts on its own.
 
 If the private key or its password is lost, no further updates can be signed

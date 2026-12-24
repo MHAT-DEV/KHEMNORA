@@ -22,8 +22,13 @@ pub const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/MHAT-DEV/KHEMNORA/
 /// proves the bytes, but a manifest must not be able to point users at an
 /// unrelated mirror.
 pub fn allowed_artifact_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
     url.starts_with(RELEASE_DOWNLOAD_PREFIX)
         && !url.contains(char::is_whitespace)
+        && !url.contains('\\')
+        && !lower.contains("%2f")
+        && !lower.contains("%5c")
+        && !lower.contains("%00")
         && !url.split('/').any(|segment| matches!(segment, "." | ".."))
 }
 
@@ -120,7 +125,57 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn file_name(url: &str) -> Option<&str> {
-    url.rsplit('/').next().filter(|name| !name.is_empty())
+    let name = url.rsplit('/').next().filter(|name| !name.is_empty())?;
+    if matches!(name, "." | "..") {
+        return None;
+    }
+    // On Windows a backslash is a path separator even though URLs use '/'.
+    // Reject anything that could escape the artifact directory once joined.
+    let lower = name.to_ascii_lowercase();
+    if name
+        .chars()
+        .any(|c| c == '\\' || c == ':' || c == '?' || c == '#' || c.is_control())
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%00")
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Resolve an artifact inside `dir` and refuse symlinks or junctions that
+/// would make it read a file outside the directory.
+fn artifact_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = dir.join(name);
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|error| format!("cannot read updater artifact {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "updater artifact {} is a symlink; refusing to follow it",
+            path.display()
+        ));
+    }
+    let dir = std::fs::canonicalize(dir).map_err(|error| {
+        format!(
+            "cannot resolve artifact directory {}: {error}",
+            dir.display()
+        )
+    })?;
+    let resolved = std::fs::canonicalize(&path).map_err(|error| {
+        format!(
+            "cannot resolve updater artifact {}: {error}",
+            path.display()
+        )
+    })?;
+    if !resolved.starts_with(&dir) {
+        return Err(format!(
+            "updater artifact {} resolves outside {}",
+            path.display(),
+            dir.display()
+        ));
+    }
+    Ok(path)
 }
 
 /// Verify a Tauri `latest.json` manifest and every referenced local artifact.
@@ -179,9 +234,10 @@ pub fn verify_manifest(
             .get("signature")
             .and_then(Value::as_str)
             .ok_or_else(|| format!("platform {platform} is unsigned"))?;
-        let name =
-            file_name(url).ok_or_else(|| format!("platform {platform} url has no file name"))?;
-        let path = artifact_dir.join(name);
+        let name = file_name(url)
+            .ok_or_else(|| format!("platform {platform} url has an unsafe file name"))?;
+        let path = artifact_path(artifact_dir, name)
+            .map_err(|error| format!("platform {platform}: {error}"))?;
         let bytes = std::fs::read(&path)
             .map_err(|error| format!("cannot read updater artifact {}: {error}", path.display()))?;
         verify_artifact(public_key, &bytes, signature)?;
@@ -233,4 +289,75 @@ pub fn parse_checksums(text: &str) -> BTreeMap<String, String> {
             Some((name.to_string(), digest.to_string()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_urls_cannot_smuggle_path_separators() {
+        let base = "https://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.4.20/";
+        assert!(allowed_artifact_url(&format!(
+            "{base}KHEMNORA_0.4.20_x64-setup.exe"
+        )));
+        assert!(!allowed_artifact_url(&format!("{base}..\\evil.exe")));
+        assert!(!allowed_artifact_url(&format!("{base}..%2fevil.exe")));
+        assert!(!allowed_artifact_url(&format!("{base}..%5cevil.exe")));
+        assert!(!allowed_artifact_url(&format!("{base}bad%00name.exe")));
+        assert!(!allowed_artifact_url(
+            "https://github.com/other/KHEMNORA/releases/download/v0.4.20/a.exe"
+        ));
+        assert!(!allowed_artifact_url(
+            "http://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.4.20/a.exe"
+        ));
+    }
+
+    #[test]
+    fn file_names_must_be_plain_names() {
+        assert_eq!(
+            file_name("https://github.com/MHAT-DEV/KHEMNORA/releases/download/v0.4.20/a.msi"),
+            Some("a.msi")
+        );
+        assert_eq!(file_name("https://example.invalid/a/.."), None);
+        assert_eq!(file_name("https://example.invalid/a/..\\evil.msi"), None);
+        assert_eq!(file_name("https://example.invalid/a/C:evil.msi"), None);
+        assert_eq!(
+            file_name("https://example.invalid/a/a.msi?download=1"),
+            None
+        );
+        assert_eq!(file_name("https://example.invalid/a/a%2Fb.msi"), None);
+    }
+
+    #[test]
+    fn artifact_path_stays_inside_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = dir.path().join("artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        std::fs::write(artifacts.join("update.msi"), b"signed bytes").unwrap();
+        assert_eq!(
+            artifact_path(&artifacts, "update.msi").unwrap(),
+            artifacts.join("update.msi")
+        );
+    }
+
+    #[test]
+    fn artifact_path_refuses_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = dir.path().join("artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let outside = dir.path().join("outside.msi");
+        std::fs::write(&outside, b"outside").unwrap();
+        let link = artifacts.join("update.msi");
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        if !created {
+            // Creating symlinks can require a privilege; nothing to prove.
+            return;
+        }
+        let error = artifact_path(&artifacts, "update.msi").unwrap_err();
+        assert!(error.contains("symlink"), "{error}");
+    }
 }

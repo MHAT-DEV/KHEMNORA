@@ -287,6 +287,25 @@ fn recovery_status_verify_and_restore() {
         )),
         "{text}"
     );
+    let report = json(&status);
+    assert_eq!(
+        report["app_version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(
+        report["supported_schema_version"].as_i64(),
+        Some(khemnora_core::migrations::latest_version())
+    );
+    assert_eq!(report["database_is_newer"].as_bool(), Some(false));
+    assert_eq!(report["rollback"]["automatic"].as_bool(), Some(false));
+    assert_eq!(
+        report["rollback"]["policy"].as_str(),
+        Some("manual-verified-restore")
+    );
+    assert_eq!(report["restore"]["interrupted"].as_bool(), Some(false));
+    assert!(report["pre_migration_backups"]
+        .as_array()
+        .is_some_and(Vec::is_empty));
 
     let verify = run(
         &vault,
@@ -310,6 +329,26 @@ fn recovery_status_verify_and_restore() {
         stdout(&restored)
     );
 
+    let after = run(&vault, &["--json", "recovery", "status"]);
+    assert!(after.status.success(), "{}", stderr(&after));
+    let after_report = json(&after);
+    assert_eq!(
+        after_report["restore"]["interrupted"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        after_report["restore"]["journal_present"].as_bool(),
+        Some(false)
+    );
+    assert!(after_report["restore"]["preserved"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
+    assert!(after_report["preserved"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("khemnora.db.pre-restore-")))));
+
     let list = run(&vault, &["mem", "list"]);
     let text = stdout(&list);
     assert!(text.contains("kept in recovery"), "{text}");
@@ -327,6 +366,56 @@ fn recovery_status_verify_and_restore() {
     assert!(diagnose.status.success(), "{}", stderr(&diagnose));
     let report = std::fs::read_to_string(dir.path().join("diagnostics.json")).expect("report");
     assert!(report.contains("\"integrity_ok\": true"), "{report}");
+}
+
+#[test]
+fn recovery_status_reports_an_interrupted_restore() {
+    let _guard = vault_lock();
+    let dir = TempDir::new().expect("tempdir");
+    let vault = dir.path().join("vault");
+    init_vault(&vault);
+    let database = vault.join("khemnora.db");
+    assert!(database.is_file());
+    let preserved = vault.join("khemnora.db.pre-restore-interrupted-test");
+    std::fs::rename(&database, &preserved).expect("preserve vault");
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = database.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let _ = std::fs::remove_file(Path::new(&sidecar));
+    }
+    let journal = vault.join("khemnora.db.restore-journal.json");
+    std::fs::write(
+        &journal,
+        serde_json::json!({
+            "schema": 1,
+            "source": dir.path().join("backup.db").display().to_string(),
+            "preserved": preserved.display().to_string(),
+            "started_at": "2026-01-01T00:00:00Z",
+        })
+        .to_string(),
+    )
+    .expect("write journal");
+
+    let status = run(&vault, &["--json", "recovery", "status"]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let report = json(&status);
+    assert_eq!(report["initialized"].as_bool(), Some(false));
+    assert_eq!(report["restore"]["interrupted"].as_bool(), Some(true));
+    assert_eq!(report["restore"]["journal_present"].as_bool(), Some(true));
+    let preserved_text = preserved.display().to_string();
+    assert_eq!(
+        report["restore"]["journal"]["preserved"].as_str(),
+        Some(preserved_text.as_str())
+    );
+    assert!(report["preserved"].as_array().is_some_and(|items| items
+        .iter()
+        .any(|item| item["name"]
+            .as_str()
+            .is_some_and(|name| name == "khemnora.db.pre-restore-interrupted-test"))));
+    assert!(
+        !database.exists(),
+        "read-only status must not create an empty vault"
+    );
 }
 
 #[test]
