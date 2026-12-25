@@ -260,3 +260,8 @@ hashing-only build for constrained platforms.
 - nomic-embed-text-v1.5 weights: Apache-2.0.
 - multilingual-e5-small weights: MIT.
 - KHEMNORA: MIT.
+
+## Knowledge Engine provider layer (v0.5.1 development)
+
+The read-only Knowledge Engine has its own pluggable provider boundary and
+compatibility metadata; see [`KNOWLEDGE_EMBEDDINGS.md`](KNOWLEDGE_EMBEDDINGS.md).

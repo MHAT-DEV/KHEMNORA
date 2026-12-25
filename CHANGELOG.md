@@ -4,6 +4,35 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
+## [Unreleased]
+
+### Added (v0.5.1 development)
+
+- Tree-sitter AST code intelligence for Rust, TypeScript/TSX, JavaScript/JSX
+  and Python with symbols, line/column ranges, syntax-level parents, imports,
+  references, per-file parser provenance and bounded extraction. Lexical
+  extraction remains the explicit fallback for unsupported languages and
+  parser failures. Extraction/snapshot schema bumped to version 2; rebuild
+  existing sources after upgrading.
+- Pluggable local embedding provider architecture: explicit hashed fallback,
+  opt-in lazy local GGUF provider behind the existing `neural` feature, and a
+  deterministic `mock_learned` test provider. Provider identity, dimensions,
+  tokenizer, limits and fallback reason are stored in snapshot metadata and
+  exposed in engine status; incompatible vectors are rejected until rebuild.
+- Process-wide bounded shared query cache with root scope, snapshot generation,
+  provider identity and normalized query in the key, LRU eviction, invalidation
+  and hit/miss/eviction/scope diagnostics.
+- Retrieval-quality evaluation framework with curated dataset, Precision@k,
+  Recall@k, MRR, NDCG@k, exact-symbol accuracy, provenance accuracy, duplicate
+  rate, source coverage, negative accuracy and latency reporting.
+- Scale and resilience tests covering 240+ file synthetic repositories,
+  incremental updates, concurrent queries, corrupted snapshot recovery,
+  interrupted staging cleanup and missing Git sources.
+- Desktop Knowledge Engine status surfaces for extraction strategy/parsers,
+  embedding provider/fallback/limits, shared cache metrics, source parser
+  coverage and symbol/reference/import provenance, with English and Thai
+  strings. Documentation for AST, embeddings, cache and retrieval evaluation.
+
 ## [0.5.0] - 2026-12-25
 
 KHEMNORA v0.5.0 Pre-release: read-only Git Knowledge Engine, Knowledge Packs

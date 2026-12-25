@@ -4,28 +4,32 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::embedding::{cosine_similarity, decode_vector, Embedder, HashingEmbedder};
+use crate::embedding::{cosine_similarity, decode_vector};
 use crate::error::{KhemnoraError, Result};
-use crate::knowledge_engine::storage::{check_active_snapshot_identity, open_snapshot_read_only};
+use crate::knowledge_engine::embedding_provider::KnowledgeEmbeddingProvider;
+use crate::knowledge_engine::storage::{
+    check_active_snapshot_identity, meta_value, open_snapshot_read_only,
+};
 use crate::knowledge_engine::types::{
-    DesignToken, DocumentView, KnowledgeCategory, KnowledgeHit, KnowledgeSearchMode,
-    KnowledgeSearchQuery, KnowledgeSearchResult, Provenance, SnapshotSummary, SourceManifest,
-    SymbolMatch,
+    CacheStatus, CodeImport, CodeReference, DesignToken, DocumentView, KnowledgeCategory,
+    KnowledgeHit, KnowledgeSearchMode, KnowledgeSearchQuery, KnowledgeSearchResult, Provenance,
+    SnapshotSummary, SourceManifest, SymbolMatch,
 };
 
 const RRF_K: f64 = 60.0;
-const CACHE_LIMIT: usize = 64;
+const CACHE_LIMIT: usize = 256;
 const CANDIDATE_POOL_MIN: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedSearch {
+    scope: String,
     snapshot_token: String,
     result: KnowledgeSearchResult,
     stamp: u64,
@@ -37,12 +41,22 @@ pub(crate) struct QueryCache {
     stamp: u64,
     pub hits: u64,
     pub misses: u64,
+    pub evictions: u64,
+    pub limit: usize,
 }
 
 impl QueryCache {
-    fn get(&mut self, key: &str, snapshot_token: &str) -> Option<KnowledgeSearchResult> {
-        let entry = self.entries.get_mut(key)?;
-        if entry.snapshot_token != snapshot_token {
+    fn get(
+        &mut self,
+        key: &str,
+        scope: &str,
+        snapshot_token: &str,
+    ) -> Option<KnowledgeSearchResult> {
+        let Some(entry) = self.entries.get_mut(key) else {
+            self.misses += 1;
+            return None;
+        };
+        if entry.scope != scope || entry.snapshot_token != snapshot_token {
             self.entries.remove(key);
             self.misses += 1;
             return None;
@@ -55,20 +69,33 @@ impl QueryCache {
         Some(result)
     }
 
-    fn insert(&mut self, key: String, snapshot_token: String, result: KnowledgeSearchResult) {
+    fn insert(
+        &mut self,
+        key: String,
+        scope: String,
+        snapshot_token: String,
+        result: KnowledgeSearchResult,
+    ) {
         self.stamp += 1;
-        // Stale generations are never useful again.
+        // Stale generations for this engine scope are never useful again.
+        // Entries belonging to other roots remain valid in the shared cache.
         self.entries
-            .retain(|_, entry| entry.snapshot_token == snapshot_token);
+            .retain(|_, entry| entry.scope != scope || entry.snapshot_token == snapshot_token);
         self.entries.insert(
             key,
             CachedSearch {
+                scope,
                 snapshot_token,
                 result,
                 stamp: self.stamp,
             },
         );
-        while self.entries.len() > CACHE_LIMIT {
+        let limit = if self.limit == 0 {
+            CACHE_LIMIT
+        } else {
+            self.limit
+        };
+        while self.entries.len() > limit {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -78,16 +105,68 @@ impl QueryCache {
                 break;
             };
             self.entries.remove(&oldest);
+            self.evictions += 1;
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+    pub(crate) fn clear_scope(&mut self, scope: &str) {
+        self.entries.retain(|_, entry| entry.scope != scope);
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+    pub(crate) fn status(&self) -> CacheStatus {
+        let mut scopes: Vec<&str> = self
+            .entries
+            .values()
+            .map(|entry| entry.scope.as_str())
+            .collect();
+        scopes.sort_unstable();
+        scopes.dedup();
+        CacheStatus {
+            entries: self.entries.len(),
+            limit: if self.limit == 0 {
+                CACHE_LIMIT
+            } else {
+                self.limit
+            },
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+            shared: true,
+            scopes: scopes.len(),
+        }
     }
+}
+
+/// Process-wide bounded shared query cache. Cache keys include the engine
+/// root scope, active snapshot token, embedding provider identity, normalized
+/// query and retrieval parameters; entries from different roots never collide.
+pub(crate) fn shared_cache() -> &'static Mutex<QueryCache> {
+    static SHARED_CACHE: OnceLock<Mutex<QueryCache>> = OnceLock::new();
+    SHARED_CACHE.get_or_init(|| {
+        Mutex::new(QueryCache {
+            entries: HashMap::new(),
+            stamp: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            limit: CACHE_LIMIT,
+        })
+    })
+}
+
+pub(crate) fn cache_scope(root: &Path) -> String {
+    let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(b"knowledge-cache-scope-v1\0");
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub(crate) fn cache_status() -> CacheStatus {
+    shared_cache()
+        .lock()
+        .map(|cache| cache.status())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone)]
@@ -207,16 +286,54 @@ fn category_param(query: &KnowledgeSearchQuery) -> Option<&'static str> {
 
 fn read_symbols(conn: &rusqlite::Connection, doc_id: i64) -> Result<Vec<SymbolMatch>> {
     let mut stmt = conn.prepare(
-        "SELECT name, kind, signature, line, exported FROM symbols
-         WHERE document_id = ?1 ORDER BY line, id",
+        "SELECT name, kind, signature, line, exported, end_line, start_column, end_column, parent, parser, extraction
+         FROM symbols WHERE document_id = ?1 ORDER BY line, id",
     )?;
     let rows = stmt.query_map([doc_id], |row| {
+        let line = row.get::<_, i64>(3)?.max(1) as u32;
         Ok(SymbolMatch {
             name: row.get(0)?,
             kind: row.get(1)?,
             signature: row.get(2)?,
-            line: row.get::<_, i64>(3)?.max(1) as u32,
+            line,
             exported: row.get::<_, i64>(4)? != 0,
+            end_line: row.get::<_, i64>(5)?.max(line as i64) as u32,
+            start_column: row.get::<_, i64>(6)?.max(0) as u32,
+            end_column: row.get::<_, i64>(7)?.max(0) as u32,
+            parent: row.get(8)?,
+            parser: row.get(9)?,
+            extraction: row.get(10)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn read_references(conn: &rusqlite::Connection, doc_id: i64) -> Result<Vec<CodeReference>> {
+    let mut stmt = conn.prepare(
+        "SELECT name, kind, line, column FROM code_references
+         WHERE document_id = ?1 ORDER BY line, column, id",
+    )?;
+    let rows = stmt.query_map([doc_id], |row| {
+        Ok(CodeReference {
+            name: row.get(0)?,
+            kind: row.get(1)?,
+            line: row.get::<_, i64>(2)?.max(1) as u32,
+            column: row.get::<_, i64>(3)?.max(0) as u32,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn read_imports(conn: &rusqlite::Connection, doc_id: i64) -> Result<Vec<CodeImport>> {
+    let mut stmt = conn.prepare(
+        "SELECT module, kind, line FROM code_imports
+         WHERE document_id = ?1 ORDER BY line, id",
+    )?;
+    let rows = stmt.query_map([doc_id], |row| {
+        Ok(CodeImport {
+            module: row.get(0)?,
+            kind: row.get(1)?,
+            line: row.get::<_, i64>(2)?.max(1) as u32,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -306,7 +423,8 @@ fn load_exact(
     };
     let sql = format!(
         "SELECT d.id, d.path, d.language, d.format, d.category, d.title, d.content, d.line_count,
-                d.license, d.provenance_json, s.name, s.kind, s.signature, s.line, s.exported
+                d.license, d.provenance_json, s.name, s.kind, s.signature, s.line, s.exported,
+                s.end_line, s.start_column, s.end_column, s.parent, s.parser, s.extraction
          FROM symbols s
          JOIN documents d ON d.id = s.document_id
          WHERE s.name = ?1 COLLATE NOCASE {}
@@ -318,14 +436,21 @@ fn load_exact(
     let category = category_param(query);
     let language = query.language.as_deref();
     let rows = stmt.query_map(params![symbol, category, language, pool as i64], |row| {
+        let line = row.get::<_, i64>(13)?.max(1) as u32;
         Ok((
             DocRow::from_row(active, row, 0)?,
             SymbolMatch {
                 name: row.get(10)?,
                 kind: row.get(11)?,
                 signature: row.get(12)?,
-                line: row.get::<_, i64>(13)?.max(1) as u32,
+                line,
                 exported: row.get::<_, i64>(14)? != 0,
+                end_line: row.get::<_, i64>(15)?.max(line as i64) as u32,
+                start_column: row.get::<_, i64>(16)?.max(0) as u32,
+                end_column: row.get::<_, i64>(17)?.max(0) as u32,
+                parent: row.get(18)?,
+                parser: row.get(19)?,
+                extraction: row.get(20)?,
             },
         ))
     })?;
@@ -366,6 +491,7 @@ fn load_semantic(
     pool: usize,
     candidates: &mut HashMap<(usize, String), Candidate>,
     source_index: usize,
+    provider: &KnowledgeEmbeddingProvider,
 ) -> Result<()> {
     let Some(text) = query
         .text
@@ -374,8 +500,7 @@ fn load_semantic(
     else {
         return Ok(());
     };
-    let embedder = HashingEmbedder::new(256);
-    let query_vector = embedder.embed_query(text);
+    let query_vector = provider.embed_query(text);
     let sql = format!(
         "SELECT d.id, d.path, d.language, d.format, d.category, d.title, d.content, d.line_count,
                 d.license, d.provenance_json, c.start_line, c.end_line, c.content, c.vector
@@ -571,9 +696,13 @@ pub(crate) fn execute_search(
     root: &Path,
     manifests: Vec<SourceManifest>,
     raw_query: &KnowledgeSearchQuery,
-    cache: &Arc<Mutex<QueryCache>>,
+    provider: &KnowledgeEmbeddingProvider,
 ) -> Result<KnowledgeSearchResult> {
     let started = Instant::now();
+    let provider_info = provider.ensure_ready();
+    let provider_key = provider_info.compatibility_key();
+    let cache = shared_cache();
+    let scope = cache_scope(root);
     let query = raw_query.normalized();
     let text = query
         .text
@@ -595,6 +724,21 @@ pub(crate) fn execute_search(
     normalized_query.exact_symbol = symbol.map(|value| value.to_string());
 
     let active = collect_active(root, manifests, &normalized_query)?;
+    let lexical = normalized_query.mode != KnowledgeSearchMode::Semantic;
+    let semantic = normalized_query.mode != KnowledgeSearchMode::Lexical;
+    if semantic {
+        for (source, conn) in &active {
+            let compatibility = meta_value(conn, "embedding_compatibility")?;
+            if compatibility.as_deref() != Some(provider_key.as_str()) {
+                return Err(KhemnoraError::Invalid(format!(
+                    "knowledge snapshot for `{}` has embedding identity `{}` but the active provider is `{}`; rebuild the source before semantic search",
+                    source.manifest.source_id,
+                    compatibility.unwrap_or_else(|| "unknown".to_string()),
+                    provider_key
+                )));
+            }
+        }
+    }
     let snapshot_token = active
         .iter()
         .map(|(source, _)| source.snapshot_token.as_str())
@@ -602,22 +746,24 @@ pub(crate) fn execute_search(
         .join("|");
     let query_json = serde_json::to_vec(&normalized_query)?;
     let mut key_hasher = Sha256::new();
-    key_hasher.update(b"knowledge-search-cache-v1\0");
+    key_hasher.update(b"knowledge-search-cache-v2\0");
+    key_hasher.update(scope.as_bytes());
+    key_hasher.update(b"\0");
     key_hasher.update(snapshot_token.as_bytes());
+    key_hasher.update(b"\0");
+    key_hasher.update(provider_key.as_bytes());
     key_hasher.update(b"\0");
     key_hasher.update(&query_json);
     let cache_key = hex::encode(key_hasher.finalize());
 
     if let Ok(mut guard) = cache.lock() {
-        if let Some(hit) = guard.get(&cache_key, &snapshot_token) {
+        if let Some(hit) = guard.get(&cache_key, &scope, &snapshot_token) {
             return Ok(hit);
         }
     }
 
     let pool = (normalized_query.limit.max(1) * 10).clamp(CANDIDATE_POOL_MIN, 500);
     let mut candidates: HashMap<(usize, String), Candidate> = HashMap::new();
-    let lexical = normalized_query.mode != KnowledgeSearchMode::Semantic;
-    let semantic = normalized_query.mode != KnowledgeSearchMode::Lexical;
     for (source_index, (source, conn)) in active.iter().enumerate() {
         if lexical && text.is_some() {
             load_lexical(
@@ -647,6 +793,7 @@ pub(crate) fn execute_search(
                 pool,
                 &mut candidates,
                 source_index,
+                provider,
             )?;
         }
     }
@@ -777,7 +924,7 @@ pub(crate) fn execute_search(
         read_only: true,
     };
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(cache_key, snapshot_token, result.clone());
+        guard.insert(cache_key, scope, snapshot_token, result.clone());
     }
     let _ = started;
     Ok(result)
@@ -832,6 +979,8 @@ pub(crate) fn read_document(
         Err(error) => return Err(error.into()),
     };
     let symbols = read_symbols(&conn, doc.doc_id)?;
+    let references = read_references(&conn, doc.doc_id)?;
+    let imports = read_imports(&conn, doc.doc_id)?;
     let design_tokens = read_design_tokens(&conn, doc.doc_id)?;
     let mut provenance = doc.provenance;
     provenance.generation = summary.generation;
@@ -844,6 +993,8 @@ pub(crate) fn read_document(
         content: doc.content,
         line_count: doc.line_count,
         symbols,
+        references,
+        imports,
         design_tokens,
         read_only: true,
         untrusted_content: true,
@@ -865,5 +1016,112 @@ pub(crate) fn probe_read_only(path: &Path) -> Result<bool> {
                 || text.contains("read-only")
                 || text.contains("attempt to write"))
         }
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::knowledge_engine::types::{KnowledgeCategory, KnowledgeHit, Provenance};
+
+    fn result_for(path: &str) -> KnowledgeSearchResult {
+        KnowledgeSearchResult {
+            hits: vec![KnowledgeHit {
+                provenance: Provenance {
+                    source_id: "src_test".to_string(),
+                    source_name: "test".to_string(),
+                    origin: "local".to_string(),
+                    revision: "abc".to_string(),
+                    generation: 1,
+                    path: path.to_string(),
+                    content_hash: "hash".to_string(),
+                    license: None,
+                    index_revision: "src_test:1".to_string(),
+                    trust: "external_untrusted".to_string(),
+                },
+                language: "rust".to_string(),
+                category: KnowledgeCategory::Code,
+                title: path.to_string(),
+                snippet: String::new(),
+                line_start: 1,
+                line_end: 1,
+                score: 1.0,
+                fused_score: 1.0,
+                bm25_rank: None,
+                vector_similarity: None,
+                exact_symbol: None,
+                channels: Vec::new(),
+                symbols: Vec::new(),
+                design_tokens: Vec::new(),
+                read_only: true,
+                untrusted_content: true,
+            }],
+            candidate_count: 1,
+            sources_searched: 1,
+            cache_hit: false,
+            cache_key: String::new(),
+            index_revision: "src_test:1".to_string(),
+            read_only: true,
+        }
+    }
+
+    #[test]
+    fn cache_is_bounded_evicts_lru_and_isolates_scopes() {
+        let mut cache = QueryCache {
+            limit: 2,
+            ..QueryCache::default()
+        };
+        cache.insert(
+            "a".into(),
+            "scope-a".into(),
+            "token-1".into(),
+            result_for("a"),
+        );
+        cache.insert(
+            "b".into(),
+            "scope-a".into(),
+            "token-1".into(),
+            result_for("b"),
+        );
+        // Touch "a" so "b" becomes the least recently used entry.
+        assert!(cache.get("a", "scope-a", "token-1").is_some());
+        cache.insert(
+            "c".into(),
+            "scope-b".into(),
+            "token-1".into(),
+            result_for("c"),
+        );
+        assert_eq!(cache.status().entries, 2);
+        assert_eq!(cache.status().evictions, 1);
+        assert!(cache.get("a", "scope-a", "token-1").is_some());
+        assert!(cache.get("b", "scope-a", "token-1").is_none());
+        assert!(cache.get("c", "scope-b", "token-1").is_some());
+        // Same key from another scope never returns the wrong result.
+        assert!(cache.get("c", "scope-a", "token-1").is_none());
+        assert_eq!(cache.status().scopes, 1);
+        assert_eq!(cache.status().hits, 3);
+        assert!(cache.status().misses >= 2);
+    }
+
+    #[test]
+    fn cache_invalidates_stale_generation_for_only_one_scope() {
+        let mut cache = QueryCache::default();
+        cache.insert(
+            "a".into(),
+            "scope-a".into(),
+            "token-1".into(),
+            result_for("a"),
+        );
+        cache.insert(
+            "b".into(),
+            "scope-b".into(),
+            "token-1".into(),
+            result_for("b"),
+        );
+        assert!(cache.get("a", "scope-a", "token-2").is_none());
+        assert!(cache.get("a", "scope-a", "token-1").is_none());
+        assert!(cache.get("b", "scope-b", "token-1").is_some());
+        cache.clear_scope("scope-a");
+        assert!(cache.get("b", "scope-b", "token-1").is_some());
     }
 }

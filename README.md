@@ -687,6 +687,13 @@ runtime checks remain unqualified where documented. See
 [`docs/releases/KHEMNORA_v0.5.0_PRERELEASE_REPORT.md`](docs/releases/KHEMNORA_v0.5.0_PRERELEASE_REPORT.md)
 and [`CHANGELOG.md`](CHANGELOG.md).
 
+0.5.1 development on `main` adds Tree-sitter AST code intelligence, pluggable
+local embedding providers with explicit hashed fallback, a bounded shared query
+cache and a reproducible retrieval-quality evaluation framework; no v0.5.1 tag
+or release has been created. See `docs/AST_CODE_INTELLIGENCE.md`,
+`docs/KNOWLEDGE_EMBEDDINGS.md`, `docs/KNOWLEDGE_CACHE.md` and
+`docs/RETRIEVAL_EVALUATION.md`.
+
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning
 regression guards, Thai query-window retrieval and bounded concurrency/stress

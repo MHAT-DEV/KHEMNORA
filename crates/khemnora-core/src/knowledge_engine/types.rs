@@ -9,9 +9,9 @@ use crate::error::{KhemnoraError, Result};
 /// Directory under the vault root that owns the read-only knowledge engine.
 pub const KNOWLEDGE_ENGINE_DIR: &str = "knowledge-engine";
 /// Schema version of each snapshot's read-only index database.
-pub const KNOWLEDGE_SCHEMA_VERSION: i64 = 1;
+pub const KNOWLEDGE_SCHEMA_VERSION: i64 = 2;
 /// Version of the extraction and metadata schema stored in snapshots.
-pub const EXTRACTION_SCHEMA_VERSION: u32 = 1;
+pub const EXTRACTION_SCHEMA_VERSION: u32 = 2;
 /// Maximum number of snapshots retained per source for rollback.
 pub const MAX_RETAINED_SNAPSHOTS: usize = 5;
 
@@ -186,7 +186,7 @@ pub struct Provenance {
     pub trust: String,
 }
 
-/// A symbol extracted lexically from source code or markup.
+/// A symbol extracted from source code or markup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolMatch {
     pub name: String,
@@ -194,6 +194,41 @@ pub struct SymbolMatch {
     pub signature: String,
     pub line: u32,
     pub exported: bool,
+    #[serde(default)]
+    pub end_line: u32,
+    /// Zero-based UTF-8 byte column from Tree-sitter.
+    #[serde(default)]
+    pub start_column: u32,
+    /// Zero-based UTF-8 byte column from Tree-sitter.
+    #[serde(default)]
+    pub end_column: u32,
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Parser that produced this symbol, for example `tree-sitter-rust` or
+    /// `lexical`.
+    #[serde(default)]
+    pub parser: String,
+    /// `ast`, `lexical` or `lexical_fallback`.
+    #[serde(default)]
+    pub extraction: String,
+}
+
+/// A syntax-level reference extracted from source code. This is not semantic
+/// type resolution or cross-file binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeReference {
+    pub name: String,
+    pub kind: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// An import or export statement extracted from source code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeImport {
+    pub module: String,
+    pub kind: String,
+    pub line: u32,
 }
 
 /// A design fact extracted from CSS, design tokens, markup or components.
@@ -250,6 +285,10 @@ pub struct DocumentView {
     pub content: String,
     pub line_count: u32,
     pub symbols: Vec<SymbolMatch>,
+    #[serde(default)]
+    pub references: Vec<CodeReference>,
+    #[serde(default)]
+    pub imports: Vec<CodeImport>,
     pub design_tokens: Vec<DesignToken>,
     pub read_only: bool,
     pub untrusted_content: bool,
@@ -285,6 +324,16 @@ pub struct SnapshotSummary {
     pub design_token_count: u64,
     pub size_bytes: u64,
     pub created_at: String,
+    #[serde(default)]
+    pub extraction_strategy: String,
+    #[serde(default)]
+    pub embedding_provider: String,
+    #[serde(default)]
+    pub embedding_model: String,
+    #[serde(default)]
+    pub embedding_dimensions: usize,
+    #[serde(default)]
+    pub embedding_learned: bool,
 }
 
 /// Snapshot pointer stored next to the immutable database.
@@ -312,6 +361,20 @@ pub struct IndexStats {
     pub design_token_count: usize,
     pub bytes_indexed: u64,
     pub incremental: bool,
+    #[serde(default)]
+    pub ast_files: usize,
+    #[serde(default)]
+    pub lexical_fallback_files: usize,
+    #[serde(default)]
+    pub parser_failures: usize,
+    #[serde(default)]
+    pub syntax_error_files: usize,
+    #[serde(default)]
+    pub reference_count: usize,
+    #[serde(default)]
+    pub import_count: usize,
+    #[serde(default)]
+    pub extraction_strategy: String,
 }
 
 /// Why a repository file was not indexed.
@@ -413,6 +476,18 @@ pub struct VerificationReport {
 }
 
 /// Engine-wide status.
+/// Shared query-cache diagnostics exposed by engine status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CacheStatus {
+    pub entries: usize,
+    pub limit: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub shared: bool,
+    pub scopes: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineStatus {
     pub root: String,
@@ -429,6 +504,17 @@ pub struct EngineStatus {
     pub design_token_count: u64,
     pub cache_entries: usize,
     pub active_snapshots: Vec<String>,
+    #[serde(default)]
+    pub extraction_strategy: String,
+    #[serde(default)]
+    pub parser_registry_version: String,
+    #[serde(default)]
+    pub supported_parsers: Vec<String>,
+    #[serde(default)]
+    pub embedding_provider:
+        Option<crate::knowledge_engine::embedding_provider::EmbeddingProviderInfo>,
+    #[serde(default)]
+    pub cache: CacheStatus,
 }
 
 /// Recovery summary.

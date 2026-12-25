@@ -783,3 +783,22 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   `docs/release-evidence/knowledge-engine-benchmark.json` are a synthetic
   local Windows x86_64 release-profile fixture (240 files), not a guarantee
   for arbitrary repositories or machines.
+
+## v0.5.1 development limitations
+
+- AST extraction is syntax-level only (no semantic type resolution or
+  cross-file symbol binding); parser registry coverage is Rust,
+  TypeScript/TSX, JavaScript/JSX and Python. Other languages and parser
+  failures use lexical fallback.
+- No local GGUF embedding model is installed in the test environment; the
+  local_model provider path is verified for configuration, missing-model
+  fallback and compile-time support, while real-model semantic quality is NOT
+  TESTED. Hashed vectors remain the explicit default fallback.
+- Retrieval evaluation uses one small synthetic curated dataset; metrics are
+  not a claim about arbitrary real repositories. The negative nonsense query
+  currently returns results (negative_accuracy = 0.0), recorded honestly.
+- The shared query cache is in-process only and bounded at 256 entries.
+- v0.5.0 snapshots (schema/extraction version 1) require a source rebuild for
+  the version 2 extraction schema; the primary vault schema remains v13.
+- Windows MSI/Authenticode/updater lifecycle and Linux VM tests remain blocked
+  or environment-dependent as recorded in the v0.5.0 pre-release report.

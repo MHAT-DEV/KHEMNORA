@@ -59,8 +59,8 @@ const status: KnowledgeEngineStatus = {
   root: "/tmp/vault/knowledge-engine",
   read_only_engine: true,
   read_only_enforced: true,
-  schema_version: 1,
-  extraction_schema_version: 1,
+  schema_version: 2,
+  extraction_schema_version: 2,
   source_count: 1,
   enabled_sources: 1,
   snapshot_count: 2,
@@ -68,8 +68,37 @@ const status: KnowledgeEngineStatus = {
   symbol_count: 30,
   chunk_count: 24,
   design_token_count: 4,
-  cache_entries: 0,
+  cache_entries: 2,
   active_snapshots: ["src_fixture:2"],
+  extraction_strategy: "tree-sitter-ast-with-lexical-fallback",
+  parser_registry_version: "tree-sitter-registry-v1",
+  supported_parsers: ["rust", "typescript", "javascript", "python"],
+  embedding_provider: {
+    provider: "hashed",
+    configured_provider: "hashed",
+    model_id: "khemnora-hash-v1-256",
+    model_version: "hashing-v1",
+    dimensions: 256,
+    tokenizer: "unicode-words+char-trigrams",
+    learned: false,
+    status: "fallback_active",
+    fallback_reason: null,
+    configured_model_path: null,
+    max_input_chars: 8000,
+    max_batch: 64,
+    max_concurrent_requests: 4,
+    query_prefix: "",
+    document_prefix: "",
+  },
+  cache: {
+    entries: 2,
+    limit: 256,
+    hits: 4,
+    misses: 7,
+    evictions: 0,
+    shared: true,
+    scopes: 1,
+  },
 };
 
 const sourceStatus: KnowledgeSourceStatus = {
@@ -91,7 +120,19 @@ const sourceStatus: KnowledgeSourceStatus = {
     active_generation: 2,
     previous_generation: 1,
     snapshots: [],
-    last_stats: null,
+    last_stats: {
+      files_scanned: 12,
+      indexed_files: 11,
+      skipped_files: 1,
+      incremental: true,
+      ast_files: 4,
+      lexical_fallback_files: 1,
+      parser_failures: 0,
+      syntax_error_files: 1,
+      reference_count: 9,
+      import_count: 3,
+      extraction_strategy: "tree-sitter-ast-with-lexical-fallback",
+    },
     skipped: [],
     pack,
   },
@@ -185,6 +226,10 @@ describe("KnowledgeEngine", () => {
     expect(screen.getAllByText("Integrity verified").length).toBeGreaterThan(0);
     expect(screen.getByText("Fixture Pack")).toBeInTheDocument();
     expect(screen.queryByText("No knowledge sources yet.")).not.toBeInTheDocument();
+    expect(screen.getByText("Hashed-vector fallback")).toBeInTheDocument();
+    expect(screen.getByText("Query cache")).toBeInTheDocument();
+    expect(screen.getByText("tree-sitter-ast-with-lexical-fallback")).toBeInTheDocument();
+    expect(screen.getByText(/AST files/)).toBeInTheDocument();
   });
 
   it("adds a source with trimmed fields and refreshes state", async () => {

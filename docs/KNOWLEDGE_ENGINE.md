@@ -28,7 +28,7 @@ knowledge-engine/
 Each snapshot directory contains:
 
 - `knowledge.db`: a small SQLite database with its own schema version (currently
-  `1`) and extraction schema version (`1`). It stores documents, symbols,
+  `2` in the v0.5.1 development line) and extraction schema version (`2`). It stores documents, symbols,
   design tokens, chunks, vectors and provenance. It is a separate format from
   the primary vault database.
 - `snapshot.json`: descriptor binding source id, generation, revision, schema
@@ -78,16 +78,19 @@ detected for metadata even when they have no supported source extension.
 
 ## Indexing and Knowledge Packs
 
-Indexing is lexical and deterministic:
+Indexing is deterministic and read-only:
 
 - Files are classified into `code`, `design`, `docs`, `config` or `other`.
 - Language support covers common source, style, markup, configuration, markup
   documentation and plain text files. A package-provided hint
   (`khemnora-pack.json` or `knowledge-pack.json`, size-limited) can set pack
   display metadata.
-- Symbols are extracted with language-specific lexical regular expressions
-  (functions, methods, classes, interfaces, types, headings and similar
-  declarations). This is not an AST or tree-sitter parser; see limitations.
+- In v0.5.1 development, Rust, TypeScript/TSX, JavaScript/JSX and Python use
+  Tree-sitter AST extraction with line/column ranges, parents, imports and
+  references (`docs/AST_CODE_INTELLIGENCE.md`). Unsupported languages and
+  parser failures fall back to the language-specific lexical rules; see
+  limitations. Snapshot metadata records the extraction strategy, parser
+  registry version and per-source AST/fallback counts.
 - Design tokens are extracted from CSS custom properties/media values and
   token-like JSON keys, plus design files/classes.
 - Documents are chunked with bounded line windows and hashed with SHA-256.
@@ -109,7 +112,10 @@ a separate marketplace or remote installer.
 Hybrid retrieval combines independent channels:
 
 1. FTS5 BM25 lexical search over document/chunk text.
-2. Dense vector similarity over hashed embeddings of query and chunks.
+2. Dense vector similarity over the configured embedding provider. The
+   default is deterministic hashed embeddings explicitly reported as a
+   fallback; a lazy local GGUF provider is opt-in
+   (`docs/KNOWLEDGE_EMBEDDINGS.md`).
 3. Exact symbol-name lookup in the symbols table.
 4. Design-token lexical matching where applicable.
 
@@ -120,7 +126,11 @@ index revision and trust). Hints are read-only and marked
 `untrusted_content: true`.
 
 Each hit passes source/category/language filters and skips disabled sources.
-The result carries `read_only: true`. A generation-bound in-memory query cache
+The result carries `read_only: true`. In v0.5.1 development the in-memory query
+cache is shared across compatible engine instances in one process, bounded at
+256 entries with LRU eviction, keyed by root scope, snapshot token, embedding
+provider identity and normalized query, and invalidated on index generation
+changes (`docs/KNOWLEDGE_CACHE.md`).
 reuses repeated identical queries on the same `KnowledgeEngine` instance and is
 invalidated whenever the active snapshot changes. CLI/MCP/Tauri commands build
 an engine per operation, so this cache benefits long-lived engine instances,
@@ -212,16 +222,19 @@ mean 1.59 ms, with read-only probe true and snapshot verification OK.
 
 ## Honest limitations
 
-- Symbol and design-token extraction is lexical regex-based, not AST or
-  tree-sitter based; it trades recall/precision for zero native parser
-  dependencies and deterministic behavior.
-- Semantic vectors use deterministic hashed embeddings, so semantic results are
-  similarity over hashed token features rather than a trained language model.
-  No multilingual semantic quality is claimed.
+- Symbol extraction uses Tree-sitter for Rust, TypeScript/TSX, JavaScript/JSX
+  and Python; other languages and parser failures use lexical fallback.
+  Relationships are syntax-level only, not semantic type resolution. The
+  v0.5.0 release used lexical regex extraction only.
+- Semantic vectors default to deterministic hashed embeddings explicitly
+  reported as fallback. A lazy local GGUF provider exists behind the
+  `KHEMNORA_KNOWLEDGE_EMBEDDING_*` configuration, but no real local model was
+  installed in the release environment, so learned semantic quality is not
+  tested. No multilingual semantic quality is claimed.
 - Images, binaries, secrets and unsupported extensions are intentionally not
   indexed. A repository that relies on those formats will be partially indexed.
-- The query cache is in-memory and per engine instance; it does not persist
-  across processes.
+- The shared query cache is in-process only; it does not persist across
+  processes. It is bounded and scoped per engine root.
 - The engine is designed for one desktop application process coordinating
   through advisory file locks; the lock prevents concurrent mutations within
   and across processes using the same lock file, but network filesystems with

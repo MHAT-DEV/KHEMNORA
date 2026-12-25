@@ -2245,6 +2245,25 @@ export interface KnowledgeSymbol {
   signature: string;
   line: number;
   exported: boolean;
+  end_line?: number;
+  start_column?: number;
+  end_column?: number;
+  parent?: string | null;
+  parser?: string;
+  extraction?: string;
+}
+
+export interface KnowledgeCodeReference {
+  name: string;
+  kind: string;
+  line: number;
+  column: number;
+}
+
+export interface KnowledgeCodeImport {
+  module: string;
+  kind: string;
+  line: number;
 }
 
 export interface KnowledgeDesignToken {
@@ -2292,6 +2311,8 @@ export interface KnowledgeDocumentView {
   content: string;
   line_count: number;
   symbols: KnowledgeSymbol[];
+  references?: KnowledgeCodeReference[];
+  imports?: KnowledgeCodeImport[];
   design_tokens: KnowledgeDesignToken[];
   read_only: boolean;
   untrusted_content: boolean;
@@ -2309,6 +2330,11 @@ export interface KnowledgeSnapshotSummary {
   design_token_count: number;
   size_bytes: number;
   created_at: string;
+  extraction_strategy?: string;
+  embedding_provider?: string;
+  embedding_model?: string;
+  embedding_dimensions?: number;
+  embedding_learned?: boolean;
 }
 
 export interface KnowledgePackMetadata {
@@ -2348,6 +2374,13 @@ export interface KnowledgeSourceManifest {
     indexed_files: number;
     skipped_files: number;
     incremental: boolean;
+    ast_files?: number;
+    lexical_fallback_files?: number;
+    parser_failures?: number;
+    syntax_error_files?: number;
+    reference_count?: number;
+    import_count?: number;
+    extraction_strategy?: string;
   } | null;
   skipped: { path: string; reason: string }[];
   pack: KnowledgePackMetadata;
@@ -2370,6 +2403,34 @@ export interface KnowledgeSourceStatus {
   detail: string;
 }
 
+export interface KnowledgeEmbeddingProviderStatus {
+  provider: string;
+  configured_provider: string;
+  model_id: string;
+  model_version: string;
+  dimensions: number;
+  tokenizer: string;
+  learned: boolean;
+  status: string;
+  fallback_reason: string | null;
+  configured_model_path: string | null;
+  max_input_chars: number;
+  max_batch: number;
+  max_concurrent_requests: number;
+  query_prefix: string;
+  document_prefix: string;
+}
+
+export interface KnowledgeCacheStatus {
+  entries: number;
+  limit: number;
+  hits: number;
+  misses: number;
+  evictions: number;
+  shared: boolean;
+  scopes: number;
+}
+
 export interface KnowledgeEngineStatus {
   root: string;
   read_only_engine: boolean;
@@ -2385,6 +2446,11 @@ export interface KnowledgeEngineStatus {
   design_token_count: number;
   cache_entries: number;
   active_snapshots: string[];
+  extraction_strategy?: string;
+  parser_registry_version?: string;
+  supported_parsers?: string[];
+  embedding_provider?: KnowledgeEmbeddingProviderStatus | null;
+  cache?: KnowledgeCacheStatus;
 }
 
 export interface KnowledgeVerification {

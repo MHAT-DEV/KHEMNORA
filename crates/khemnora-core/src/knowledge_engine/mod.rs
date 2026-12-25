@@ -5,7 +5,10 @@
 //! with SQLite read-only flags plus `PRAGMA query_only`. Repository scripts are
 //! never executed and repository text is always treated as untrusted data.
 
+pub mod ast;
 pub mod brain;
+pub mod embedding_provider;
+pub mod evaluation;
 pub mod git;
 pub mod indexer;
 pub mod search;
@@ -14,11 +17,13 @@ pub mod types;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::config::Config;
 use crate::error::{KhemnoraError, Result};
+use crate::knowledge_engine::embedding_provider::{
+    EmbeddingProviderConfig, EmbeddingProviderInfo, KnowledgeEmbeddingProvider,
+};
 use crate::knowledge_engine::git::{
     checkout_repository, clone_repository, default_remote_commit, fetch_repository, head_revision,
     resolve_commit, run_git, validate_origin, validate_reference, GitLimits,
@@ -26,7 +31,9 @@ use crate::knowledge_engine::git::{
 use crate::knowledge_engine::indexer::{
     build_snapshot, make_pack_metadata, BuildOutcome, IndexLimits,
 };
-use crate::knowledge_engine::search::{execute_search, probe_read_only, read_document, QueryCache};
+use crate::knowledge_engine::search::{
+    cache_scope, cache_status, execute_search, probe_read_only, read_document, shared_cache,
+};
 use crate::knowledge_engine::storage::{
     check_active_snapshot_identity, ensure_layout, list_manifests, manifest_path, read_manifest,
     remove_snapshot, sha256_file, snapshot_dir, source_id_for, source_workspace, verify_snapshot,
@@ -47,13 +54,16 @@ enum RefreshTarget {
     LocalHead,
 }
 
-/// Owns the knowledge engine storage root, limits and generation-bound cache.
+/// Owns the knowledge engine storage root, limits, extraction mode and
+/// embedding provider. Query results are cached in the process-wide bounded
+/// shared cache, keyed by root scope and index generation.
 #[derive(Debug, Clone)]
 pub struct KnowledgeEngine {
     root: PathBuf,
     limits: IndexLimits,
     git_timeout: Duration,
-    cache: Arc<Mutex<QueryCache>>,
+    provider: KnowledgeEmbeddingProvider,
+    ast_enabled: bool,
 }
 
 impl KnowledgeEngine {
@@ -63,19 +73,23 @@ impl KnowledgeEngine {
             root: root.into(),
             limits: IndexLimits::default(),
             git_timeout: Duration::from_secs(120),
-            cache: Arc::new(Mutex::new(QueryCache::default())),
+            provider: KnowledgeEmbeddingProvider::hashed(256),
+            ast_enabled: true,
         }
     }
 
-    /// Create an engine using the vault's conventional knowledge directory.
+    /// Create an engine using the vault's conventional knowledge directory and
+    /// the `KHEMNORA_KNOWLEDGE_EMBEDDING_*` environment configuration.
     pub fn for_config(config: &Config) -> Self {
-        Self::new(config.knowledge_dir())
+        Self::new(config.knowledge_dir()).with_embedding_config_from_env()
     }
 
-    /// Create an engine under a vault directory.
+    /// Create an engine under a vault directory using the environment provider
+    /// configuration.
     pub fn for_vault(vault_dir: impl Into<PathBuf>) -> Self {
         let vault_dir = vault_dir.into();
         Self::new(vault_dir.join(crate::knowledge_engine::types::KNOWLEDGE_ENGINE_DIR))
+            .with_embedding_config_from_env()
     }
 
     pub fn root(&self) -> &Path {
@@ -92,6 +106,31 @@ impl KnowledgeEngine {
         self
     }
 
+    /// Configure the embedding provider. Existing snapshots whose embedding
+    /// identity differs must be rebuilt before semantic search.
+    pub fn with_embedding_config(mut self, config: EmbeddingProviderConfig) -> Self {
+        self.provider = KnowledgeEmbeddingProvider::new(config);
+        self
+    }
+
+    /// Configure the embedding provider from `KHEMNORA_KNOWLEDGE_EMBEDDING_*`
+    /// environment variables.
+    pub fn with_embedding_config_from_env(self) -> Self {
+        self.with_embedding_config(EmbeddingProviderConfig::from_env())
+    }
+
+    /// Enable or disable Tree-sitter extraction. Disabling AST extraction is
+    /// intended for baseline evaluation and lexical fallback testing.
+    pub fn with_ast_extraction(mut self, enabled: bool) -> Self {
+        self.ast_enabled = enabled;
+        self
+    }
+
+    /// Current embedding provider status without forcing a lazy model load.
+    pub fn embedding_provider_info(&self) -> EmbeddingProviderInfo {
+        self.provider.info()
+    }
+
     fn git_limits(&self) -> GitLimits {
         GitLimits {
             timeout: self.git_timeout,
@@ -104,8 +143,8 @@ impl KnowledgeEngine {
     }
 
     fn clear_cache(&self) {
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.clear();
+        if let Ok(mut cache) = shared_cache().lock() {
+            cache.clear_scope(&cache_scope(&self.root));
         }
     }
 
@@ -267,6 +306,8 @@ impl KnowledgeEngine {
             generation,
             None,
             &self.limits,
+            &self.provider,
+            self.ast_enabled,
             false,
         );
         let outcome = match built {
@@ -552,6 +593,8 @@ impl KnowledgeEngine {
                 generation,
                 previous_generation,
                 &self.limits,
+                &self.provider,
+                self.ast_enabled,
                 !is_rebuild,
             )?;
             let mut candidate = manifest.clone();
@@ -740,7 +783,7 @@ impl KnowledgeEngine {
     pub fn search(&self, query: &KnowledgeSearchQuery) -> Result<KnowledgeSearchResult> {
         let _read = self.read_lock()?;
         let manifests = list_manifests(&self.root)?;
-        execute_search(&self.root, manifests, query, &self.cache)
+        execute_search(&self.root, manifests, query, &self.provider)
     }
 
     pub fn symbol(
@@ -783,6 +826,7 @@ impl KnowledgeEngine {
     pub fn status(&self) -> Result<EngineStatus> {
         let _read = self.read_lock()?;
         let manifests = list_manifests(&self.root)?;
+        let cache = cache_status();
         let mut status = EngineStatus {
             root: self.root.to_string_lossy().into_owned(),
             read_only_engine: true,
@@ -796,8 +840,21 @@ impl KnowledgeEngine {
             symbol_count: 0,
             chunk_count: 0,
             design_token_count: 0,
-            cache_entries: self.cache.lock().map(|cache| cache.len()).unwrap_or(0),
+            cache_entries: cache.entries,
             active_snapshots: Vec::new(),
+            extraction_strategy: if self.ast_enabled {
+                crate::knowledge_engine::indexer::EXTRACTION_STRATEGY_AST.to_string()
+            } else {
+                crate::knowledge_engine::indexer::EXTRACTION_STRATEGY_LEXICAL.to_string()
+            },
+            parser_registry_version: crate::knowledge_engine::ast::PARSER_REGISTRY_VERSION
+                .to_string(),
+            supported_parsers: crate::knowledge_engine::ast::supported_languages()
+                .iter()
+                .map(|language| language.to_string())
+                .collect(),
+            embedding_provider: Some(self.provider.info()),
+            cache,
         };
         for manifest in manifests {
             if manifest.enabled {

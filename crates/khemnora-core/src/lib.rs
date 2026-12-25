@@ -142,15 +142,28 @@ pub use knowledge::{
     NewKnowledgeRelation, ProposalStatus, RelationStatus, SourceReliability, TemporalRelation,
     TimeInterval,
 };
+pub use knowledge_engine::ast::{
+    supported_languages, AstExtraction, AstOutcome, ExtractedImport, ExtractedReference,
+    ExtractedSymbol, PARSER_REGISTRY_VERSION,
+};
 pub use knowledge_engine::brain::{
     promote_knowledge_hit, BrainEvidence, BrainRetrievalRequest, BrainRetrievalResult, EvidenceKind,
 };
+pub use knowledge_engine::embedding_provider::{
+    EmbeddingBackendInfo, EmbeddingProviderConfig, EmbeddingProviderInfo,
+    KnowledgeEmbeddingProvider,
+};
+pub use knowledge_engine::evaluation::{
+    compare_engines, evaluate_dataset, KnowledgeEvaluatedHit, KnowledgeEvaluationCase,
+    KnowledgeEvaluationCaseResult, KnowledgeEvaluationDataset, KnowledgeEvaluationReport,
+};
 pub use knowledge_engine::indexer::IndexLimits;
 pub use knowledge_engine::types::{
-    DocumentView, EngineStatus, IndexStats, KnowledgeCategory, KnowledgeHit, KnowledgePackView,
-    KnowledgeSearchMode, KnowledgeSearchQuery, KnowledgeSearchResult, PackMetadata, PackRequest,
-    PinRequest, Provenance, RecoverySummary, SnapshotSummary, SourceKind, SourceManifest,
-    SourceOperation, SourceRequest, SourceStatusView, SymbolMatch, VerificationReport,
+    CacheStatus, CodeImport, CodeReference, DocumentView, EngineStatus, IndexStats,
+    KnowledgeCategory, KnowledgeHit, KnowledgePackView, KnowledgeSearchMode, KnowledgeSearchQuery,
+    KnowledgeSearchResult, PackMetadata, PackRequest, PinRequest, Provenance, RecoverySummary,
+    SnapshotSummary, SourceKind, SourceManifest, SourceOperation, SourceRequest, SourceStatusView,
+    SymbolMatch, VerificationReport,
 };
 pub use knowledge_engine::KnowledgeEngine;
 pub use knowledge_integrity::{

@@ -9,16 +9,23 @@ use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
-use crate::embedding::{encode_vector, Embedder, HashingEmbedder};
+use crate::embedding::encode_vector;
 use crate::error::{KhemnoraError, Result};
+use crate::knowledge_engine::ast::{self, AstOutcome, PARSER_REGISTRY_VERSION};
+use crate::knowledge_engine::embedding_provider::KnowledgeEmbeddingProvider;
 use crate::knowledge_engine::storage::{
     create_staging_database, sha256_file, verify_snapshot, write_snapshot_descriptor,
 };
 use crate::knowledge_engine::types::{
-    DesignToken, IndexStats, KnowledgeCategory, PackMetadata, PackRequest, Provenance, SkippedFile,
-    SnapshotDescriptor, SnapshotSummary, SourceManifest, SymbolMatch, EXTRACTION_SCHEMA_VERSION,
-    KNOWLEDGE_SCHEMA_VERSION,
+    CodeImport, CodeReference, DesignToken, IndexStats, KnowledgeCategory, PackMetadata,
+    PackRequest, Provenance, SkippedFile, SnapshotDescriptor, SnapshotSummary, SourceManifest,
+    SymbolMatch, EXTRACTION_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION,
 };
+
+/// Explicit extraction strategy recorded in every snapshot.
+pub const EXTRACTION_STRATEGY_AST: &str = "tree-sitter-ast-with-lexical-fallback";
+/// Strategy used when the caller explicitly disables AST extraction.
+pub const EXTRACTION_STRATEGY_LEXICAL: &str = "lexical-only";
 
 /// Resource ceilings applied before a repository is allowed into an index.
 #[derive(Debug, Clone)]
@@ -458,11 +465,124 @@ fn read_pack_hint(root: &Path) -> Option<PackHint> {
     None
 }
 
+struct CodeExtraction {
+    symbols: Vec<SymbolMatch>,
+    references: Vec<CodeReference>,
+    imports: Vec<CodeImport>,
+    method: &'static str,
+    parser: String,
+    parser_failure: bool,
+    syntax_errors: bool,
+}
+
+fn extract_code_intelligence(
+    language: &str,
+    format: &str,
+    category: KnowledgeCategory,
+    content: &str,
+    extractors: &Extractors,
+    ast_enabled: bool,
+) -> CodeExtraction {
+    let code_like = matches!(
+        category,
+        KnowledgeCategory::Code | KnowledgeCategory::Config
+    );
+    if ast_enabled && code_like {
+        match ast::extract(language, format, content) {
+            AstOutcome::Extracted(extraction) => {
+                let parser = extraction.parser.clone();
+                let symbols = extraction
+                    .symbols
+                    .into_iter()
+                    .map(|symbol| SymbolMatch {
+                        name: symbol.name,
+                        kind: symbol.kind,
+                        signature: symbol.signature,
+                        line: symbol.line,
+                        exported: symbol.exported,
+                        end_line: symbol.end_line,
+                        start_column: symbol.start_column,
+                        end_column: symbol.end_column,
+                        parent: symbol.parent,
+                        parser: parser.clone(),
+                        extraction: "ast".to_string(),
+                    })
+                    .collect();
+                let references = extraction
+                    .references
+                    .into_iter()
+                    .map(|reference| CodeReference {
+                        name: reference.name,
+                        kind: reference.kind,
+                        line: reference.line,
+                        column: reference.column,
+                    })
+                    .collect();
+                let imports = extraction
+                    .imports
+                    .into_iter()
+                    .map(|import| CodeImport {
+                        module: import.module,
+                        kind: import.kind,
+                        line: import.line,
+                    })
+                    .collect();
+                return CodeExtraction {
+                    symbols,
+                    references,
+                    imports,
+                    method: "ast",
+                    parser,
+                    parser_failure: false,
+                    syntax_errors: extraction.had_syntax_errors,
+                };
+            }
+            AstOutcome::Failed(_) => {
+                let symbols =
+                    extract_code_symbols(language, format, content, extractors, "lexical_fallback");
+                return CodeExtraction {
+                    symbols,
+                    references: Vec::new(),
+                    imports: Vec::new(),
+                    method: "lexical_fallback",
+                    parser: "lexical".to_string(),
+                    parser_failure: true,
+                    syntax_errors: false,
+                };
+            }
+            AstOutcome::Unsupported => {
+                let symbols =
+                    extract_code_symbols(language, format, content, extractors, "lexical_fallback");
+                return CodeExtraction {
+                    symbols,
+                    references: Vec::new(),
+                    imports: Vec::new(),
+                    method: "lexical_fallback",
+                    parser: "lexical".to_string(),
+                    parser_failure: false,
+                    syntax_errors: false,
+                };
+            }
+        }
+    }
+    let symbols = extract_code_symbols(language, format, content, extractors, "lexical");
+    CodeExtraction {
+        symbols,
+        references: Vec::new(),
+        imports: Vec::new(),
+        method: "lexical",
+        parser: "lexical".to_string(),
+        parser_failure: false,
+        syntax_errors: false,
+    }
+}
+
 fn extract_code_symbols(
     language: &str,
     format: &str,
     content: &str,
     extractors: &Extractors,
+    extraction_label: &str,
 ) -> Vec<SymbolMatch> {
     let mut symbols = Vec::new();
     let lines: Vec<&str> = content.lines().collect();
@@ -471,12 +591,24 @@ fn extract_code_symbols(
         if name.is_empty() || name.len() > 200 {
             return;
         }
+        let source_line = lines.get(line).copied().unwrap_or("");
+        let start_column = source_line
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .count() as u32;
+        let end_column = source_line.chars().count() as u32;
         symbols.push(SymbolMatch {
             name: name.to_string(),
             kind: kind.to_string(),
             signature: truncate_chars(signature.trim(), 240),
             line: (line + 1) as u32,
             exported,
+            end_line: (line + 1) as u32,
+            start_column,
+            end_column,
+            parent: None,
+            parser: "lexical".to_string(),
+            extraction: extraction_label.to_string(),
         });
     };
     for (line_index, line) in lines.iter().enumerate() {
@@ -888,7 +1020,11 @@ fn create_schema(conn: &Connection) -> Result<()> {
              content TEXT NOT NULL,
              line_count INTEGER NOT NULL,
              license TEXT,
-             provenance_json TEXT NOT NULL
+             provenance_json TEXT NOT NULL,
+             extraction_method TEXT NOT NULL DEFAULT 'lexical',
+             parser TEXT NOT NULL DEFAULT 'lexical',
+             parser_failure INTEGER NOT NULL DEFAULT 0,
+             syntax_errors INTEGER NOT NULL DEFAULT 0
          );
          CREATE INDEX idx_documents_category ON documents(category);
          CREATE INDEX idx_documents_language ON documents(language);
@@ -909,10 +1045,35 @@ fn create_schema(conn: &Connection) -> Result<()> {
              kind TEXT NOT NULL,
              signature TEXT NOT NULL,
              line INTEGER NOT NULL,
-             exported INTEGER NOT NULL
+             end_line INTEGER NOT NULL DEFAULT 1,
+             start_column INTEGER NOT NULL DEFAULT 0,
+             end_column INTEGER NOT NULL DEFAULT 0,
+             exported INTEGER NOT NULL,
+             parent TEXT,
+             parser TEXT NOT NULL DEFAULT 'lexical',
+             extraction TEXT NOT NULL DEFAULT 'lexical'
          );
          CREATE INDEX idx_symbols_name ON symbols(name COLLATE NOCASE);
          CREATE INDEX idx_symbols_document ON symbols(document_id);
+         CREATE INDEX idx_symbols_parent ON symbols(parent COLLATE NOCASE);
+         CREATE TABLE code_references (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             line INTEGER NOT NULL,
+             column INTEGER NOT NULL
+         );
+         CREATE INDEX idx_code_references_document ON code_references(document_id);
+         CREATE INDEX idx_code_references_name ON code_references(name COLLATE NOCASE);
+         CREATE TABLE code_imports (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+             module TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             line INTEGER NOT NULL
+         );
+         CREATE INDEX idx_code_imports_document ON code_imports(document_id);
          CREATE TABLE design_tokens (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -946,16 +1107,22 @@ fn insert_document(
     license: Option<&str>,
     provenance: &Provenance,
     symbols: &[SymbolMatch],
+    references: &[CodeReference],
+    imports: &[CodeImport],
     tokens: &[DesignToken],
     chunks: &[(u32, u32, String)],
-    embedder: &HashingEmbedder,
+    embedder: &KnowledgeEmbeddingProvider,
+    extraction_method: &str,
+    parser: &str,
+    parser_failure: bool,
+    syntax_errors: bool,
 ) -> Result<i64> {
     let provenance_json = serde_json::to_string(provenance)?;
     let line_count = content.lines().count().max(1) as i64;
     conn.execute(
         "INSERT INTO documents
-         (source_id, revision, path, language, format, category, title, content_hash, content, line_count, license, provenance_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         (source_id, revision, path, language, format, category, title, content_hash, content, line_count, license, provenance_json, extraction_method, parser, parser_failure, syntax_errors)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             source_id,
             revision,
@@ -968,22 +1135,53 @@ fn insert_document(
             content,
             line_count,
             license,
-            provenance_json
+            provenance_json,
+            extraction_method,
+            parser,
+            if parser_failure { 1 } else { 0 },
+            if syntax_errors { 1 } else { 0 }
         ],
     )?;
     let document_id = conn.last_insert_rowid();
     for symbol in symbols {
         conn.execute(
-            "INSERT INTO symbols (document_id, name, kind, signature, line, exported)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO symbols
+             (document_id, name, kind, signature, line, end_line, start_column, end_column, exported, parent, parser, extraction)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 document_id,
                 symbol.name,
                 symbol.kind,
                 symbol.signature,
                 symbol.line,
-                if symbol.exported { 1 } else { 0 }
+                symbol.end_line,
+                symbol.start_column,
+                symbol.end_column,
+                if symbol.exported { 1 } else { 0 },
+                symbol.parent,
+                symbol.parser,
+                symbol.extraction
             ],
+        )?;
+    }
+    for reference in references {
+        conn.execute(
+            "INSERT INTO code_references (document_id, name, kind, line, column)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                document_id,
+                reference.name,
+                reference.kind,
+                reference.line,
+                reference.column
+            ],
+        )?;
+    }
+    for import in imports {
+        conn.execute(
+            "INSERT INTO code_imports (document_id, module, kind, line)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![document_id, import.module, import.kind, import.line],
         )?;
     }
     for token in tokens {
@@ -994,7 +1192,7 @@ fn insert_document(
         )?;
     }
     for (ordinal, (start, end, text)) in chunks.iter().enumerate() {
-        let vector = encode_vector(&embedder.embed(text));
+        let vector = encode_vector(&embedder.embed_document(text));
         conn.execute(
             "INSERT INTO chunks (document_id, ordinal, start_line, end_line, content, vector)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1026,6 +1224,10 @@ type ExistingDocumentRow = (
     i64,
     Option<String>,
     String,
+    String,
+    String,
+    i64,
+    i64,
 );
 
 fn try_copy_unchanged(
@@ -1041,7 +1243,7 @@ fn try_copy_unchanged(
     let result = (|| -> Result<Option<i64>> {
         let row: Option<ExistingDocumentRow> = conn
             .query_row(
-                "SELECT id, path, language, format, category, title, content_hash, content, line_count, license, provenance_json
+                "SELECT id, path, language, format, category, title, content_hash, content, line_count, license, provenance_json, extraction_method, parser, parser_failure, syntax_errors
                  FROM previous.documents WHERE path = ?1 AND content_hash = ?2",
                 params![old_path, new_content_hash],
                 |row| {
@@ -1057,6 +1259,10 @@ fn try_copy_unchanged(
                         row.get(8)?,
                         row.get(9)?,
                         row.get(10)?,
+                        row.get(11)?,
+                        row.get(12)?,
+                        row.get(13)?,
+                        row.get(14)?,
                     ))
                 },
             )
@@ -1073,6 +1279,10 @@ fn try_copy_unchanged(
             line_count,
             license,
             _old_prov,
+            extraction_method,
+            parser,
+            parser_failure,
+            syntax_errors,
         )) = row
         else {
             return Ok(None);
@@ -1080,8 +1290,8 @@ fn try_copy_unchanged(
         let provenance_json = serde_json::to_string(provenance)?;
         conn.execute(
             "INSERT INTO documents
-             (source_id, revision, path, language, format, category, title, content_hash, content, line_count, license, provenance_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             (source_id, revision, path, language, format, category, title, content_hash, content, line_count, license, provenance_json, extraction_method, parser, parser_failure, syntax_errors)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 source_id,
                 revision,
@@ -1094,13 +1304,28 @@ fn try_copy_unchanged(
                 content,
                 line_count,
                 license,
-                provenance_json
+                provenance_json,
+                extraction_method,
+                parser,
+                parser_failure,
+                syntax_errors
             ],
         )?;
         let new_id = conn.last_insert_rowid();
         conn.execute(
-            "INSERT INTO symbols (document_id, name, kind, signature, line, exported)
-             SELECT ?1, name, kind, signature, line, exported FROM previous.symbols WHERE document_id = ?2",
+            "INSERT INTO symbols
+             (document_id, name, kind, signature, line, end_line, start_column, end_column, exported, parent, parser, extraction)
+             SELECT ?1, name, kind, signature, line, end_line, start_column, end_column, exported, parent, parser, extraction FROM previous.symbols WHERE document_id = ?2",
+            params![new_id, old_id],
+        )?;
+        conn.execute(
+            "INSERT INTO code_references (document_id, name, kind, line, column)
+             SELECT ?1, name, kind, line, column FROM previous.code_references WHERE document_id = ?2",
+            params![new_id, old_id],
+        )?;
+        conn.execute(
+            "INSERT INTO code_imports (document_id, module, kind, line)
+             SELECT ?1, module, kind, line FROM previous.code_imports WHERE document_id = ?2",
             params![new_id, old_id],
         )?;
         conn.execute(
@@ -1159,6 +1384,8 @@ pub(crate) fn build_snapshot(
     generation: u64,
     previous_snapshot_generation: Option<u64>,
     limits: &IndexLimits,
+    provider: &KnowledgeEmbeddingProvider,
+    ast_enabled: bool,
     incremental: bool,
 ) -> Result<BuildOutcome> {
     let dir = crate::knowledge_engine::storage::snapshot_dir(root, &source.source_id, generation)?;
@@ -1172,7 +1399,13 @@ pub(crate) fn build_snapshot(
     conn.execute_batch("DROP TABLE _build_state;")?;
 
     let extractors = Extractors::new()?;
-    let embedder = HashingEmbedder::new(256);
+    let provider_info = provider.ensure_ready();
+    let embedding_compatibility = provider_info.compatibility_key();
+    let extraction_strategy = if ast_enabled {
+        EXTRACTION_STRATEGY_AST
+    } else {
+        EXTRACTION_STRATEGY_LEXICAL
+    };
     let mut skipped = Vec::new();
     let files = walk_repository(repository, limits, &mut skipped)?;
     let license = detect_license(repository);
@@ -1199,15 +1432,28 @@ pub(crate) fn build_snapshot(
                 params![previous_db.to_string_lossy()],
             );
             if attach_result.is_ok() {
-                let query = conn.prepare("SELECT path, content_hash FROM previous.documents");
-                if let Ok(mut stmt) = query {
-                    if let Ok(rows) = stmt.query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    }) {
-                        for row in rows.flatten() {
-                            old_docs.insert(row.0, row.1);
+                let previous_compatibility = conn
+                    .query_row(
+                        "SELECT value FROM previous.meta WHERE key = 'embedding_compatibility'",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if previous_compatibility.as_deref() == Some(embedding_compatibility.as_str()) {
+                    let query = conn.prepare("SELECT path, content_hash FROM previous.documents");
+                    if let Ok(mut stmt) = query {
+                        if let Ok(rows) = stmt.query_map([], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        }) {
+                            for row in rows.flatten() {
+                                old_docs.insert(row.0, row.1);
+                            }
+                            if !old_docs.is_empty() {
+                                using_incremental = true;
+                            }
                         }
-                        using_incremental = true;
                     }
                 }
                 if !using_incremental {
@@ -1220,6 +1466,7 @@ pub(crate) fn build_snapshot(
     let mut stats = IndexStats {
         files_scanned: files.len(),
         incremental: using_incremental,
+        extraction_strategy: extraction_strategy.to_string(),
         ..IndexStats::default()
     };
     let mut languages = HashSet::new();
@@ -1334,10 +1581,25 @@ pub(crate) fn build_snapshot(
             }
         }
 
-        let symbols = if is_image(language) {
-            Vec::new()
+        let extraction = if is_image(language) {
+            CodeExtraction {
+                symbols: Vec::new(),
+                references: Vec::new(),
+                imports: Vec::new(),
+                method: "metadata",
+                parser: "none".to_string(),
+                parser_failure: false,
+                syntax_errors: false,
+            }
         } else {
-            extract_code_symbols(language, format, &content, &extractors)
+            extract_code_intelligence(
+                language,
+                format,
+                category,
+                &content,
+                &extractors,
+                ast_enabled,
+            )
         };
         let tokens = extract_design_tokens(
             language,
@@ -1373,10 +1635,16 @@ pub(crate) fn build_snapshot(
             &content,
             license.as_deref(),
             &provenance,
-            &symbols,
+            &extraction.symbols,
+            &extraction.references,
+            &extraction.imports,
             &tokens,
             &chunks,
-            &embedder,
+            provider,
+            extraction.method,
+            &extraction.parser,
+            extraction.parser_failure,
+            extraction.syntax_errors,
         )?;
         indexed_paths.insert(file.relative.clone());
         stats.indexed_files += 1;
@@ -1399,6 +1667,34 @@ pub(crate) fn build_snapshot(
     }
 
     // Populate meta only after all content transactions have succeeded.
+    let extraction_counts: (i64, i64, i64, i64, i64, i64) = conn.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN extraction_method = 'ast' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN extraction_method = 'lexical_fallback' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(parser_failure), 0),
+            COALESCE(SUM(syntax_errors), 0),
+            (SELECT COUNT(*) FROM code_references),
+            (SELECT COUNT(*) FROM code_imports)
+        FROM documents",
+        [],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        },
+    )?;
+    stats.ast_files = extraction_counts.0 as usize;
+    stats.lexical_fallback_files = extraction_counts.1 as usize;
+    stats.parser_failures = extraction_counts.2 as usize;
+    stats.syntax_error_files = extraction_counts.3 as usize;
+    stats.reference_count = extraction_counts.4 as usize;
+    stats.import_count = extraction_counts.5 as usize;
+
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let meta_rows = [
         ("schema_version", KNOWLEDGE_SCHEMA_VERSION.to_string()),
@@ -1406,13 +1702,38 @@ pub(crate) fn build_snapshot(
             "extraction_schema_version",
             EXTRACTION_SCHEMA_VERSION.to_string(),
         ),
+        ("extraction_strategy", extraction_strategy.to_string()),
+        (
+            "parser_registry_version",
+            PARSER_REGISTRY_VERSION.to_string(),
+        ),
         ("source_id", source.source_id.clone()),
         ("source_name", source.name.clone()),
         ("origin", source.origin.clone()),
         ("revision", revision.to_string()),
         ("generation", generation.to_string()),
         ("created_at", crate::now_rfc3339()),
-        ("embedding_model", embedder.model_id().to_string()),
+        ("embedding_provider", provider_info.provider.clone()),
+        ("embedding_model", provider_info.model_id.clone()),
+        ("embedding_dimensions", provider_info.dimensions.to_string()),
+        (
+            "embedding_learned",
+            if provider_info.learned {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        ("embedding_compatibility", embedding_compatibility.clone()),
+        ("embedding_tokenizer", provider_info.tokenizer.clone()),
+        (
+            "embedding_fallback_reason",
+            provider_info
+                .fallback_reason
+                .clone()
+                .unwrap_or_else(|| "none".to_string()),
+        ),
     ];
     for (key, value) in meta_rows {
         conn.execute(
@@ -1460,6 +1781,11 @@ pub(crate) fn build_snapshot(
         design_token_count: counts.3 as u64,
         size_bytes,
         created_at: crate::now_rfc3339(),
+        extraction_strategy: extraction_strategy.to_string(),
+        embedding_provider: provider_info.provider.clone(),
+        embedding_model: provider_info.model_id.clone(),
+        embedding_dimensions: provider_info.dimensions,
+        embedding_learned: provider_info.learned,
     };
     let descriptor = SnapshotDescriptor {
         source_id: source.source_id.clone(),

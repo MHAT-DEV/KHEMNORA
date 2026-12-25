@@ -189,7 +189,92 @@ export default function KnowledgeEngine() {
               <dd>{status.design_token_count}</dd>
               <dt>{t("knowledgeEngine.snapshots")}</dt>
               <dd>{status.snapshot_count}</dd>
+              <dt>{t("knowledgeEngine.schemaVersion")}</dt>
+              <dd>
+                {status.schema_version} / {status.extraction_schema_version}
+              </dd>
+              {status.extraction_strategy ? (
+                <>
+                  <dt>{t("knowledgeEngine.extractionStrategy")}</dt>
+                  <dd className="mono-small">{status.extraction_strategy}</dd>
+                </>
+              ) : null}
+              {status.parser_registry_version ? (
+                <>
+                  <dt>{t("knowledgeEngine.parserRegistry")}</dt>
+                  <dd className="mono-small">{status.parser_registry_version}</dd>
+                </>
+              ) : null}
+              {status.supported_parsers && status.supported_parsers.length > 0 ? (
+                <>
+                  <dt>{t("knowledgeEngine.supportedParsers")}</dt>
+                  <dd className="mono-small">{status.supported_parsers.join(", ")}</dd>
+                </>
+              ) : null}
             </dl>
+            {status.embedding_provider ? (
+              <div className="stack">
+                <strong>{t("knowledgeEngine.extractionTitle")}</strong>
+                <Notice tone={status.embedding_provider.learned ? "good" : "info"}>
+                  {status.embedding_provider.learned
+                    ? t("knowledgeEngine.embeddingLearned")
+                    : t("knowledgeEngine.embeddingFallback")}
+                </Notice>
+                <dl className="kv">
+                  <dt>{t("knowledgeEngine.embeddingProvider")}</dt>
+                  <dd className="mono-small">{status.embedding_provider.provider}</dd>
+                  <dt>{t("knowledgeEngine.embeddingModel")}</dt>
+                  <dd className="mono-small">{status.embedding_provider.model_id}</dd>
+                  <dt>{t("knowledgeEngine.embeddingDimensions")}</dt>
+                  <dd>{status.embedding_provider.dimensions}</dd>
+                  <dt>{t("knowledgeEngine.embeddingStatus")}</dt>
+                  <dd className="mono-small">{status.embedding_provider.status}</dd>
+                  {status.embedding_provider.status === "lazy_unloaded" ? (
+                    <>
+                      <dt>{t("knowledgeEngine.embeddingLazy")}</dt>
+                      <dd>{t("knowledgeEngine.embeddingLazy")}</dd>
+                    </>
+                  ) : null}
+                  {status.embedding_provider.fallback_reason ? (
+                    <>
+                      <dt>{t("knowledgeEngine.embeddingFallbackReason")}</dt>
+                      <dd className="mono-small">
+                        {status.embedding_provider.fallback_reason}
+                      </dd>
+                    </>
+                  ) : null}
+                  <dt>{t("knowledgeEngine.embeddingLimits")}</dt>
+                  <dd className="mono-small">
+                    {status.embedding_provider.max_input_chars} chars ·{" "}
+                    {status.embedding_provider.max_batch} batch ·{" "}
+                    {status.embedding_provider.max_concurrent_requests} concurrent
+                  </dd>
+                </dl>
+                <p className="muted small">{t("knowledgeEngine.modelConfigHint")}</p>
+              </div>
+            ) : null}
+            {status.cache ? (
+              <div className="stack">
+                <strong>{t("knowledgeEngine.cacheTitle")}</strong>
+                <dl className="kv">
+                  <dt>{t("knowledgeEngine.cacheShared")}</dt>
+                  <dd>{status.cache.shared ? "yes" : "no"}</dd>
+                  <dt>{t("knowledgeEngine.cacheEntries")}</dt>
+                  <dd>
+                    {status.cache.entries} / {status.cache.limit}
+                  </dd>
+                  <dt>{t("knowledgeEngine.cacheHits")}</dt>
+                  <dd>{status.cache.hits}</dd>
+                  <dt>{t("knowledgeEngine.cacheMisses")}</dt>
+                  <dd>{status.cache.misses}</dd>
+                  <dt>{t("knowledgeEngine.cacheEvictions")}</dt>
+                  <dd>{status.cache.evictions}</dd>
+                  <dt>{t("knowledgeEngine.cacheScopes")}</dt>
+                  <dd>{status.cache.scopes}</dd>
+                </dl>
+              </div>
+            ) : null}
+            <Notice>{t("knowledgeEngine.limitationsBody")}</Notice>
           </>
         ) : (
           <EmptyState title={t("knowledgeEngine.statusTitle")} />
@@ -260,6 +345,21 @@ export default function KnowledgeEngine() {
                   {view.revision ?? "-"} · {t("knowledgeEngine.generation")}:{" "}
                   {view.generation ?? "-"} · {view.detail}
                 </p>
+                {view.source.last_stats ? (
+                  <p className="muted small">
+                    {t("knowledgeEngine.sourceCoverage")}:{" "}
+                    {view.source.last_stats.ast_files ?? 0} {t("knowledgeEngine.astFiles")} ·{" "}
+                    {view.source.last_stats.lexical_fallback_files ?? 0}{" "}
+                    {t("knowledgeEngine.lexicalFallbackFiles")} ·{" "}
+                    {view.source.last_stats.parser_failures ?? 0}{" "}
+                    {t("knowledgeEngine.parserFailures")} ·{" "}
+                    {view.source.last_stats.syntax_error_files ?? 0}{" "}
+                    {t("knowledgeEngine.syntaxErrorFiles")} ·{" "}
+                    {view.source.last_stats.reference_count ?? 0}{" "}
+                    {t("knowledgeEngine.references")} ·{" "}
+                    {view.source.last_stats.import_count ?? 0} {t("knowledgeEngine.imports")}
+                  </p>
+                ) : null}
                 {view.source.last_error ? (
                   <Notice tone="bad">{view.source.last_error}</Notice>
                 ) : null}
@@ -365,7 +465,14 @@ export default function KnowledgeEngine() {
                 </div>
                 <p className="muted small">
                   {t("knowledgeEngine.revision")}: {hit.provenance.revision} ·{" "}
-                  {t("knowledgeEngine.generation")}: {hit.provenance.generation}
+                  {t("knowledgeEngine.generation")}: {hit.provenance.generation} ·{" "}
+                  {t("knowledgeEngine.searchProvenance")}: {hit.provenance.index_revision} ·{" "}
+                  {results?.cache_hit
+                    ? t("knowledgeEngine.cacheHit")
+                    : t("knowledgeEngine.cacheMiss")}
+                  {hit.channels.length > 0
+                    ? ` · ${t("knowledgeEngine.channels")}: ${hit.channels.join(", ")}`
+                    : ""}
                 </p>
                 <pre className="mono-small">{hit.snippet}</pre>
                 <Button
@@ -405,6 +512,46 @@ export default function KnowledgeEngine() {
             <dt>{t("knowledgeEngine.generation")}</dt>
             <dd>{document.provenance.generation}</dd>
           </dl>
+          {document.symbols.length > 0 ? (
+            <div className="stack">
+              <strong>{t("knowledgeEngine.symbols")}</strong>
+              {document.symbols.slice(0, 40).map((symbol, index) => (
+                <p key={`${symbol.name}:${symbol.line}:${index}`} className="muted small">
+                  <span className="mono-small">{symbol.name}</span> ({symbol.kind}
+                  {symbol.parent ? ` · ${t("knowledgeEngine.symbolParent")}: ${symbol.parent}` : ""}
+                  {symbol.end_line
+                    ? ` · ${t("knowledgeEngine.symbolRange")}: ${symbol.line}-${symbol.end_line}:${symbol.start_column ?? 0}-${symbol.end_column ?? 0}`
+                    : ""}
+                  {symbol.parser
+                    ? ` · ${t("knowledgeEngine.symbolParser")}: ${symbol.parser}/${symbol.extraction ?? "lexical"}`
+                    : ""}
+                  )
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {document.references && document.references.length > 0 ? (
+            <div className="stack">
+              <strong>{t("knowledgeEngine.referencesTitle")}</strong>
+              <p className="muted small mono-small">
+                {document.references
+                  .slice(0, 40)
+                  .map((reference) => `${reference.name}@${reference.line}:${reference.column}`)
+                  .join(", ")}
+              </p>
+            </div>
+          ) : null}
+          {document.imports && document.imports.length > 0 ? (
+            <div className="stack">
+              <strong>{t("knowledgeEngine.importsTitle")}</strong>
+              <p className="muted small mono-small">
+                {document.imports
+                  .slice(0, 20)
+                  .map((item) => `${item.kind}: ${item.module}@${item.line}`)
+                  .join(" | ")}
+              </p>
+            </div>
+          ) : null}
           <pre className="mono-small">{document.content}</pre>
         </Card>
       ) : null}
