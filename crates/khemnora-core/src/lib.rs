@@ -26,6 +26,7 @@ pub mod handoff;
 pub mod indexing;
 pub mod intelligence;
 pub mod knowledge;
+pub mod knowledge_engine;
 pub mod knowledge_integrity;
 pub mod lifecycle;
 pub mod mcp;
@@ -141,6 +142,17 @@ pub use knowledge::{
     NewKnowledgeRelation, ProposalStatus, RelationStatus, SourceReliability, TemporalRelation,
     TimeInterval,
 };
+pub use knowledge_engine::brain::{
+    promote_knowledge_hit, BrainEvidence, BrainRetrievalRequest, BrainRetrievalResult, EvidenceKind,
+};
+pub use knowledge_engine::indexer::IndexLimits;
+pub use knowledge_engine::types::{
+    DocumentView, EngineStatus, IndexStats, KnowledgeCategory, KnowledgeHit, KnowledgePackView,
+    KnowledgeSearchMode, KnowledgeSearchQuery, KnowledgeSearchResult, PackMetadata, PackRequest,
+    PinRequest, Provenance, RecoverySummary, SnapshotSummary, SourceKind, SourceManifest,
+    SourceOperation, SourceRequest, SourceStatusView, SymbolMatch, VerificationReport,
+};
+pub use knowledge_engine::KnowledgeEngine;
 pub use knowledge_integrity::{
     claim_relation_summary, ClaimRelationCandidate, IntegrityScanReport, NearDuplicateCandidate,
     MAX_INTEGRITY_CLAIMS, MAX_INTEGRITY_MEMORIES, MAX_NEAR_DUPLICATE_PAIRS,

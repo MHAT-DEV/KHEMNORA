@@ -752,3 +752,34 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
 - The derived FTS index and queries are NFKC-normalized. Existing vaults
   indexed before 0.4.19 should run `khem index --rebuild` once; authoritative
   memories are unaffected.
+
+## Read-only knowledge engine and external sources (0.4.20)
+
+- The engine is intentionally read-only: it cannot edit indexed source files,
+  promote hits automatically, or act as a second writable memory vault.
+  Promotion into primary memory is an explicit caller action and copies source
+  provenance into metadata.
+- Symbol and design-token extraction is lexical/regular-expression based, not
+  AST or tree-sitter based. It does not evaluate repository code, parsers or
+  build scripts, and it will miss dynamically generated or unusually formatted
+  definitions.
+- Semantic ranking uses the deterministic 256-dimension hashed embedder, not a
+  trained multilingual model. No cross-language semantic quality is claimed
+  for external knowledge; lexical, vector and exact-symbol channels are fused
+  with RRF and always label their channels.
+- Images, binaries, unsupported file types and secret-like files are excluded
+  from snapshots (`binary image excluded` and related skip reasons). A source
+  containing those formats is only partially indexed.
+- Git operations run non-interactively with bounded logs and timeouts and never
+  prompt. Private repositories succeed only when the host Git configuration or
+  SSH agent already provides access.
+- Mutation commands use an advisory lock file under
+  `<vault>/knowledge-engine/.engine.lock`; vault storage on filesystems with
+  unreliable advisory locking (some network shares) is unsupported.
+- The generation-bound query cache is in-memory per engine instance. CLI, MCP
+  and Tauri commands construct an engine per operation, so repeated-query cache
+  hits apply to a long-lived engine instance, not across separate processes.
+- Benchmark numbers in
+  `docs/release-evidence/knowledge-engine-benchmark.json` are a synthetic
+  local Windows x86_64 release-profile fixture (240 files), not a guarantee
+  for arbitrary repositories or machines.

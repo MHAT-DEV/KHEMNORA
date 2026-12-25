@@ -22,6 +22,7 @@ import CognitiveHub from "./pages/CognitiveHub";
 import Dashboard from "./pages/Dashboard";
 import GraphViewer from "./pages/GraphViewer";
 import KnowledgeHub from "./pages/KnowledgeHub";
+import KnowledgeEnginePage from "./pages/KnowledgeEngine";
 import SearchHub from "./pages/SearchHub";
 import Settings from "./pages/Settings";
 
@@ -47,6 +48,13 @@ const navigation = [
     labelKey: "nav.search",
     icon: "⌕",
     page: SearchHub,
+    group: "nav.group.workspace",
+  },
+  {
+    id: "engine",
+    labelKey: "nav.knowledgeEngine",
+    icon: "?",
+    page: KnowledgeEnginePage,
     group: "nav.group.workspace",
   },
   {

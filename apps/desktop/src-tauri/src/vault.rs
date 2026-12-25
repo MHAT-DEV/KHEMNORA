@@ -20,14 +20,14 @@ use khemnora_core::vault::{
     self as core_vault, Vault, VaultKeyEnvelope, VaultRecovery as CoreVaultRecovery, VaultSecret,
 };
 use khemnora_core::{
-    AssembledContext, AuditEntry, Claim, ClaimConfidence, ClaimEvidence, ClaimRelationCandidate,
-    Config, ConsolidationPreview, ConsolidationProposal, ContextProfile, ContextRequest, Document,
-    Embedder, EmbeddingCapability, EmbeddingPlan, EmbeddingStatus, Entity, EntityAliasRecord,
-    EntityCandidate, EntityMergeOutcome, EntityMergeRecord, GraphNeighborhood, HandoffPackage,
-    HandoffRequest, HeuristicTokenizer, IndexReport, KhemnoraError, LoadedEmbedder, Memory,
-    MemoryFilter, MemoryKind, MemoryPatch, MemoryRevision, MemorySource, NewDocument, NewMemory,
-    ProposalStatus, Relationship, RetrievalQuery, RetrievalResult, SearchMode, Stats, Store,
-    VerificationStatus,
+    AssembledContext, AuditEntry, BrainRetrievalRequest, BrainRetrievalResult, Claim,
+    ClaimConfidence, ClaimEvidence, ClaimRelationCandidate, Config, ConsolidationPreview,
+    ConsolidationProposal, ContextProfile, ContextRequest, Document, Embedder, EmbeddingCapability,
+    EmbeddingPlan, EmbeddingStatus, Entity, EntityAliasRecord, EntityCandidate, EntityMergeOutcome,
+    EntityMergeRecord, GraphNeighborhood, HandoffPackage, HandoffRequest, HeuristicTokenizer,
+    IndexReport, KhemnoraError, KnowledgeEngine, LoadedEmbedder, Memory, MemoryFilter, MemoryKind,
+    MemoryPatch, MemoryRevision, MemorySource, NewDocument, NewMemory, ProposalStatus,
+    Relationship, RetrievalQuery, RetrievalResult, SearchMode, Stats, Store, VerificationStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -1084,6 +1084,17 @@ impl VaultState {
             },
             self.embeddings.embedder(),
         )
+    }
+
+    /// Combined AI Brain retrieval: primary memories plus read-only external
+    /// knowledge. External hits are never promoted to memory.
+    pub fn brain_retrieve(
+        &mut self,
+        request: BrainRetrievalRequest,
+    ) -> Result<BrainRetrievalResult, KhemnoraError> {
+        self.store.reindex(self.embeddings.embedder())?;
+        let engine = KnowledgeEngine::for_config(&self.config);
+        engine.combined_search(&self.store, self.embeddings.embedder(), &request)
     }
 
     pub fn create_memory(&mut self, input: NewMemoryArgs) -> Result<Memory, KhemnoraError> {

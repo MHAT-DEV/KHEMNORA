@@ -100,6 +100,12 @@ impl Config {
         self.vault_dir.join(DATABASE_FILE_NAME)
     }
 
+    /// Dedicated read-only knowledge engine root. It lives next to the vault
+    /// database but has its own lifecycle, snapshots and read-only connections.
+    pub fn knowledge_dir(&self) -> PathBuf {
+        self.vault_dir.join("knowledge-engine")
+    }
+
     /// Persist the configuration, creating the vault directory if needed.
     ///
     /// The file is written to a sibling temporary file and renamed into place,

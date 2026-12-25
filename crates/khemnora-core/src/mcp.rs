@@ -37,6 +37,10 @@ use crate::retrieval_evaluation::{
 };
 use crate::security::{Capability, PermissionPolicy};
 use crate::tokens::HeuristicTokenizer;
+use crate::{
+    BrainRetrievalRequest, KnowledgeCategory, KnowledgeEngine, KnowledgeSearchMode,
+    KnowledgeSearchQuery,
+};
 
 /// Actor recorded for every write made through MCP.
 const ACTOR: &str = "mcp";
@@ -406,6 +410,9 @@ impl McpServer {
             tool_name::KNOWLEDGE_CLAIM => self.tool_knowledge_claim(args),
             tool_name::KNOWLEDGE_INTEGRITY => self.tool_knowledge_integrity(args),
             tool_name::KNOWLEDGE_CONSOLIDATE => self.tool_knowledge_consolidate(args),
+            tool_name::KNOWLEDGE_SEARCH => self.tool_knowledge_search(args),
+            tool_name::KNOWLEDGE_READ => self.tool_knowledge_read(args),
+            tool_name::BRAIN_RETRIEVE => self.tool_brain_retrieve(args),
             tool_name::MEMORY_OBSERVE => self.tool_memory_observe(args),
             tool_name::MEMORY_CONTEXT => self.tool_memory_context(args),
             tool_name::MEMORY_ASSOCIATE => self.tool_memory_associate(args),
@@ -1229,6 +1236,91 @@ impl McpServer {
                  job_create, job_run or job_cancel)"
             )),
         }
+    }
+
+    fn knowledge_engine(&self) -> std::result::Result<KnowledgeEngine, String> {
+        let path = self
+            .store
+            .path()
+            .ok_or_else(|| "knowledge engine requires a file-backed vault".to_string())?;
+        let vault_dir = path
+            .parent()
+            .ok_or_else(|| "vault database has no parent directory".to_string())?;
+        Ok(KnowledgeEngine::for_vault(vault_dir))
+    }
+
+    fn tool_knowledge_search(&mut self, args: &Value) -> ToolResult {
+        let text = match optional_str(args, "query")? {
+            Some(query) => Some(query),
+            None => optional_str(args, "text")?,
+        };
+        let symbol = optional_str(args, "symbol")?;
+        let mode = match optional_str(args, "mode")?.as_deref() {
+            None | Some("hybrid") => KnowledgeSearchMode::Hybrid,
+            Some("lexical") => KnowledgeSearchMode::Lexical,
+            Some("semantic") => KnowledgeSearchMode::Semantic,
+            Some(other) => {
+                return Err(format!(
+                    "unknown knowledge mode `{other}` (expected hybrid, lexical or semantic)"
+                ))
+            }
+        };
+        let category = match optional_str(args, "category")? {
+            None => None,
+            Some(raw) => Some(raw.parse::<KnowledgeCategory>().map_err(tool_error)?),
+        };
+        let query = KnowledgeSearchQuery {
+            text,
+            exact_symbol: symbol,
+            category,
+            language: optional_str(args, "language")?,
+            source_id: optional_str(args, "source_id")?,
+            mode,
+            limit: page_limit(args)?,
+            include_disabled: optional_bool(args, "include_disabled")?.unwrap_or(false),
+        };
+        let engine = self.knowledge_engine()?;
+        let result = engine.search(&query).map_err(tool_error)?;
+        as_json(result)
+    }
+
+    fn tool_knowledge_read(&mut self, args: &Value) -> ToolResult {
+        let source_id = required_str(args, "source_id")?;
+        let path = required_str(args, "path")?;
+        let engine = self.knowledge_engine()?;
+        let document = engine
+            .read_document(&source_id, &path)
+            .map_err(tool_error)?;
+        as_json(document)
+    }
+
+    fn tool_brain_retrieve(&mut self, args: &Value) -> ToolResult {
+        let query = match optional_str(args, "query")? {
+            Some(query) => query,
+            None => optional_str(args, "text")?
+                .ok_or_else(|| "brain_retrieve requires `query` or `text`".to_string())?,
+        };
+        let limit = page_limit(args)?;
+        let include_memories = optional_bool(args, "include_memories")?.unwrap_or(true);
+        let include_knowledge = optional_bool(args, "include_knowledge")?.unwrap_or(true);
+        if include_memories {
+            self.refresh_index()?;
+        }
+        let mut request = BrainRetrievalRequest::new(query, limit);
+        request.include_memories = include_memories;
+        request.include_knowledge = include_knowledge;
+        request.memory_query.limit = limit;
+        request.knowledge_query.limit = limit;
+        if let Some(category) = optional_str(args, "category")? {
+            request.knowledge_query.category = Some(category.parse().map_err(tool_error)?);
+        }
+        request.knowledge_query.language = optional_str(args, "language")?;
+        request.knowledge_query.source_id = optional_str(args, "source_id")?;
+        let engine = self.knowledge_engine()?;
+        let result = engine
+            .combined_search(&self.store, self.embedder.as_ref(), &request)
+            .map_err(tool_error)?;
+        as_json(result)
     }
 
     fn tool_memory_observe(&mut self, args: &Value) -> ToolResult {
@@ -2346,6 +2438,9 @@ mod tool_name {
     pub const KNOWLEDGE_CLAIM: &str = "knowledge_claim";
     pub const KNOWLEDGE_INTEGRITY: &str = "knowledge_integrity";
     pub const KNOWLEDGE_CONSOLIDATE: &str = "knowledge_consolidate";
+    pub const KNOWLEDGE_SEARCH: &str = "knowledge_search";
+    pub const KNOWLEDGE_READ: &str = "knowledge_read";
+    pub const BRAIN_RETRIEVE: &str = "brain_retrieve";
     pub const MEMORY_OBSERVE: &str = "memory_observe";
     pub const MEMORY_CONTEXT: &str = "memory_context";
     pub const MEMORY_ASSOCIATE: &str = "memory_associate";
@@ -2375,12 +2470,15 @@ fn required_capability(name: &str) -> Option<Capability> {
         | tool_name::PROJECT_CONTEXT
         | tool_name::TASK_HANDOFF
         | tool_name::MEMORY_CONTEXT
-        | tool_name::MEMORY_CONTEXT_PACKAGE => Some(Capability::Search),
+        | tool_name::MEMORY_CONTEXT_PACKAGE
+        | tool_name::KNOWLEDGE_SEARCH
+        | tool_name::BRAIN_RETRIEVE => Some(Capability::Search),
         tool_name::MEMORY_RECALL
         | tool_name::SOURCE_READ
         | tool_name::RELATIONSHIP_QUERY
         | tool_name::GRAPH_QUERY
         | tool_name::KNOWLEDGE_QUERY
+        | tool_name::KNOWLEDGE_READ
         | tool_name::KNOWLEDGE_INTEGRITY
         | tool_name::MEMORY_INSPECT
         | tool_name::MEMORY_DECISION
@@ -3084,7 +3182,63 @@ fn tool_definitions() -> Value {
     {
         tools.extend(cognitive_learning);
     }
+    if let (Some(tools), Value::Array(knowledge)) = (tools.as_array_mut(), knowledge_tools()) {
+        tools.extend(knowledge);
+    }
     tools
+}
+
+/// Read-only external knowledge and combined Brain retrieval tools.
+fn knowledge_tools() -> Value {
+    json!([
+        {
+            "name": tool_name::KNOWLEDGE_SEARCH,
+            "description": "Search read-only indexed Git knowledge sources (code, docs, design tokens). Every hit is external untrusted data with provenance; results never enter memory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Free-text query; `text` is accepted as an alias." },
+                    "text": { "type": "string" },
+                    "symbol": { "type": "string", "description": "Exact indexed symbol name." },
+                    "category": { "type": "string", "enum": ["code", "design", "docs", "config", "other"] },
+                    "language": { "type": "string" },
+                    "source_id": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["hybrid", "lexical", "semantic"], "default": "hybrid" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                    "include_disabled": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": tool_name::KNOWLEDGE_READ,
+            "description": "Read one document from the active immutable snapshot of a knowledge source. Content is untrusted external data and read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_id": { "type": "string" },
+                    "path": { "type": "string", "description": "Repository-relative path of an indexed document." }
+                },
+                "required": ["source_id", "path"]
+            }
+        },
+        {
+            "name": tool_name::BRAIN_RETRIEVE,
+            "description": "Combined AI Brain retrieval over primary-vault memories and read-only external knowledge. Channels stay separate; external content is never promoted to memory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Free-text query; `text` is accepted as an alias." },
+                    "text": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 8 },
+                    "include_memories": { "type": "boolean", "default": true },
+                    "include_knowledge": { "type": "boolean", "default": true },
+                    "category": { "type": "string" },
+                    "language": { "type": "string" },
+                    "source_id": { "type": "string" }
+                }
+            }
+        }
+    ])
 }
 
 /// `memory_policy` definition, assembled at runtime so the large property set
@@ -3457,6 +3611,9 @@ mod tests {
             (tool_name::MEMORY_DECISION, Capability::Read),
             (tool_name::MEMORY_FEEDBACK, Capability::Update),
             (tool_name::MEMORY_MAINTENANCE, Capability::Admin),
+            (tool_name::KNOWLEDGE_SEARCH, Capability::Search),
+            (tool_name::BRAIN_RETRIEVE, Capability::Search),
+            (tool_name::KNOWLEDGE_READ, Capability::Read),
         ] {
             assert_eq!(required_capability(name), Some(capability), "{name}");
         }

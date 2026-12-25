@@ -2221,3 +2221,208 @@ export interface FeedbackRecordArgs {
   selfEvaluation: string | null;
   apply: boolean;
 }
+
+// ---------------------------------------------------------- knowledge engine
+export type KnowledgeCategory = "code" | "design" | "docs" | "config" | "other";
+export type KnowledgeSearchMode = "hybrid" | "lexical" | "semantic";
+
+export interface KnowledgeProvenance {
+  source_id: string;
+  source_name: string;
+  origin: string;
+  revision: string;
+  generation: number;
+  path: string;
+  content_hash: string;
+  license: string | null;
+  index_revision: string;
+  trust: string;
+}
+
+export interface KnowledgeSymbol {
+  name: string;
+  kind: string;
+  signature: string;
+  line: number;
+  exported: boolean;
+}
+
+export interface KnowledgeDesignToken {
+  kind: string;
+  name: string;
+  value: string;
+  line: number;
+}
+
+export interface KnowledgeHit {
+  provenance: KnowledgeProvenance;
+  language: string;
+  category: KnowledgeCategory;
+  title: string;
+  snippet: string;
+  line_start: number;
+  line_end: number;
+  score: number;
+  fused_score: number;
+  bm25_rank: number | null;
+  vector_similarity: number | null;
+  exact_symbol: string | null;
+  channels: string[];
+  symbols: KnowledgeSymbol[];
+  design_tokens: KnowledgeDesignToken[];
+  read_only: boolean;
+  untrusted_content: boolean;
+}
+
+export interface KnowledgeSearchResult {
+  hits: KnowledgeHit[];
+  candidate_count: number;
+  sources_searched: number;
+  cache_hit: boolean;
+  cache_key: string;
+  index_revision: string;
+  read_only: boolean;
+}
+
+export interface KnowledgeDocumentView {
+  provenance: KnowledgeProvenance;
+  language: string;
+  category: KnowledgeCategory;
+  title: string;
+  content: string;
+  line_count: number;
+  symbols: KnowledgeSymbol[];
+  design_tokens: KnowledgeDesignToken[];
+  read_only: boolean;
+  untrusted_content: boolean;
+}
+
+export interface KnowledgeSnapshotSummary {
+  generation: number;
+  revision: string;
+  db_sha256: string;
+  schema_version: number;
+  extraction_schema_version: number;
+  document_count: number;
+  symbol_count: number;
+  chunk_count: number;
+  design_token_count: number;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface KnowledgePackMetadata {
+  pack_id: string;
+  name: string;
+  description: string;
+  category: string;
+  pack_type: string;
+  supported_languages: string[];
+  supported_formats: string[];
+  extraction_schema_version: number;
+  content_fingerprint: string;
+  license: string | null;
+  provenance: KnowledgeProvenance;
+}
+
+export interface KnowledgeSourceManifest {
+  schema_version: number;
+  source_id: string;
+  name: string;
+  origin: string;
+  kind: "git_remote" | "local_git";
+  tracking_ref: string | null;
+  pinned_revision: string | null;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  last_checked_at: string | null;
+  last_error: string | null;
+  license: string | null;
+  next_generation: number;
+  active_generation: number | null;
+  previous_generation: number | null;
+  snapshots: KnowledgeSnapshotSummary[];
+  last_stats: {
+    files_scanned: number;
+    indexed_files: number;
+    skipped_files: number;
+    incremental: boolean;
+  } | null;
+  skipped: { path: string; reason: string }[];
+  pack: KnowledgePackMetadata;
+}
+
+export interface KnowledgeOperation {
+  source: KnowledgeSourceManifest;
+  changed: boolean;
+}
+
+export interface KnowledgeSourceStatus {
+  source: KnowledgeSourceManifest;
+  revision: string | null;
+  generation: number | null;
+  snapshot_present: boolean;
+  integrity_ok: boolean;
+  read_only: boolean;
+  snapshot_count: number;
+  can_rollback: boolean;
+  detail: string;
+}
+
+export interface KnowledgeEngineStatus {
+  root: string;
+  read_only_engine: boolean;
+  read_only_enforced: boolean;
+  schema_version: number;
+  extraction_schema_version: number;
+  source_count: number;
+  enabled_sources: number;
+  snapshot_count: number;
+  document_count: number;
+  symbol_count: number;
+  chunk_count: number;
+  design_token_count: number;
+  cache_entries: number;
+  active_snapshots: string[];
+}
+
+export interface KnowledgeVerification {
+  source_id: string;
+  ok: boolean;
+  generation: number | null;
+  expected_sha256: string | null;
+  actual_sha256: string | null;
+  schema_version: number | null;
+  revision: string | null;
+  expected_revision: string | null;
+  message: string;
+}
+
+export interface KnowledgePackView {
+  source_id: string;
+  installed: boolean;
+  enabled: boolean;
+  integrity_ok: boolean;
+  active_revision: string | null;
+  generation: number | null;
+  pack: KnowledgePackMetadata;
+}
+
+export interface KnowledgeSourceRequest {
+  origin: string;
+  name?: string | null;
+  reference?: string | null;
+  pack?: { name?: string | null; description?: string | null; category?: string | null } | null;
+}
+
+export interface KnowledgeSearchQuery {
+  text?: string | null;
+  exact_symbol?: string | null;
+  category?: KnowledgeCategory | null;
+  language?: string | null;
+  source_id?: string | null;
+  mode?: KnowledgeSearchMode;
+  limit?: number;
+  include_disabled?: boolean;
+}

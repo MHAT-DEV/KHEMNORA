@@ -5,6 +5,7 @@ import { dashboard } from "./en/dashboard";
 import { graph } from "./en/graph";
 import { integrations } from "./en/integrations";
 import { knowledge } from "./en/knowledge";
+import { knowledgeEngine } from "./en/knowledgeEngine";
 import { memoryExplorer } from "./en/memoryExplorer";
 import { onboarding } from "./en/onboarding";
 import { projects } from "./en/projects";
@@ -572,6 +573,7 @@ export const en = {
   ...redesign,
   ...cognitive,
   ...quality,
+  ...knowledgeEngine,
 };
 
 export type MessageKey = keyof typeof en;

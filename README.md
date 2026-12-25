@@ -124,12 +124,26 @@ are proposal-first: preview, review, apply, and a guarded reversal that refuses
 to overwrite later changes. Nothing is deleted by deduplication or
 consolidation. See [`docs/PHASE11.md`](docs/PHASE11.md).
 
+### Read-only knowledge engine
+
+Git-backed code, documentation, design files and design tokens can be indexed
+into immutable, read-only snapshots stored separately under
+`<vault>/knowledge-engine/`. Hybrid search fuses FTS5/BM25, hashed-vector
+similarity, exact symbols and design tokens with reciprocal rank fusion. Every
+hit carries full source provenance and stays untrusted external data. AI Brain
+retrieval (`khem brain ask`, MCP `brain_retrieve`) combines memories and
+external knowledge without automatic promotion; promotion is an explicit
+caller action. The primary vault schema is unchanged. See
+[`docs/KNOWLEDGE_ENGINE.md`](docs/KNOWLEDGE_ENGINE.md) for storage isolation,
+Git safety, packs, interfaces, verified limits and the reproducible benchmark.
+
 ### Agent integration
 
-An MCP server over stdio (JSON-RPC 2.0) with 22 tools, per-client identities,
+An MCP server over stdio (JSON-RPC 2.0) with 25 tools, per-client identities,
 per-tool capabilities (`read`, `search`, `create`, `update`, `delete`, `admin`),
 audited denials, and a reusable Agent Skill. The `AgentApi` enforces
-deduplication, provenance and verified writes.
+deduplication, provenance and verified writes. Read-only external knowledge
+tools are `knowledge_search`, `knowledge_read` and `brain_retrieve`.
 
 ### Security
 
@@ -338,6 +352,15 @@ khem recovery status
 khem export --to D:\exports\khemnora-memories.json
 khem import --from D:\exports\khemnora-memories.json --dry-run
 khem import --from D:\exports\khemnora-memories.json
+
+# Read-only external knowledge and combined Brain retrieval
+khem brain source add D:\repos\design-system --name "Design System"
+khem brain source list
+khem brain search "button tokens" --symbol Button --mode hybrid
+khem brain read <source-id> src/Button.tsx
+khem brain ask "How is the button styled?" --limit 8
+khem brain verify
+khem brain recover
 ```
 
 Every command accepts `--json` for machine-readable output.

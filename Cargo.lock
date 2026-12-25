@@ -2071,6 +2071,7 @@ dependencies = [
  "jiff",
  "khemnora-sqlite",
  "llama-cpp-2",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

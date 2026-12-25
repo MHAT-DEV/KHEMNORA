@@ -29,8 +29,11 @@ use khemnora_core::organization::{
     CollectionPatch, MembershipView, SavedView, Space, SpaceDeletion, SpacePatch, TagUsage,
 };
 use khemnora_core::{
-    AssembledContext, AuditEntry, DiagnosticCheck, Document, Entity, GraphNeighborhood,
-    HandoffPackage, IndexReport, Memory, Relationship, RetrievalResult, Stats,
+    AssembledContext, AuditEntry, BrainRetrievalRequest, BrainRetrievalResult, DiagnosticCheck,
+    Document, DocumentView, EngineStatus, Entity, GraphNeighborhood, HandoffPackage, IndexReport,
+    KnowledgeEngine, KnowledgeHit, KnowledgePackView, KnowledgeSearchQuery, KnowledgeSearchResult,
+    Memory, PinRequest, RecoverySummary, Relationship, RetrievalResult, SourceManifest,
+    SourceOperation, SourceRequest, SourceStatusView, Stats, VerificationReport,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -751,6 +754,176 @@ fn system_diagnostics(
     })
 }
 
+fn knowledge_engine_for(state: &AppState) -> Result<KnowledgeEngine, String> {
+    state
+        .vault_dir()
+        .map(KnowledgeEngine::for_vault)
+        .ok_or_else(|| "no vault is open".to_string())
+}
+
+// -------------------------------------------------- read-only knowledge engine
+
+#[tauri::command]
+fn knowledge_status(state: State<'_, AppState>) -> Result<EngineStatus, String> {
+    knowledge_engine_for(state.inner())?
+        .status()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_sources(
+    state: State<'_, AppState>,
+    source_id: Option<String>,
+) -> Result<Vec<SourceStatusView>, String> {
+    knowledge_engine_for(state.inner())?
+        .source_status(source_id.as_deref())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_packs(state: State<'_, AppState>) -> Result<Vec<KnowledgePackView>, String> {
+    knowledge_engine_for(state.inner())?
+        .list_packs()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_add_source(
+    state: State<'_, AppState>,
+    request: SourceRequest,
+) -> Result<SourceManifest, String> {
+    knowledge_engine_for(state.inner())?
+        .add_source(request)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_update_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<SourceOperation, String> {
+    knowledge_engine_for(state.inner())?
+        .update_source(&source_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_pin_source(
+    state: State<'_, AppState>,
+    source_id: String,
+    reference: String,
+) -> Result<SourceOperation, String> {
+    knowledge_engine_for(state.inner())?
+        .pin_source(&source_id, PinRequest { reference })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_rebuild_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<SourceOperation, String> {
+    knowledge_engine_for(state.inner())?
+        .rebuild_source(&source_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_rollback_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<SourceOperation, String> {
+    knowledge_engine_for(state.inner())?
+        .rollback_source(&source_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_set_source_enabled(
+    state: State<'_, AppState>,
+    source_id: String,
+    enabled: bool,
+) -> Result<SourceManifest, String> {
+    knowledge_engine_for(state.inner())?
+        .set_source_enabled(&source_id, enabled)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_remove_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<SourceManifest, String> {
+    knowledge_engine_for(state.inner())?
+        .remove_source(&source_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_verify_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<VerificationReport, String> {
+    knowledge_engine_for(state.inner())?
+        .verify_source(&source_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_verify_all(state: State<'_, AppState>) -> Result<Vec<VerificationReport>, String> {
+    knowledge_engine_for(state.inner())?
+        .verify_all()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_recover(state: State<'_, AppState>) -> Result<RecoverySummary, String> {
+    knowledge_engine_for(state.inner())?
+        .recover()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_search(
+    state: State<'_, AppState>,
+    args: KnowledgeSearchQuery,
+) -> Result<KnowledgeSearchResult, String> {
+    knowledge_engine_for(state.inner())?
+        .search(&args)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_read(
+    state: State<'_, AppState>,
+    source_id: String,
+    path: String,
+) -> Result<DocumentView, String> {
+    knowledge_engine_for(state.inner())?
+        .read_document(&source_id, &path)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_symbols(
+    state: State<'_, AppState>,
+    source_id: Option<String>,
+    symbol: String,
+    limit: Option<usize>,
+) -> Result<Vec<KnowledgeHit>, String> {
+    knowledge_engine_for(state.inner())?
+        .symbol(source_id.as_deref(), &symbol, limit.unwrap_or(20))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn knowledge_brain_retrieve(
+    state: State<'_, AppState>,
+    args: BrainRetrievalRequest,
+) -> Result<BrainRetrievalResult, String> {
+    state.with_vault(|vault| vault.brain_retrieve(args))
+}
+
 pub fn run() {
     let app_state = AppState::from_default_vault();
     let vault_open = app_state.is_open();
@@ -793,6 +966,23 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            knowledge_brain_retrieve,
+            knowledge_status,
+            knowledge_sources,
+            knowledge_packs,
+            knowledge_add_source,
+            knowledge_update_source,
+            knowledge_pin_source,
+            knowledge_rebuild_source,
+            knowledge_rollback_source,
+            knowledge_set_source_enabled,
+            knowledge_remove_source,
+            knowledge_verify_source,
+            knowledge_verify_all,
+            knowledge_recover,
+            knowledge_search,
+            knowledge_read,
+            knowledge_symbols,
             open_vault,
             vault_status,
             vault_create_encrypted,

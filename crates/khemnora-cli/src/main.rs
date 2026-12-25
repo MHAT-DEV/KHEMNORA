@@ -2,6 +2,8 @@ use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
+mod knowledge_engine_cli;
+
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use khemnora_core::model_hub::ModelDownloadNotice;
@@ -271,6 +273,9 @@ enum Command {
     /// Durable notifications for the desktop Notifications Hub
     #[command(subcommand)]
     Notif(NotifCommand),
+    /// Read-only knowledge engine: Git sources, packs, search and AI Brain retrieval
+    #[command(subcommand)]
+    Brain(knowledge_engine_cli::BrainCommand),
 }
 
 #[derive(Subcommand)]
@@ -2633,6 +2638,12 @@ fn run_cli() -> Result<()> {
     let cli = Cli::parse();
     let mut config = Config::load(cli.vault.clone())?;
 
+    if let Command::Brain(command) = &cli.command {
+        if !matches!(command, knowledge_engine_cli::BrainCommand::Ask { .. }) {
+            return knowledge_engine_cli::run_brain_engine(&config, command, cli.json);
+        }
+    }
+
     if matches!(cli.command, Command::Init) {
         initialize_vault(&config, cli.json)?;
         return Ok(());
@@ -2785,6 +2796,9 @@ fn run_cli() -> Result<()> {
         Command::Vault(_) => unreachable!("handled above"),
         Command::Auth(cmd) => run_auth(&mut store, cmd, &actor, cli.json)?,
         Command::Ann(cmd) => run_ann(&mut store, cmd, &config, cli.json)?,
+        Command::Brain(cmd) => {
+            knowledge_engine_cli::run_brain_ask(&config, &store, &actor, &cmd, cli.json)?
+        }
         Command::Embeddings(cmd) => run_embeddings(&mut store, cmd, &mut config, cli.json)?,
         Command::Generation(cmd) => run_generation(&config, cmd, cli.json)?,
         Command::Knowledge(cmd) => run_knowledge(&mut store, cmd, &actor, &config, cli.json)?,

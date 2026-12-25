@@ -1,0 +1,90 @@
+{
+  "benchmark": "knowledge_engine_bench",
+  "cold_queries": 30,
+  "cold_search_mean_ms": 8.956963333333332,
+  "cold_search_total_ms": 268.70889999999997,
+  "fixture_files_on_disk": 240,
+  "generation_after_update": 2,
+  "incremental_stats": {
+    "added_files": 1,
+    "bytes_indexed": 43371,
+    "chunk_count": 240,
+    "deleted_files": 1,
+    "design_token_count": 180,
+    "document_count": 240,
+    "files_scanned": 241,
+    "incremental": true,
+    "indexed_files": 240,
+    "modified_files": 1,
+    "skipped_files": 1,
+    "symbol_count": 418,
+    "unchanged_files": 238
+  },
+  "incremental_update_ms": 2199.4917,
+  "initial_index_ms": 7023.5669,
+  "initial_stats": {
+    "added_files": 240,
+    "bytes_indexed": 43600,
+    "chunk_count": 240,
+    "deleted_files": 0,
+    "design_token_count": 180,
+    "document_count": 240,
+    "files_scanned": 241,
+    "incremental": false,
+    "indexed_files": 240,
+    "modified_files": 0,
+    "skipped_files": 1,
+    "symbol_count": 420,
+    "unchanged_files": 0
+  },
+  "notes": [
+    "Cold queries are unique exact-symbol + hybrid text queries against the same engine instance.",
+    "Warm queries repeat one identical query on the same engine instance and assert cache_hit=true.",
+    "Timings include local Git plumbing for add/update and exclude fixture creation and git commit.",
+    "Synthetic fixture; not a claim about arbitrary real repositories."
+  ],
+  "platform": "windows-x86_64",
+  "profile": "release",
+  "read_only_probe": true,
+  "status_after_initial": {
+    "active_snapshots": [
+      "src_732ff5f20718@1:013112616b0324b5a31808ef2242479c069055d0"
+    ],
+    "cache_entries": 30,
+    "chunk_count": 240,
+    "design_token_count": 180,
+    "document_count": 240,
+    "enabled_sources": 1,
+    "extraction_schema_version": 1,
+    "read_only_enforced": true,
+    "read_only_engine": true,
+    "root": "C:\\Users\\THEFAC~1\\AppData\\Local\\Temp\\.tmplVtTin\\vault\\knowledge-engine",
+    "schema_version": 1,
+    "snapshot_count": 1,
+    "source_count": 1,
+    "symbol_count": 420
+  },
+  "status_after_update": {
+    "active_snapshots": [
+      "src_732ff5f20718@2:4a721295b950db6caff10adfdf7baf0399caa798"
+    ],
+    "cache_entries": 0,
+    "chunk_count": 240,
+    "design_token_count": 180,
+    "document_count": 240,
+    "enabled_sources": 1,
+    "extraction_schema_version": 1,
+    "read_only_enforced": true,
+    "read_only_engine": true,
+    "root": "C:\\Users\\THEFAC~1\\AppData\\Local\\Temp\\.tmplVtTin\\vault\\knowledge-engine",
+    "schema_version": 1,
+    "snapshot_count": 2,
+    "source_count": 1,
+    "symbol_count": 418
+  },
+  "verified_after_update": true,
+  "warm_cache_hit": true,
+  "warm_queries": 80,
+  "warm_search_mean_ms": 1.58954625,
+  "warm_search_total_ms": 127.16369999999999
+}

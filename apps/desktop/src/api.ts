@@ -135,6 +135,17 @@ import type {
   VaultLifecycleStatus,
   VaultRecoveryOutcome,
   VaultRevision,
+  KnowledgeDocumentView,
+  KnowledgeEngineStatus,
+  KnowledgeHit,
+  KnowledgePackView,
+  KnowledgeSearchQuery,
+  KnowledgeSearchResult,
+  KnowledgeSourceManifest,
+  KnowledgeSourceRequest,
+  KnowledgeSourceStatus,
+  KnowledgeOperation,
+  KnowledgeVerification,
 } from "./types";
 
 export const api = {
@@ -777,6 +788,36 @@ export const api = {
     }),
   modelCancelDownload: () => invoke<void>("model_cancel_download"),
   modelPauseDownload: () => invoke<void>("model_pause_download"),
+
+  knowledgeStatus: () => invoke<KnowledgeEngineStatus>("knowledge_status"),
+  knowledgeSources: (sourceId?: string | null) =>
+    invoke<KnowledgeSourceStatus[]>("knowledge_sources", { sourceId: sourceId ?? null }),
+  knowledgePacks: () => invoke<KnowledgePackView[]>("knowledge_packs"),
+  knowledgeAddSource: (request: KnowledgeSourceRequest) =>
+    invoke<KnowledgeSourceManifest>("knowledge_add_source", { request }),
+  knowledgeUpdateSource: (sourceId: string) =>
+    invoke<KnowledgeOperation>("knowledge_update_source", { sourceId }),
+  knowledgePinSource: (sourceId: string, reference: string) =>
+    invoke<KnowledgeOperation>("knowledge_pin_source", { sourceId, reference }),
+  knowledgeRebuildSource: (sourceId: string) =>
+    invoke<KnowledgeOperation>("knowledge_rebuild_source", { sourceId }),
+  knowledgeRollbackSource: (sourceId: string) =>
+    invoke<KnowledgeOperation>("knowledge_rollback_source", { sourceId }),
+  knowledgeSetSourceEnabled: (sourceId: string, enabled: boolean) =>
+    invoke<KnowledgeSourceManifest>("knowledge_set_source_enabled", { sourceId, enabled }),
+  knowledgeRemoveSource: (sourceId: string) =>
+    invoke<KnowledgeSourceManifest>("knowledge_remove_source", { sourceId }),
+  knowledgeVerifySource: (sourceId: string) =>
+    invoke<KnowledgeVerification>("knowledge_verify_source", { sourceId }),
+  knowledgeVerifyAll: () => invoke<KnowledgeVerification[]>("knowledge_verify_all"),
+  knowledgeRecover: () =>
+    invoke<{ staging_directories_removed: number; orphan_snapshots_removed: number; sources_recovered: string[]; sources_failed: string[] }>("knowledge_recover"),
+  knowledgeSearch: (args: KnowledgeSearchQuery) =>
+    invoke<KnowledgeSearchResult>("knowledge_search", { args }),
+  knowledgeRead: (sourceId: string, path: string) =>
+    invoke<KnowledgeDocumentView>("knowledge_read", { sourceId, path }),
+  knowledgeSymbols: (symbol: string, sourceId?: string | null, limit = 20) =>
+    invoke<KnowledgeHit[]>("knowledge_symbols", { sourceId: sourceId ?? null, symbol, limit }),
 };
 
 export type Api = typeof api;
