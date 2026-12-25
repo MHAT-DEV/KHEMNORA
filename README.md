@@ -679,6 +679,13 @@ downgrade guard, and an explicit lexical/English-first v0.5.0 retrieval scope.
 Installer lifecycle and in-app updater runtime evidence remain blocked without
 a disposable Windows machine. Internal milestone, no public release
 ([`CHANGELOG.md`](CHANGELOG.md)).
+0.5.0 Pre-release delivers the read-only Git Knowledge Engine, Knowledge Packs,
+Brain retrieval and capability-gated CLI/MCP access, with pinned sources,
+secret/binary exclusion, isolated storage and snapshot recovery. The Windows
+installers are unsigned pre-release artifacts; Windows lifecycle and Linux
+runtime checks remain unqualified where documented. See
+[`docs/releases/KHEMNORA_v0.5.0_PRERELEASE_REPORT.md`](docs/releases/KHEMNORA_v0.5.0_PRERELEASE_REPORT.md)
+and [`CHANGELOG.md`](CHANGELOG.md).
 
 0.4.1 keeps the 0.4.0 reliability work: optimistic concurrent updates, migration
 snapshots and preflight checks, runtime component diagnostics, learning

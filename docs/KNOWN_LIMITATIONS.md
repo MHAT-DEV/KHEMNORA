@@ -1,6 +1,6 @@
-# KHEMNORA 0.4.20 - Known Limitations
+# KHEMNORA 0.5.0 Pre-release - Known Limitations
 
-Honest limits of the 0.4.20 development milestone (schema version 13, unchanged
+Honest limits of the 0.5.0 pre-release milestone (schema version 13, unchanged
 from 0.4.18), observed or documented in this repository as of 2026-12-23.
 Sections below keep their original version headings as a record. The desktop
 application is release-verified on Windows x64 only; Linux x64 ships the CLI.
@@ -753,7 +753,7 @@ application is release-verified on Windows x64 only; Linux x64 ships the CLI.
   indexed before 0.4.19 should run `khem index --rebuild` once; authoritative
   memories are unaffected.
 
-## Read-only knowledge engine and external sources (0.4.20)
+## Read-only knowledge engine and external sources (0.5.0)
 
 - The engine is intentionally read-only: it cannot edit indexed source files,
   promote hits automatically, or act as a second writable memory vault.

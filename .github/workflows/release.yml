@@ -79,6 +79,8 @@ jobs:
       - name: Check tag, version and release notes
         id: meta
         shell: pwsh
+        env:
+          KHEMNORA_RELEASE_PRERELEASE: ${{ vars.KHEMNORA_RELEASE_PRERELEASE }}
         run: |
           $tag = "${{ github.ref_name }}".TrimStart("v")
           $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
@@ -104,7 +106,11 @@ jobs:
           "body<<KHEMNORA_EOF" >> $env:GITHUB_OUTPUT
           $body >> $env:GITHUB_OUTPUT
           "KHEMNORA_EOF" >> $env:GITHUB_OUTPUT
-          "prerelease=$($tag.Contains('-'))" >> $env:GITHUB_OUTPUT
+          $prerelease = $tag.Contains('-') -or $env:KHEMNORA_RELEASE_PRERELEASE -eq 'true'
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          $releaseName = "KHEMNORA v$tag"
+          if ($prerelease) { $releaseName += ' Pre-release' }
+          "release_name=$releaseName" >> $env:GITHUB_OUTPUT
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -137,7 +143,7 @@ jobs:
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
-          releaseName: KHEMNORA ${{ github.ref_name }}
+          releaseName: ${{ steps.meta.outputs.release_name }}
           releaseBody: ${{ steps.meta.outputs.body }}
           releaseDraft: true
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}

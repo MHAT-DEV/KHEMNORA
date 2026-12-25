@@ -1,7 +1,7 @@
 [package]
 name = "khemnora-desktop"
 description = "KHEMNORA Windows desktop Knowledge OS"
-version = "0.4.20"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 default-run = "khemnora-desktop"

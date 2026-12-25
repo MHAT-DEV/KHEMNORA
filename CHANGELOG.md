@@ -4,10 +4,11 @@ All notable changes to KHEMNORA are recorded here. The version heading must
 match `apps/desktop/src-tauri/tauri.conf.json`; the release workflow refuses a
 tag that does not.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-25
 
-Release-evidence hardening and Linux compatibility fixes. No schema change
-(stays v13).
+KHEMNORA v0.5.0 Pre-release: read-only Git Knowledge Engine, Knowledge Packs
+and AI Brain retrieval milestone, plus release-evidence hardening and Linux
+compatibility fixes. No primary vault schema change (stays v13).
 
 ### Security
 
@@ -46,6 +47,19 @@ Release-evidence hardening and Linux compatibility fixes. No schema change
 
 ### Added
 
+- Read-only Knowledge Engine under `<vault>/knowledge-engine/` indexing
+  Git-backed source, documentation, design and token files into an isolated
+  SQLite index. Source repositories stay read-only; no scripts, hooks or
+  prompts are executed. Indexes record provenance, generation and integrity
+  metadata, and never open the primary vault database.
+- Knowledge Packs with categories, local and HTTPS Git sources, source
+  validation, secret/binary/image exclusion and explicit refresh.
+- Brain retrieval linking code symbols, documentation and design references
+  to memory with provenance and hybrid lexical/semantic/symbol search.
+- `khem brain` CLI commands and MCP tools with capability-gated, read-only
+  access to knowledge search, source inspection and Brain retrieval.
+- Desktop Knowledge Engine status, search and source management surfaces,
+  with English and Thai strings plus existing locale fallback.
 - `scripts/release/readiness-lib.ps1` and dependency-free tests for evidence
   provenance and test-count parsing.
 - Adversarial self-tests for malformed reports, directory paths, evidence

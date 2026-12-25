@@ -1,6 +1,6 @@
 # Read-only knowledge engine and AI Brain retrieval
 
-Version 0.4.20 adds a dedicated read-only knowledge engine under the vault
+Version 0.5.0 adds a dedicated read-only knowledge engine under the vault
 directory. It indexes Git-backed code, documentation, design files and token
 definitions into immutable snapshots, then serves provenance-tagged retrieval to
 the CLI, MCP, desktop UI and combined AI Brain retrieval.
