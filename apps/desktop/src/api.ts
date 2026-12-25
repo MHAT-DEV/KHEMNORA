@@ -114,6 +114,8 @@ import type {
   ModelDownloadOutcome,
   ModelFeature,
   ModelRecommendation,
+  LocalModelFile,
+  LocalModelScan,
   NotificationItem,
   NotificationListArgs,
   NotificationSummary,
@@ -788,6 +790,14 @@ export const api = {
     }),
   modelCancelDownload: () => invoke<void>("model_cancel_download"),
   modelPauseDownload: () => invoke<void>("model_pause_download"),
+  modelBrowserScan: (directory?: string | null) =>
+    invoke<LocalModelScan>("model_browser_scan", {
+      directory: directory ?? null,
+    }),
+  modelBrowserImport: (source: string) =>
+    invoke<LocalModelFile>("model_browser_import", { source }),
+  modelBrowserPick: (kind: "file" | "directory") =>
+    invoke<string | null>("model_browser_pick", { kind }),
 
   knowledgeStatus: () => invoke<KnowledgeEngineStatus>("knowledge_status"),
   knowledgeSources: (sourceId?: string | null) =>

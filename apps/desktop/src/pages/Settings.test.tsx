@@ -26,6 +26,11 @@ vi.mock("../api", () => ({
     installUpdate: vi.fn(),
     restartApp: vi.fn(),
     openReleasesPage: vi.fn(),
+    modelBrowserScan: vi.fn(),
+    modelBrowserImport: vi.fn(),
+    modelBrowserPick: vi.fn(),
+    generationStatus: vi.fn(),
+    generationSelectModel: vi.fn(),
   },
 }));
 
@@ -129,6 +134,13 @@ beforeEach(() => {
     embeddings_updated: 0,
   });
   apiMock.appVersion.mockResolvedValue("0.1.0");
+  apiMock.modelBrowserScan.mockResolvedValue({
+    directory: "G:/vaults/khemnora/models",
+    managedDirectory: "G:/vaults/khemnora/models",
+    entries: [],
+    unsupportedCount: 0,
+    truncated: false,
+  });
   apiMock.runtimeComponents.mockResolvedValue({
     generated_at: "2026-01-01T00:00:00.000Z",
     vault: "G:/vaults/khemnora/khemnora.db",
@@ -184,8 +196,10 @@ describe("Settings", () => {
     expect(screen.getByText("v5")).toBeInTheDocument();
     expect(await screen.findByText("Runtime health")).toBeInTheDocument();
     expect(screen.getByText("Vault database")).toBeInTheDocument();
+    expect(screen.getByText("Changes on this page apply immediately.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh index" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Retrieval & index" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh index" }));
 
     await waitFor(() => expect(apiMock.reindex).toHaveBeenCalledWith(false));
     expect(await screen.findByText(/100 memories scanned/)).toBeInTheDocument();
@@ -193,12 +207,78 @@ describe("Settings", () => {
 
   it("triggers a full rebuild from the rebuild button", async () => {
     render(<Settings />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Knowledge storage" }));
-    await screen.findByText("G:/vaults/khemnora");
+    fireEvent.click(await screen.findByRole("tab", { name: "Retrieval & index" }));
+    await screen.findByRole("button", { name: "Rebuild index" });
 
     fireEvent.click(screen.getByRole("button", { name: "Rebuild index" }));
 
     await waitFor(() => expect(apiMock.reindex).toHaveBeenCalledWith(true));
+  });
+
+  it("keeps notifications in their own settings category", async () => {
+    render(<Settings />);
+    expect(
+      screen.queryByText(/Choose what interrupts you with a toast/),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      await screen.findByRole("tab", { name: "Notifications" }),
+    );
+    expect(
+      screen.getByText(/Choose what interrupts you with a toast/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the local model library and advanced path fallback in AI models", async () => {
+    apiMock.generationStatus.mockResolvedValue({
+      backend: "llama.cpp",
+      acceleration: "cpu",
+      gpuUsable: false,
+      backendNote: null,
+      modelPath: null,
+      modelInstalled: false,
+      runtimeStatus: "not_loaded",
+      evidence: null,
+      config: {
+        model: null,
+        model_path: null,
+        max_tokens: 128,
+        context_length: 4096,
+        temperature: 0.8,
+        top_k: 40,
+        top_p: 0.95,
+        repeat_penalty: 1.1,
+      },
+      installedModels: [],
+    } as never);
+    render(<Settings />);
+    fireEvent.click(await screen.findByRole("tab", { name: "AI models" }));
+
+    expect(await screen.findByText("Local model library")).toBeInTheDocument();
+    expect(
+      screen.getByText("Enter a model file path manually"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Choose what interrupts you with a toast."),
+    ).not.toBeInTheDocument();
+    const manualDisclosure = screen
+      .getByText("Enter a model file path manually")
+      .closest("details");
+    expect(manualDisclosure).not.toBeNull();
+    expect(manualDisclosure).not.toHaveAttribute("open");
+  });
+
+  it("moves between settings categories with keyboard arrows", async () => {
+    render(<Settings />);
+    const general = await screen.findByRole("tab", { name: "General" });
+    general.focus();
+    fireEvent.keyDown(general, { key: "ArrowDown" });
+    expect(
+      screen.getByRole("tab", { name: "Language & appearance" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute(
+      "aria-labelledby",
+      "settings-tab-appearance",
+    );
   });
 
   it("switches theme and language immediately", async () => {

@@ -1,0 +1,32 @@
+# KHEMNORA v0.5.1 UX/UI Audit
+
+Scope inspected: `apps/desktop/src/App.tsx`, `pages/Settings.tsx`,
+`components/GenerationPanel.tsx`, `components/LocalModelBrowser.tsx`,
+`components/ModelRecommendations.tsx`, `components/ui.tsx`,
+`components/Notice.tsx`, `components/Toast.tsx`, `notifications.tsx`,
+`components/Dialog.tsx`, `pages/workspace.css`, and the existing tests.
+
+## Fixed in v0.5.1
+
+| ID | Screen / workflow | Problem | User impact | Root cause | Severity | Solution | Acceptance criteria |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| UX-01 | Settings > Knowledge storage | One tab combined vault info, runtime health, index rebuild, embedding model, benchmark and generation (~270 lines). | Users scroll through unrelated controls and cannot predict where an action lives. | Tabs were grouped by legacy screen placement, not tasks. | High | Split into **AI models** (embedding + model browser + generation), **Retrieval & index** (index + benchmark), **Knowledge storage** (vault + runtime health). | Each new tab has one task area; `ux-quality.test.ts` enforces split and card limit. |
+| UX-02 | Settings > General | Notification preferences were embedded among About, AI status and API key cards. | A user changing notification noise had to hunt in General. | Preferences had no category. | Medium | Moved notifications to its own **Notifications** tab. | General no longer renders the notification card; Notifications tab renders it. |
+| UX-03 | Settings > Embedding / Add model | Manual GGUF path field was the primary way to configure an embedding model; no local discovery, validation, duplicate check or native picker. | Users must know filesystem paths and can register wrong/duplicate files without explanation. | No local model browser backend or frontend existed. | High | Added `model_browser_scan`, `model_browser_pick`, `model_browser_import` Rust commands and `LocalModelBrowser` UI with validation, duplicate blocking, unsupported-format explanation and guided add flow. Manual path moved into an advanced disclosure. | Browse files/folder works; scan reports format/size/status; invalid GGUF and duplicates cannot be added; manual path is inside `<details>`. |
+| UX-04 | Settings > Model import | Long copy had no feedback. | The app appeared frozen during a large file import. | Import was synchronous with no progress channel. | Medium | Backend emits `model-import://progress`; browser shows status text and `role="progressbar"`. | Progress text and bar update while importing. |
+| UX-05 | Settings > Generation | Error banner rendered at the bottom after output; model selection had no success confirmation. | A user had to scroll past output to discover a failed select or run. | Feedback placement followed JSX order, not workflow order. | Medium | Moved error banner near the model selector above the prompt; added inline success `Notice` for model selection. | Error and selection result render in the controls area before the prompt. |
+| UX-06 | Settings navigation | Eight horizontal tabs with no grouping or keyboard arrow behavior. | Categories were hard to scan; narrow windows wrapped tabs; keyboard users tabbed through every button. | Flat tab strip. | Medium | Grouped vertical tablist (`Application`, `AI and knowledge`, `Vault`, `System`) with roving `tabIndex`, arrow/Home/End keys and responsive collapse. | Arrow key test moves selection from General to Language & appearance; panel is `aria-labelledby` the active tab. |
+| UX-07 | Settings save model | Immediate-save controls never said they apply immediately. | Users could not tell if they needed to press Save. | Save behavior undocumented in UI. | Medium | Added one consistent note at the top of the settings panel (`settings.autoSave`); kept immediate-save controls without Save buttons. | Note is visible in every settings tab; gate asserts presence. |
+| UX-08 | Model feedback placement | Item-level model results risked using global toasts/top banners. | Result appeared away from the selected model and detail panel. | No contextual feedback pattern for model operations. | High | Selection detail panel owns action feedback (`Notice`); scan errors sit under scan controls; picker cancellation sits near controls. Gate forbids `useToast`/`notify` in `LocalModelBrowser`. | Tests assert inline success/error text near details; gate passes. |
+
+## Remaining defects (not changed in this pass)
+
+| ID | Screen / workflow | Problem | Severity | Proposed follow-up |
+| --- | --- | --- | --- | --- |
+| UX-09 | Top-level sidebar/App navigation | Existing sidebar remains a flat list; the proposed grouped top-level architecture (Home / AI Workspace / Knowledge / Connections / Vault / Settings / System) was not adopted to avoid destabilising routing and tests. | Medium | Audit `App.tsx` nav groups with owner approval and migrate page IDs without breaking stored pages. |
+| UX-10 | Other settings-like screens (`Integrations`, `KnowledgeEngine`) | They can grow long cards and were not refactored or covered by the tab gate. | Medium | Apply the same task grouping and extend `ux-quality.test.ts` once approved. |
+| UX-11 | Settings search / deep links | No settings search or direct link to a category (`Settings` always opens General). | Low | Add hash/query category routing and a lightweight filter; test direct navigation. |
+| UX-12 | Draft forms outside Settings | Dialog forms use their own validation; a shared dirty-state/unsaved-navigation guard is not yet a reusable component. | Medium | Extract a standard draft-form pattern after confirming which screens are draft vs immediate-save. |
+| UX-13 | Native folder picker | The folder chooser uses the legacy `SHBrowseForFolderW` dialog via `windows-sys`; it is functional on Windows but not the modern Explorer-style picker. | Low | Move to `IFileOpenDialog` or official Tauri dialog plugin when dependency/network policy allows. |
+| UX-14 | Non-GGUF formats | LocalModelBrowser lists `.safetensors`, `.onnx`, `.bin/.pt/.pth` as unsupported; runtime support was not expanded. | Low | Add runtime support only with a real backend loader and validation. |
+| UX-15 | `ModelRecommendations` download dialog | Already uses inline error/progress but its “installed model” list is separate from the new Model Browser; duplicate discovery across sources is only prevented at import time. | Low | Share one model library view between downloaded and local models. |

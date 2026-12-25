@@ -2492,3 +2492,33 @@ export interface KnowledgeSearchQuery {
   limit?: number;
   include_disabled?: boolean;
 }
+
+export interface LocalModelFile {
+  path: string;
+  name: string;
+  directory: string;
+  sizeBytes: number;
+  format: string;
+  compatible: boolean;
+  reason: string | null;
+  fingerprint: string;
+  duplicate: boolean;
+  duplicateOf: string | null;
+  inManagedDir: boolean;
+  selectedEmbedding: boolean;
+  selectedGeneration: boolean;
+}
+
+export interface LocalModelScan {
+  directory: string;
+  managedDirectory: string;
+  entries: LocalModelFile[];
+  unsupportedCount: number;
+  truncated: boolean;
+}
+
+export interface ModelImportProgress {
+  name: string;
+  copiedBytes: number;
+  totalBytes: number;
+}

@@ -125,6 +125,27 @@ describe("GenerationPanel", () => {
     );
   });
 
+  it("shows model selection success beside the selector above the prompt", async () => {
+    apiMock.generationSelectModel.mockResolvedValue(
+      status({ modelPath: "models/selected.gguf" }),
+    );
+    renderPanel();
+    await screen.findByText("models/SmolLM2-135M-Instruct-Q4_K_M.gguf");
+
+    fireEvent.change(screen.getByLabelText("Model"), {
+      target: { value: "SmolLM2-135M-Instruct-Q4_K_M.gguf" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Use model" }));
+
+    const notice = await screen.findByText(
+      "SmolLM2-135M-Instruct-Q4_K_M.gguf is now the generation model.",
+    );
+    const prompt = screen.getByLabelText("Prompt");
+    expect(
+      notice.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("reports a backend failure without losing the prompt", async () => {
     apiMock.generationRun.mockRejectedValue("No generation model is selected.");
     renderPanel();

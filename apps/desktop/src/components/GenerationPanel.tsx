@@ -8,6 +8,7 @@ import type {
   RuntimeEvidence,
 } from "../types";
 import { isTauri } from "../window";
+import { Notice } from "./Notice";
 import { Badge, Button, Card, ErrorBanner, Field, Loading } from "./ui";
 
 function fileName(path: string | null): string {
@@ -51,6 +52,7 @@ export function GenerationPanel() {
   const [temperature, setTemperature] = useState("0.8");
   const [contextLength, setContextLength] = useState("4096");
   const [selectedModel, setSelectedModel] = useState("");
+  const [selectNotice, setSelectNotice] = useState<string | null>(null);
   const [selecting, setSelecting] = useState(false);
   // The editable settings start from the stored configuration, once.
   const initialized = useRef(false);
@@ -105,9 +107,11 @@ export function GenerationPanel() {
     if (!selectedModel) return;
     setSelecting(true);
     setError(null);
+    setSelectNotice(null);
     setEvidence(null);
     try {
       setStatus(await api.generationSelectModel(selectedModel));
+      setSelectNotice(t("settings.generation.selected", { model: selectedModel }));
     } catch (selectError) {
       setError(String(selectError));
     } finally {
@@ -195,6 +199,8 @@ export function GenerationPanel() {
           {status.backendNote ? (
             <p className="muted small">{status.backendNote}</p>
           ) : null}
+          {selectNotice ? <Notice tone="good">{selectNotice}</Notice> : null}
+          {error ? <ErrorBanner message={error} /> : null}
           {status.installedModels.length === 0 ? (
             <p className="muted small">{t("settings.generation.noModels")}</p>
           ) : (
@@ -293,7 +299,6 @@ export function GenerationPanel() {
       ) : (
         <Loading />
       )}
-      {error ? <ErrorBanner message={error} /> : null}
       <p className="muted small">{t("settings.generation.hint")}</p>
     </Card>
   );

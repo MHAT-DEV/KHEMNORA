@@ -13,6 +13,7 @@ pub mod generation;
 pub mod knowledge;
 pub mod mcp;
 pub mod memory_ai;
+pub mod model_browser;
 pub mod models;
 pub mod notifications;
 pub mod quality;
@@ -1122,6 +1123,9 @@ pub fn run() {
             models::model_installed,
             models::model_download,
             models::model_cancel_download,
+            model_browser::model_browser_scan,
+            model_browser::model_browser_import,
+            model_browser::model_browser_pick,
             generation::generation_status,
             generation::generation_select_model,
             generation::generation_run,

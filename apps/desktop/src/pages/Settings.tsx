@@ -31,6 +31,7 @@ import { useUpdates } from "../updates";
 import { useNotifications } from "../notifications";
 import { ModelRecommendations } from "../components/ModelRecommendations";
 import { GenerationPanel } from "../components/GenerationPanel";
+import { LocalModelBrowser } from "../components/LocalModelBrowser";
 import { ModelCapabilityPanel } from "../components/ModelCapabilityPanel";
 import { RetrievalBenchmarkPanel } from "../components/RetrievalBenchmarkPanel";
 import Integrations, { HealthPanel } from "./Integrations";
@@ -41,6 +42,9 @@ type ReindexKind = "refresh" | "rebuild";
 type SettingsTab =
   | "general"
   | "appearance"
+  | "notifications"
+  | "models"
+  | "retrieval"
   | "storage"
   | "security"
   | "backup"
@@ -48,16 +52,34 @@ type SettingsTab =
   | "connections"
   | "advanced";
 
-const SETTINGS_TABS: SettingsTab[] = [
-  "general",
-  "appearance",
-  "storage",
-  "security",
-  "backup",
-  "updates",
-  "connections",
-  "advanced",
+interface SettingsTabGroup {
+  label: MessageKey;
+  tabs: SettingsTab[];
+}
+
+export const SETTINGS_TAB_GROUPS: SettingsTabGroup[] = [
+  {
+    label: "settings.group.application",
+    tabs: ["general", "appearance", "notifications"],
+  },
+  {
+    label: "settings.group.ai",
+    tabs: ["models", "retrieval"],
+  },
+  {
+    label: "settings.group.vault",
+    tabs: ["storage", "security", "backup"],
+  },
+  {
+    label: "settings.group.system",
+    tabs: ["updates", "connections", "advanced"],
+  },
 ];
+
+const SETTINGS_TABS: SettingsTab[] = SETTINGS_TAB_GROUPS.flatMap(
+  (group) => group.tabs,
+);
+export { SETTINGS_TABS };
 
 const THEMES: ThemeMode[] = ["light", "dark", "system"];
 const MOTIONS: MotionPreference[] = ["system", "full", "reduced"];
@@ -144,6 +166,7 @@ export default function Settings() {
   const [configuringModel, setConfiguringModel] = useState(false);
   const [embeddingError, setEmbeddingError] = useState<string | null>(null);
   const [embeddingNotice, setEmbeddingNotice] = useState<string | null>(null);
+  const [generationRefreshKey, setGenerationRefreshKey] = useState(0);
 
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -271,6 +294,16 @@ export default function Settings() {
     }
   }
 
+  function handleEmbeddingConfigured(nextReport: IndexReport) {
+    setReport(nextReport);
+    setEmbeddingNotice(null);
+    setEmbeddingError(null);
+    void api
+      .embeddingInfo()
+      .then((info) => setEmbedding(info))
+      .catch((infoError) => setEmbeddingError(String(infoError)));
+  }
+
   async function configureModel() {
     const path = modelPath.trim();
     if (!path) return;
@@ -325,30 +358,66 @@ export default function Settings() {
 
       {!loading && !error && vault && config ? (
         <>
-          <div
-            className="section-tabs"
-            role="tablist"
-            aria-label={t("settings.title")}
-          >
-            {SETTINGS_TABS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                className={`section-tab${tab === id ? " active" : ""}`}
-                onClick={() => setTab(id)}
-              >
-                {t(`settings.tab.${id}`)}
-              </button>
-            ))}
-          </div>
+          <div className="settings-layout">
+            <nav
+              className="settings-nav"
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t("settings.title")}
+              onKeyDown={(event) => {
+                const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
+                if (!keys.includes(event.key)) return;
+                const tabs = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+                );
+                const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+                if (current < 0 || tabs.length === 0) return;
+                event.preventDefault();
+                let next = current;
+                if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                  next = (current + 1) % tabs.length;
+                } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                  next = (current - 1 + tabs.length) % tabs.length;
+                } else if (event.key === "Home") {
+                  next = 0;
+                } else if (event.key === "End") {
+                  next = tabs.length - 1;
+                }
+                tabs[next].focus();
+                tabs[next].click();
+              }}
+            >
+              {SETTINGS_TAB_GROUPS.map((group) => (
+                <div className="settings-nav-group" key={group.label}>
+                  <p className="settings-nav-label">{t(group.label)}</p>
+                  {group.tabs.map((id) => (
+                    <button
+                      key={id}
+                      id={`settings-tab-${id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === id}
+                      aria-controls="settings-tabpanel"
+                      tabIndex={tab === id ? 0 : -1}
+                      className={`settings-nav-item${tab === id ? " active" : ""}`}
+                      onClick={() => setTab(id)}
+                    >
+                      {t(`settings.tab.${id}`)}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </nav>
 
-          <div
-            className="stack"
-            role="tabpanel"
-            aria-label={t(`settings.tab.${tab}`)}
-          >
+            <div
+              id="settings-tabpanel"
+              className="stack settings-panel"
+              role="tabpanel"
+              aria-labelledby={`settings-tab-${tab}`}
+            >
+              <p className="muted small auto-save-note">
+                {t("settings.autoSave")}
+              </p>
             {tab === "general" ? (
               <>
                 <Card title={t("settings.about.title")}>
@@ -394,46 +463,6 @@ export default function Settings() {
 
                 <Card title={t("settings.apiKeys.title")}>
                   <p className="muted">{t("settings.apiKeys.description")}</p>
-                </Card>
-
-                <Card title={t("settings.notifications.title")}>
-                  <p className="muted">{t("settings.notifications.description")}</p>
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={notificationPreferences.toasts}
-                      onChange={(event) =>
-                        setNotificationPreferences({
-                          ...notificationPreferences,
-                          toasts: event.target.checked,
-                        })
-                      }
-                    />
-                    {t("settings.notifications.toasts")}
-                  </label>
-                  <p className="muted small">
-                    {t("settings.notifications.toastsHint")}
-                  </p>
-                  <div className="check-grid" role="group" aria-label={t("settings.notifications.categories")}>
-                    {CATEGORY_PREFERENCES.map((category) => (
-                      <label className="check" key={category}>
-                        <input
-                          type="checkbox"
-                          checked={notificationPreferences[category]}
-                          onChange={(event) =>
-                            setNotificationPreferences({
-                              ...notificationPreferences,
-                              [category]: event.target.checked,
-                            })
-                          }
-                        />
-                        {t(`notificationCategory.${category}`)}
-                      </label>
-                    ))}
-                  </div>
-                  <p className="muted small">
-                    {t("settings.notifications.inboxHint")}
-                  </p>
                 </Card>
               </>
             ) : null}
@@ -510,6 +539,216 @@ export default function Settings() {
                     })}
                   </p>
                 </Card>
+              </>
+            ) : null}
+
+            {tab === "notifications" ? (
+              <>
+      <Card title={t("settings.notifications.title")}>
+        <p className="muted">{t("settings.notifications.description")}</p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={notificationPreferences.toasts}
+            onChange={(event) =>
+              setNotificationPreferences({
+                ...notificationPreferences,
+                toasts: event.target.checked,
+              })
+            }
+          />
+          {t("settings.notifications.toasts")}
+        </label>
+        <p className="muted small">
+          {t("settings.notifications.toastsHint")}
+        </p>
+        <div className="check-grid" role="group" aria-label={t("settings.notifications.categories")}>
+          {CATEGORY_PREFERENCES.map((category) => (
+            <label className="check" key={category}>
+              <input
+                type="checkbox"
+                checked={notificationPreferences[category]}
+                onChange={(event) =>
+                  setNotificationPreferences({
+                    ...notificationPreferences,
+                    [category]: event.target.checked,
+                  })
+                }
+              />
+              {t(`notificationCategory.${category}`)}
+            </label>
+          ))}
+        </div>
+        <p className="muted small">
+          {t("settings.notifications.inboxHint")}
+        </p>
+      </Card>
+              </>
+            ) : null}
+
+            {tab === "models" ? (
+              <>
+                <Card title={t("settings.embedding.title")}>
+                  <p className="muted">{t("settings.embedding.description")}</p>
+                  {embedding ? (
+                    <>
+                      <dl className="kv">
+                        <dt>{t("settings.embedding.provider")}</dt>
+                        <dd>
+                          <Badge
+                            tone={
+                              embedding.status.provider === "neural" ? "good" : "neutral"
+                            }
+                          >
+                            {embedding.status.provider === "neural"
+                              ? t("settings.embedding.neural")
+                              : t("settings.embedding.hashing")}
+                          </Badge>
+                        </dd>
+                        <dt>{t("settings.embedding.model")}</dt>
+                        <dd className="mono">{embedding.status.model}</dd>
+                        <dt>{t("settings.embedding.dimensions")}</dt>
+                        <dd>{embedding.status.dimensions}</dd>
+                        <dt>{t("settings.embedding.vectors")}</dt>
+                        <dd>
+                          {t("settings.embedding.vectorsValue", {
+                            embedded: embedding.status.embedded,
+                            pending: embedding.status.pending,
+                          })}
+                        </dd>
+                      </dl>
+                      {embedding.capability ? (
+                        <div className="stack-tight">
+                          <p className="muted small">
+                            <Badge
+                              tone={
+                                embedding.capability.compatible === true
+                                  ? "good"
+                                  : embedding.capability.compatible === false
+                                    ? "bad"
+                                    : "neutral"
+                              }
+                            >
+                              {t("settings.embedding.capability")}
+                            </Badge>{" "}
+                            {embedding.capability.detail}
+                          </p>
+                          <p className="muted small">
+                            {embedding.capability.nextStep}
+                          </p>
+                          {embedding.capability.multilingual ? (
+                            <Badge tone="neutral">
+                              {t("settings.embedding.multilingual")}
+                            </Badge>
+                          ) : null}
+                          <p className="muted small">
+                            {t("settings.embedding.prefixes", {
+                              query: embedding.capability.queryPrefix || "none",
+                              document:
+                                embedding.capability.documentPrefix || "none",
+                            })}
+                          </p>
+                        </div>
+                      ) : null}
+                      {embedding.fallback ? (
+                        <p className="muted small">{embedding.fallback}</p>
+                      ) : null}
+                      {embedding.status.model_changed ? (
+                        <Badge tone="warn">{t("settings.embedding.changed")}</Badge>
+                      ) : null}
+                      <div className="pill-row">
+                        <Button
+                          variant="ghost"
+                          onClick={() => setModelDialogOpen(true)}
+                        >
+                          {t("models.find")}
+                        </Button>
+                      </div>
+                      <details className="advanced-disclosure">
+                        <summary>{t("settings.embedding.manualPath")}</summary>
+                        <Field label={t("settings.embedding.pathLabel")}>
+                          <input
+                            value={modelPath}
+                            onChange={(event) => setModelPath(event.target.value)}
+                            placeholder={t("settings.embedding.pathPlaceholder")}
+                            spellCheck={false}
+                          />
+                        </Field>
+                        <div className="pill-row">
+                          <Button
+                            onClick={configureModel}
+                            disabled={!modelPath.trim() || configuringModel}
+                          >
+                            {configuringModel
+                              ? t("settings.embedding.installing")
+                              : t("settings.embedding.install")}
+                          </Button>
+                        </div>
+                      </details>
+                    </>
+                  ) : (
+                    <Loading />
+                  )}
+                  {embeddingError ? <ErrorBanner message={embeddingError} /> : null}
+                  {embeddingNotice ? (
+                    <p className="muted small" role="status">
+                      {embeddingNotice}
+                    </p>
+                  ) : null}
+                  <p className="muted small">{t("settings.embedding.hint")}</p>
+                </Card>
+
+                <LocalModelBrowser
+                  onEmbeddingConfigured={handleEmbeddingConfigured}
+                  onGenerationSelected={() => setGenerationRefreshKey((value) => value + 1)}
+                />
+
+                <GenerationPanel key={generationRefreshKey} />
+              </>
+            ) : null}
+
+            {tab === "retrieval" ? (
+              <>
+                <Card title={t("settings.index.title")}>
+                  <p className="muted">{t("settings.index.description")}</p>
+                  <div className="pill-row">
+                    <Button
+                      onClick={() => runReindex("refresh")}
+                      disabled={reindexing !== null}
+                    >
+                      {reindexing === "refresh"
+                        ? t("settings.index.refreshing")
+                        : t("settings.index.refresh")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => runReindex("rebuild")}
+                      disabled={reindexing !== null}
+                    >
+                      {reindexing === "rebuild"
+                        ? t("settings.index.rebuilding")
+                        : t("settings.index.rebuild")}
+                    </Button>
+                  </div>
+                  {reindexError ? <ErrorBanner message={reindexError} /> : null}
+                  {report ? (
+                    <div className="pill-row" role="status">
+                      <Badge tone="good">
+                        {t("settings.index.scanned", { count: report.memories_scanned })}
+                      </Badge>
+                      <Badge tone="info">
+                        {t("settings.index.fts", { count: report.fts_updated })}
+                      </Badge>
+                      <Badge tone="neutral">
+                        {t("settings.index.embeddings", {
+                          count: report.embeddings_updated,
+                        })}
+                      </Badge>
+                    </div>
+                  ) : null}
+                </Card>
+
+                <RetrievalBenchmarkPanel />
               </>
             ) : null}
 
@@ -635,154 +874,6 @@ export default function Settings() {
                     </p>
                   ) : null}
                 </Card>
-
-                <Card title={t("settings.index.title")}>
-                  <p className="muted">{t("settings.index.description")}</p>
-                  <div className="pill-row">
-                    <Button
-                      onClick={() => runReindex("refresh")}
-                      disabled={reindexing !== null}
-                    >
-                      {reindexing === "refresh"
-                        ? t("settings.index.refreshing")
-                        : t("settings.index.refresh")}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      onClick={() => runReindex("rebuild")}
-                      disabled={reindexing !== null}
-                    >
-                      {reindexing === "rebuild"
-                        ? t("settings.index.rebuilding")
-                        : t("settings.index.rebuild")}
-                    </Button>
-                  </div>
-                  {reindexError ? <ErrorBanner message={reindexError} /> : null}
-                  {report ? (
-                    <div className="pill-row" role="status">
-                      <Badge tone="good">
-                        {t("settings.index.scanned", { count: report.memories_scanned })}
-                      </Badge>
-                      <Badge tone="info">
-                        {t("settings.index.fts", { count: report.fts_updated })}
-                      </Badge>
-                      <Badge tone="neutral">
-                        {t("settings.index.embeddings", {
-                          count: report.embeddings_updated,
-                        })}
-                      </Badge>
-                    </div>
-                  ) : null}
-                </Card>
-
-                <Card title={t("settings.embedding.title")}>
-                  <p className="muted">{t("settings.embedding.description")}</p>
-                  {embedding ? (
-                    <>
-                      <dl className="kv">
-                        <dt>{t("settings.embedding.provider")}</dt>
-                        <dd>
-                          <Badge
-                            tone={
-                              embedding.status.provider === "neural" ? "good" : "neutral"
-                            }
-                          >
-                            {embedding.status.provider === "neural"
-                              ? t("settings.embedding.neural")
-                              : t("settings.embedding.hashing")}
-                          </Badge>
-                        </dd>
-                        <dt>{t("settings.embedding.model")}</dt>
-                        <dd className="mono">{embedding.status.model}</dd>
-                        <dt>{t("settings.embedding.dimensions")}</dt>
-                        <dd>{embedding.status.dimensions}</dd>
-                        <dt>{t("settings.embedding.vectors")}</dt>
-                        <dd>
-                          {t("settings.embedding.vectorsValue", {
-                            embedded: embedding.status.embedded,
-                            pending: embedding.status.pending,
-                          })}
-                        </dd>
-                      </dl>
-                      {embedding.capability ? (
-                        <div className="stack-tight">
-                          <p className="muted small">
-                            <Badge
-                              tone={
-                                embedding.capability.compatible === true
-                                  ? "good"
-                                  : embedding.capability.compatible === false
-                                    ? "bad"
-                                    : "neutral"
-                              }
-                            >
-                              {t("settings.embedding.capability")}
-                            </Badge>{" "}
-                            {embedding.capability.detail}
-                          </p>
-                          <p className="muted small">
-                            {embedding.capability.nextStep}
-                          </p>
-                          {embedding.capability.multilingual ? (
-                            <Badge tone="neutral">
-                              {t("settings.embedding.multilingual")}
-                            </Badge>
-                          ) : null}
-                          <p className="muted small">
-                            {t("settings.embedding.prefixes", {
-                              query: embedding.capability.queryPrefix || "none",
-                              document:
-                                embedding.capability.documentPrefix || "none",
-                            })}
-                          </p>
-                        </div>
-                      ) : null}
-                      {embedding.fallback ? (
-                        <p className="muted small">{embedding.fallback}</p>
-                      ) : null}
-                      {embedding.status.model_changed ? (
-                        <Badge tone="warn">{t("settings.embedding.changed")}</Badge>
-                      ) : null}
-                      <Field label={t("settings.embedding.pathLabel")}>
-                        <input
-                          value={modelPath}
-                          onChange={(event) => setModelPath(event.target.value)}
-                          placeholder={t("settings.embedding.pathPlaceholder")}
-                          spellCheck={false}
-                        />
-                      </Field>
-                      <div className="pill-row">
-                        <Button
-                          onClick={configureModel}
-                          disabled={!modelPath.trim() || configuringModel}
-                        >
-                          {configuringModel
-                            ? t("settings.embedding.installing")
-                            : t("settings.embedding.install")}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          onClick={() => setModelDialogOpen(true)}
-                        >
-                          {t("models.find")}
-                        </Button>
-                      </div>
-                    </>
-                  ) : (
-                    <Loading />
-                  )}
-                  {embeddingError ? <ErrorBanner message={embeddingError} /> : null}
-                  {embeddingNotice ? (
-                    <p className="muted small" role="status">
-                      {embeddingNotice}
-                    </p>
-                  ) : null}
-                  <p className="muted small">{t("settings.embedding.hint")}</p>
-                </Card>
-
-                <RetrievalBenchmarkPanel />
-
-                <GenerationPanel />
               </>
             ) : null}
 
@@ -1084,6 +1175,7 @@ export default function Settings() {
                 <HealthPanel />
               </>
             ) : null}
+            </div>
           </div>
         </>
       ) : null}
